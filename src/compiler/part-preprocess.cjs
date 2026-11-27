@@ -49,6 +49,7 @@ const RUNTIME_PARTS = [
 
 const SYNC_ROOT_FILES = [
   'plugin.json',
+  'mcp_config.json',
   'package.json',
   'README.md',
   'LICENSE',

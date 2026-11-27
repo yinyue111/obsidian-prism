@@ -27,6 +27,7 @@ const PURGE_DATA_FILES = Object.freeze([
   'obsidian-prism-sidebar.json.lock',
   'obsidian-prism-wallpaper.json',
   'obsidian-prism-suggester.json',
+  'obsidian-prism-custom-models.json',
 ]);
 const DEFAULT_OBSOLETE_PATHS = Object.freeze([
   // 历史已退役模块（10 项：原 Swarm 独立包与旧版壁纸 Studio/HUD/程序化脚本，仓内已清零）

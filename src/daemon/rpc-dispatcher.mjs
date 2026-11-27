@@ -10,6 +10,7 @@ import {
   SIDEBAR_BINDING,
   WALLPAPER_BINDING,
   SUGGESTER_BINDING,
+  CUSTOM_MODELS_BINDING,
   WALLPAPER_MAX_PAYLOAD_BYTES,
   WALLPAPER_ALLOWED_ACTIONS,
   SUGGESTER_MAX_PAYLOAD_BYTES,
@@ -20,6 +21,7 @@ import { isAutomatedTestRuntime } from './pid-lock.mjs';
 import { INLINE_DIFF_MAX_PAYLOAD_BYTES, INLINE_DIFF_MAX_URI_LENGTH } from './inline-diff-filter.mjs';
 import { readSafeInlineDiff } from './inline-diff-service.mjs';
 import { deliverPeriodicPickerFullToEntry } from './channel-sync-engine.mjs';
+import { handleCustomModelsBinding } from './custom-models-rpc.mjs';
 
 // 统一 Fire-and-Forget 回调派发：强制 returnByValue:false / awaitPromise:false 且表达式末尾 ;void 0，防 V8 Inspector objectId 泄漏
 function sendFireAndForgetEval(session, expr, executionContextId = null, timeoutMs = 0, { rethrow = false } = {}) {
@@ -671,6 +673,8 @@ const STATIC_BINDING_TABLE = Object.freeze({
   [SIDEBAR_BINDING]: handleSidebarBinding,
   [WALLPAPER_BINDING]: handleWallpaperBinding,
   [SUGGESTER_BINDING]: handleSuggesterBinding,
+  [CUSTOM_MODELS_BINDING]: (rpc, entry, payload, ctxId) =>
+    handleCustomModelsBinding(rpc, entry, payload, ctxId, { isTrustedHostContext, resolveTrustedBroadcastContextId }),
 });
 
 export class RpcDispatcher {
@@ -732,6 +736,13 @@ export class RpcDispatcher {
     const activeSuggesterBinding = cdp?.SUGGESTER_BINDING || SUGGESTER_BINDING;
     if (name === activeSuggesterBinding) {
       return handleSuggesterBinding(this, entry, payload, executionContextId);
+    }
+    const activeCustomModelsBinding = cdp?.CUSTOM_MODELS_BINDING || CUSTOM_MODELS_BINDING;
+    if (name === activeCustomModelsBinding) {
+      return handleCustomModelsBinding(this, entry, payload, executionContextId, {
+        isTrustedHostContext,
+        resolveTrustedBroadcastContextId,
+      });
     }
     const handler = STATIC_BINDING_TABLE[name];
     if (typeof handler === 'function') {

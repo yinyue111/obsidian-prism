@@ -18,6 +18,7 @@ export class ChannelServiceManager {
     thoughtService = null,
     wallpaperService = null,
     suggesterService = null,
+    customModelsService = null,
   } = {}) {
     this._rootDir = rootDir;
     this._getCdp = getCdp;
@@ -39,6 +40,9 @@ export class ChannelServiceManager {
     this._lazySuggesterService = suggesterService;
     this._suggesterServicePromise = null;
     this._suggesterStopped = false;
+    this._lazyCustomModelsService = customModelsService;
+    this._customModelsServicePromise = null;
+    this._customModelsStopped = false;
   }
 
   setRootDir(dir) {
@@ -49,12 +53,14 @@ export class ChannelServiceManager {
     this._sidebarStopped = false;
     this._wallpaperStopped = false;
     this._suggesterStopped = false;
+    this._customModelsStopped = false;
   }
 
   markStopping() {
     this._sidebarStopped = true;
     this._wallpaperStopped = true;
     this._suggesterStopped = true;
+    this._customModelsStopped = true;
   }
 
   getSidebarServerMeta() {
@@ -129,6 +135,33 @@ export class ChannelServiceManager {
       return await this._suggesterServicePromise;
     } finally {
       this._suggesterServicePromise = null;
+    }
+  }
+
+  async ensureCustomModelsService() {
+    if (this._customModelsStopped) return null;
+    if (this._lazyCustomModelsService) return this._lazyCustomModelsService;
+    if (this._customModelsServicePromise) return this._customModelsServicePromise;
+    this._customModelsServicePromise = (async () => {
+      const svcPath = path.join(this._rootDir, 'vendor', 'custom-models', 'custom-models-service.mjs');
+      if (!fs.existsSync(svcPath)) return null;
+      const mod = await import(pathToFileURL(svcPath).href);
+      const factory = mod?.createCustomModelsService || mod?.default;
+      if (this._customModelsStopped || typeof factory !== 'function') return null;
+      const svc = factory({ logger: (m) => this._log(m) });
+      if (this._customModelsStopped) {
+        try {
+          if (typeof svc?.dispose === 'function') await svc.dispose();
+        } catch {}
+        return null;
+      }
+      this._lazyCustomModelsService = svc;
+      return svc;
+    })();
+    try {
+      return await this._customModelsServicePromise;
+    } finally {
+      this._customModelsServicePromise = null;
     }
   }
 
@@ -232,6 +265,14 @@ export class ChannelServiceManager {
       this._lazySuggesterService = null;
       try {
         if (typeof sg.dispose === 'function') await sg.dispose();
+      } catch {}
+    }
+    await this._customModelsServicePromise?.catch(() => null);
+    if (this._lazyCustomModelsService) {
+      const cm = this._lazyCustomModelsService;
+      this._lazyCustomModelsService = null;
+      try {
+        if (typeof cm.dispose === 'function') await cm.dispose();
       } catch {}
     }
   }

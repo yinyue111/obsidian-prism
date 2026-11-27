@@ -6,6 +6,7 @@ import {
   INLINE_DIFF_BINDING,
   WALLPAPER_BINDING,
   SUGGESTER_BINDING,
+  CUSTOM_MODELS_BINDING,
 } from './constants.mjs';
 import {
   ENTRY_FSM_STATES,
@@ -27,6 +28,7 @@ const BINDING_BY_CHANNEL = Object.freeze({
   inlineDiff: { name: () => INLINE_DIFF_BINDING, addedField: 'inlineDiffBindingAdded' },
   wallpaper: { name: (cdp) => cdp?.WALLPAPER_BINDING || WALLPAPER_BINDING, addedField: 'wallpaperBindingAdded' },
   suggester: { name: (cdp) => cdp?.SUGGESTER_BINDING || SUGGESTER_BINDING, addedField: 'suggesterBindingAdded' },
+  customModels: { name: (cdp) => cdp?.CUSTOM_MODELS_BINDING || CUSTOM_MODELS_BINDING, addedField: 'customModelsBindingAdded' },
 });
 
 const PERSISTENT_SPECS = Object.freeze(
@@ -306,7 +308,7 @@ export async function cleanupChannelOnEntry(orch, entry, spec, { forceSidebarCle
   if (!entry || !spec) return;
   const f = spec.fields;
   if (f.scriptField) await replaceEntryNewDocScript(entry, f.scriptField, '');
-  if (spec.id === 'sidebar' || spec.id === 'wallpaper' || spec.id === 'suggester') {
+  if (spec.id === 'sidebar' || spec.id === 'wallpaper' || spec.id === 'suggester' || spec.id === 'customModels') {
     await removeChannelBinding(orch, entry, spec.id);
   }
   if (!entry.session.closed) {
@@ -335,7 +337,7 @@ export async function teardownAllEntryChannelScripts(
   }
 
   if (removeBindings) {
-    for (const id of ['sidebar', 'inlineDiff', 'wallpaper', 'suggester']) {
+    for (const id of ['sidebar', 'inlineDiff', 'wallpaper', 'suggester', 'customModels']) {
       await removeChannelBinding(orch, entry, id);
     }
   }
@@ -353,7 +355,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
     await ensureChannelBinding(orch, entry, 'sidebar', 2600, true);
   } else if ((id === 'thought' || id === 'inlineDiff') && !afterCh1Heal) {
     await ensureChannelBinding(orch, entry, id, 2600, true);
-  } else if (id === 'wallpaper' || id === 'suggester') {
+  } else if (id === 'wallpaper' || id === 'suggester' || id === 'customModels') {
     await ensureChannelBinding(orch, entry, id, 2600, true);
   }
 
@@ -381,6 +383,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
     else if (id === 'inlineDiff') needsEval = !probe.hasInlineDiff || !entry.inlineDiffMounted;
     else if (id === 'wallpaper') needsEval = !probe.hasWallpaper || !probe.hasWallpaperUi || hashMismatch || !entry.wallpaperMounted;
     else if (id === 'suggester') needsEval = probe.hasSuggester === false || probe.hasSuggesterUi === false || !entry.suggesterMounted;
+    else if (id === 'customModels') needsEval = probe.hasCustomModels === false || probe.hasCustomModelsUi === false || !entry.customModelsMounted;
     else needsEval = !probe[f.probeHasField] || Boolean(chHash && f.probeHashField && probe[f.probeHashField] !== chHash);
   }
   if (!needsEval || entry.session.closed) return;
@@ -721,7 +724,7 @@ export async function runBroadcastConfigRefresh(orch) {
                   await recordPersistentEvalOutcome(orch, entry, spec, evalRes, { chHash: hash, chSig: sig, scriptId: entry[f.scriptField], stage: 'broadcast' });
                 }
               } else if ((hadBefore || (!spec.tracksSkippedNonHost && id !== 'omni' && id !== 'thought' && !orch.isChannelEnabled(spec, currentCfg))) && !skippedStale && !entry.session.closed) {
-                if (id === 'wallpaper' || id === 'suggester') await removeChannelBinding(orch, entry, id);
+                if (id === 'wallpaper' || id === 'suggester' || id === 'customModels') await removeChannelBinding(orch, entry, id);
                 if (hadBefore) await evalFireAndForgetSafe(entry.session, buildEffectiveCleanupExpr(orch, spec), 0);
                 resetEntryChannelState(entry, spec, false);
               }

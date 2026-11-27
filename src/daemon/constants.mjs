@@ -29,6 +29,7 @@ export const INLINE_DIFF_BINDING = '__agPrismInlineDiffCall';
 export const SIDEBAR_BINDING = '__agPrismSidebarCall';
 export const WALLPAPER_BINDING = '__agPrismWallpaperCall';
 export const SUGGESTER_BINDING = '__agPrismSuggestCall';
+export const CUSTOM_MODELS_BINDING = '__agPrismCustomModelsCall';
 
 export const WALLPAPER_MAX_PAYLOAD_BYTES = 131072;
 export const WALLPAPER_ALLOWED_ACTIONS = new Set([
@@ -49,6 +50,22 @@ export const SUGGESTER_ALLOWED_ACTIONS = new Set([
   'suggest',
   'cancel',
   'clear-cache',
+]);
+
+export const CUSTOM_MODELS_MAX_PAYLOAD_BYTES = 524288;
+export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
+  'get-state',
+  'reload',
+  'save-model',
+  'delete-model',
+  'toggle-model',
+  'select-active',
+  'fetch-models',
+  'test-model',
+  'chat-stream',
+  'cancel-chat',
+  'export-config',
+  'import-config',
 ]);
 
 export const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

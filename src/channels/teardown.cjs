@@ -15,6 +15,7 @@ const PURGE_DATA_FILES = Object.freeze([
   'obsidian-prism-sidebar.json.lock',
   'obsidian-prism-wallpaper.json',
   'obsidian-prism-suggester.json',
+  'obsidian-prism-custom-models.json',
 ]);
 
 const REMOVE_EXPRESSION = `(() => {
@@ -29,6 +30,8 @@ const REMOVE_EXPRESSION = `(() => {
   } catch (e) {}
   try { (window.__agPrismWallpaper || globalThis.__agPrismWallpaper)?.destroy?.(); } catch (e) {}
   try { (window.__agPrismSuggester || globalThis.__agPrismSuggester)?.destroy?.(); } catch (e) {}
+  try { (window.__agPrismCustomModels || globalThis.__agPrismCustomModels)?.destroy?.(); } catch (e) {}
+  try { (window.__agPrismCustomModelsSettingsUi || globalThis.__agPrismCustomModelsSettingsUi)?.destroy?.(); } catch (e) {}
   try { document.querySelector?.('[data-testid="prism-suggester-slot"]')?.__agPrismSgUiHandle?.destroy?.(); } catch (e) {}
   try { window.__agPrismInlineDiff?.destroy?.(); } catch (e) {}
   try {

@@ -20,6 +20,9 @@ function isProbeChannelHealthy(spec, probe) {
   if (spec.id === 'suggester') {
     return probe.hasSuggester !== false && probe.hasSuggesterUi !== false;
   }
+  if (spec.id === 'customModels') {
+    return probe.hasCustomModels !== false && probe.hasCustomModelsUi !== false;
+  }
   if (!probe[spec.probeKey]) return false;
   for (const extraKey of spec.probeExtraKeys || []) {
     if (extraKey === 'needsSettingsChannel' || extraKey === 'needsHomeStudioChannel') continue;

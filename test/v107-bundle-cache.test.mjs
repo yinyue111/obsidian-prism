@@ -606,11 +606,12 @@ test('v107 A2-8: single-pass PrismDaemon.rebuildBundle cold hit parses .bundle-c
 
     const hitStats = dHit.cdp.getBundleCacheStats();
     assert.equal(hitStats.diskHits, 1);
-    assert.equal(hitStats.channelDiskHits, 14);
+    assert.equal(hitStats.channelDiskHits, 15);
     assert.equal(hitStats.channelHitsByName.wallpaper, 1);
     assert.equal(hitStats.channelHitsByName.periodicPicker, 1);
     assert.equal(hitStats.channelHitsByName.mascot, 1);
     assert.equal(hitStats.channelHitsByName.suggester, 1);
+    assert.equal(hitStats.channelHitsByName.customModels, 1);
     assert.equal(hitStats.channelHitsByName.homeStudio, 1);
     assert.equal(hitStats.channelHitsByName.telemetry, 1);
     assert.equal(hitStats.channelHitsByName.effortSlider, 1);

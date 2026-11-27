@@ -373,6 +373,25 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
     defaultShouldEnable: (cfg) => cfg?.contextMenu !== false && cfg?.contextMenu !== 'off',
     cfgSig: (cfg) => (cfg?.contextMenu === false || cfg?.contextMenu === 'off' ? 'off' : 'on'),
   }),
+  defineSpec({
+    id: 'customModels', cacheFormat: 'clientAndUi', channelNumber: 17, order: 170, tier: 'addon', topLevelPack: true,
+    label: 'Custom Third-Party Models', configKeys: ['language'],
+    files: ['vendor/custom-models/custom-models-client.js', 'vendor/custom-models/custom-models-settings-ui.js'],
+    mountGlobal: '__agPrismCustomModels', bindingConst: 'CUSTOM_MODELS_BINDING',
+    probeHashKey: '', probeExtraKeys: ['hasCustomModelsUi'], tracksSkippedNonHost: true, budgetBytes: 112 * 1024,
+    probeLines: [
+      'hasCustomModels: Boolean(window.__agPrismCustomModels && !window.__agPrismCustomModels.getDebugState?.()?.destroyed)',
+      "hasCustomModelsUi: Boolean(typeof window.__prismMountCustomModelsUi === 'function')",
+    ],
+    fieldOverrides: {
+      sigField: 'lastCustomModelsHash', scriptSigField: 'lastCustomModelsScriptHash',
+      skippedField: 'customModelsSkipped', bindingAddedField: 'customModelsBindingAdded',
+      probeHashField: '', cdpShouldFn: '',
+      cdpBuildFn: 'buildCustomModelsExpression', cdpRemoveConst: 'CUSTOM_MODELS_REMOVE_EXPRESSION',
+    },
+    defaultShouldEnable: () => true,
+    cfgSig: () => 'on',
+  }),
 ]);
 
 // 从唯一真相源自动派生：磁盘缓存键清单、缓存格式映射、Runtime 下沉通道 ID 清单
@@ -476,6 +495,7 @@ function createChannelRegistry({ builders, readConfig }) {
     bindEntry('effortSlider', builders.shouldEnableEffortSlider, builders.buildEffortSliderChannelExpression),
     bindEntry('workbenchEnhancer', builders.shouldEnableWorkbenchEnhancer, builders.buildWorkbenchEnhancerChannelExpression),
     bindEntry('contextMenu', builders.shouldEnableContextMenu, builders.buildContextMenuChannelExpression),
+    bindEntry('customModels', alwaysEnabled, builders.buildCustomModelsExpression),
   ]);
 
   const registryById = new Map(CHANNEL_REGISTRY.map((ch) => [ch.id, ch]));

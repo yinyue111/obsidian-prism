@@ -79,6 +79,7 @@ export class ChannelOrchestrator {
       thoughtService: deps.thoughtService || null,
       wallpaperService: deps.wallpaperService || null,
       suggesterService: deps.suggesterService || null,
+      customModelsService: deps.customModelsService || null,
       onOmniServerStarted: (srv) => {
         const cdp = this.getCdp();
         if (typeof cdp?.buildOmniClientExpression === 'function') {
@@ -702,4 +703,5 @@ export class ChannelOrchestrator {
   ensureThoughtService() { return this.services.ensureThoughtService(); }
   ensureWallpaperService() { return this.services.ensureWallpaperService(); }
   ensureSuggesterService() { return this.services.ensureSuggesterService(); }
+  ensureCustomModelsService() { return this.services.ensureCustomModelsService(); }
 }

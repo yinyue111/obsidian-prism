@@ -425,6 +425,20 @@ const CONTEXT_MENU_REMOVE_EXPRESSION = `(() => {
   return { ok: true, status: 'off' };
 })()`;
 
+const CUSTOM_MODELS_REMOVE_EXPRESSION = `(() => {
+  try { (window.__agPrismCustomModels || globalThis.__agPrismCustomModels)?.destroy?.(); } catch {}
+  try { (window.__agPrismCustomModelsSettingsUi || globalThis.__agPrismCustomModelsSettingsUi)?.destroy?.(); } catch {}
+  try { (window.__agPrismCustomModelsBridge || globalThis.__agPrismCustomModelsBridge)?.dispose?.(); } catch {}
+  try { document.getElementById?.('ag-prism-custom-models-css')?.remove?.(); } catch {}
+  try { document.getElementById?.('ag-prism-custom-models-ui-css')?.remove?.(); } catch {}
+  try { document.querySelectorAll?.('[data-ag-prism-cm-owned="1"]')?.forEach?.((n) => n.remove()); } catch {}
+  for (const k of ['__agPrismCustomModels', '__agPrismCustomModelsFactory', '__agPrismCustomModelsSettingsUi', '__prismMountCustomModelsUi', '__agPrismCustomModelsBridge', '__agPrismCustomModelsResolve', '__agPrismCustomModelsOnChunk']) {
+    try { delete window[k]; } catch {}
+    try { delete globalThis[k]; } catch {}
+  }
+  return { ok: true, status: 'off' };
+})()`;
+
 const CHANNEL_TEARDOWN_MAP = Object.freeze({
   omni: OMNI_REMOVE_EXPRESSION,
   sidebar: SIDEBAR_REMOVE_EXPRESSION,
@@ -442,6 +456,7 @@ const CHANNEL_TEARDOWN_MAP = Object.freeze({
   effortSlider: EFFORT_SLIDER_REMOVE_EXPRESSION,
   workbenchEnhancer: WORKBENCH_ENHANCER_REMOVE_EXPRESSION,
   contextMenu: CONTEXT_MENU_REMOVE_EXPRESSION,
+  customModels: CUSTOM_MODELS_REMOVE_EXPRESSION,
 });
 
 module.exports = {
@@ -463,5 +478,6 @@ module.exports = {
   EFFORT_SLIDER_REMOVE_EXPRESSION,
   WORKBENCH_ENHANCER_REMOVE_EXPRESSION,
   CONTEXT_MENU_REMOVE_EXPRESSION,
+  CUSTOM_MODELS_REMOVE_EXPRESSION,
   CHANNEL_TEARDOWN_MAP,
 };

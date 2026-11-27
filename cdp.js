@@ -34,6 +34,7 @@ const { createCoreChannelBuilders } = require('./src/channels/builders-core.cjs'
 const { createI18nChannelBuilders } = require('./src/channels/builders-i18n.cjs');
 const { createStudioChannelBuilders } = require('./src/channels/builders-studio.cjs');
 const { createAddonChannelBuilders } = require('./src/channels/builders-addons.cjs');
+const { createCustomModelsChannelBuilders } = require('./src/channels/builders-custom-models.cjs');
 const { createRuntimeChannelBuilders } = require('./src/channels/builders-runtime.cjs');
 const { createChannelRegistry } = require('./src/channels/registry.cjs');
 
@@ -93,9 +94,10 @@ const studioBuilders = createStudioChannelBuilders({
   bundleCache,
 });
 const addonBuilders = createAddonChannelBuilders({ rootDir: ROOT_DIR, readConfig: configStore.readConfig, bundleCache });
+const customModelsBuilders = createCustomModelsChannelBuilders({ rootDir: ROOT_DIR, readConfig: configStore.readConfig, bundleCache });
 const runtimeBuilders = createRuntimeChannelBuilders({ rootDir: ROOT_DIR, readConfig: configStore.readConfig, bundleCache });
 const channelRegistry = createChannelRegistry({
-  builders: { ...coreBuilders, ...i18nBuilders, ...studioBuilders, ...addonBuilders, ...runtimeBuilders },
+  builders: { ...coreBuilders, ...i18nBuilders, ...studioBuilders, ...addonBuilders, ...customModelsBuilders, ...runtimeBuilders },
   readConfig: configStore.readConfig,
 });
 
@@ -125,6 +127,7 @@ module.exports = {
   INLINE_DIFF_BINDING: schema.INLINE_DIFF_BINDING,
   WALLPAPER_BINDING: schema.WALLPAPER_BINDING,
   SUGGESTER_BINDING: schema.SUGGESTER_BINDING,
+  CUSTOM_MODELS_BINDING: schema.CUSTOM_MODELS_BINDING,
   PORT_FILE: fsSafe.PORT_FILE,
   PID_FILE,
   CONFIG_FILE: configStore.CONFIG_FILE,
@@ -228,6 +231,7 @@ module.exports = {
   ...i18nBuilders,
   ...studioBuilders,
   ...addonBuilders,
+  ...customModelsBuilders,
   readWindowsPreferredUiLanguage: localeDialog.readWindowsPreferredUiLanguage,
   detectSystemUiLocale: localeDialog.detectSystemUiLocale,
   resolveSystemLangNode: ch1Templates.resolveSystemLangNode,
