@@ -71,14 +71,6 @@
       (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.openModal?.({ state, editId: editId || '' });
     }
 
-    function closeHostModelDropdown() {
-      try {
-        if (doc.querySelector('[data-testid="model-selector-panel"]') && typeof win.KeyboardEvent === 'function') {
-          doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        }
-      } catch {}
-    }
-
     function getHostSnapshot() {
       const limit = CTX_LIMIT_STEPS[hostSyncLimitIdx] || 0;
       return cb.extractMainConversationSnapshot(doc, win, Math.max(limit, 1));
@@ -621,82 +613,40 @@
       try { drawerTaEl?.focus?.(); } catch {}
     }
 
-    function syncDropdownPanel() {
-      if (destroyed) return;
-      const panel = doc.querySelector?.('[data-testid="model-selector-panel"]') || doc.querySelector?.('[role="listbox"][aria-label*="model" i], .agy-fastpick');
-      if (!panel) return;
-      const copy = getCopy(doc);
-      let sec = panel.querySelector?.('[data-testid="prism-custom-models-dropdown-sec"]');
-      if (!sec) {
-        sec = mk(doc, 'div', 'ag-cm-dd-sec');
-        sec.setAttribute('data-testid', 'prism-custom-models-dropdown-sec');
-        panel.appendChild(sec);
-      }
-      const enabled = getEnabledModels();
-      const sig = `${state.activeModelId}|${enabled.map((m) => `${m.id}:${m.displayName}:${m.providerName}`).join(',')}`;
-      if (sec.getAttribute('data-cm-sig') === sig) return;
-      sec.setAttribute('data-cm-sig', sig);
-      sec.replaceChildren();
-
-      const head = mk(doc, 'div', 'ag-cm-dd-head');
-      head.appendChild(mk(doc, 'span', '', copy.secTitle));
-      const mgrBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.manage);
-      mgrBtn.type = 'button';
-      mgrBtn.setAttribute('data-testid', 'prism-custom-models-manage-btn');
-      mgrBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHostModelDropdown(); openManagerModal(state.activeModelId); });
-      head.appendChild(mgrBtn);
-      sec.appendChild(head);
-
-      if (enabled.length === 0) {
-        const emptyBtn = mk(doc, 'button', 'ag-cm-dd-row');
-        emptyBtn.type = 'button';
-        emptyBtn.setAttribute('data-testid', 'prism-custom-models-add-row');
-        emptyBtn.appendChild(createBrandSvg(doc, 'custom', 14));
-        emptyBtn.appendChild(mk(doc, 'span', 'ag-cm-dd-name', copy.addPrompt));
-        emptyBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHostModelDropdown(); openManagerModal(''); });
-        sec.appendChild(emptyBtn);
-        return;
-      }
-
-      const active = getActiveModel();
-      for (const m of enabled) {
-        const row = mk(doc, 'button', 'ag-cm-dd-row');
-        row.type = 'button'; row.setAttribute('role', 'menuitem'); row.setAttribute('data-custom-model-id', m.id);
-        if (active && active.id === m.id) row.setAttribute('data-active', 'true');
-        row.appendChild(createBrandSvg(doc, m.brand || 'custom', 14));
-        row.appendChild(mk(doc, 'span', 'ag-cm-dd-name', m.displayName));
-        row.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', m.providerName || m.provider));
-        row.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHostModelDropdown(); openDrawerWithModel(m.id); });
-        sec.appendChild(row);
-      }
+    function cleanupLegacyDropdownSection() {
+      try { doc.querySelectorAll?.('[data-testid="prism-custom-models-dropdown-sec"]')?.forEach?.((n) => n.remove()); } catch {}
     }
 
     function syncPillUI() {
       if (destroyed) return;
       const enabled = getEnabledModels();
+      const hasConfigured = enabled.length > 0 || (state.providers || []).length > 0 || (state.models || []).length > 0;
       const existingPill = doc.querySelector?.('[data-testid="prism-custom-model-pill"]');
-      if (enabled.length === 0) { existingPill?.remove?.(); return; }
+      if (!hasConfigured) { existingPill?.remove?.(); return; }
       const footer = doc.querySelector?.('[data-testid="composer-footer"]') || doc.querySelector?.('[data-testid="agent-input-footer"]') || doc.querySelector?.('.agy-composer-footer');
       if (!footer) return;
       const active = getActiveModel();
+      const copy = getCopy(doc);
       let pill = existingPill;
       if (!pill) {
         pill = mk(doc, 'button', 'ag-cm-pill');
         pill.type = 'button'; pill.setAttribute('data-testid', 'prism-custom-model-pill');
         pill.addEventListener('click', (ev) => {
           ev.preventDefault(); ev.stopPropagation();
+          if (!getActiveModel()) return openManagerModal('');
           ensureDrawer(); drawerEl.hidden = !drawerEl.hidden; dockCtl?.syncVisibility?.();
           if (!drawerEl.hidden) { void refreshEnvAndWorkspace(false); syncComposerControls(); try { drawerTaEl?.focus?.(); } catch {} }
         });
         pill.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openManagerModal(state.activeModelId); });
         footer.appendChild(pill);
       }
-      const sig = `${active?.id || ''}:${active?.displayName || ''}:${active?.brand || ''}`;
+      const labelTxt = active?.displayName || copy.noModels;
+      const sig = `${active?.id || ''}:${labelTxt}:${active?.brand || ''}`;
       if (pill.getAttribute('data-cm-sig') !== sig) {
         pill.setAttribute('data-cm-sig', sig);
         pill.replaceChildren();
         pill.appendChild(createBrandSvg(doc, active?.brand || 'custom', 13));
-        pill.appendChild(mk(doc, 'span', 'ag-cm-pill-txt', active?.displayName || 'Custom Model'));
+        pill.appendChild(mk(doc, 'span', 'ag-cm-pill-txt', labelTxt));
       }
     }
 
@@ -706,7 +656,7 @@
       const run = () => {
         syncScheduled = false;
         if (destroyed) return;
-        syncDropdownPanel(); syncPillUI();
+        cleanupLegacyDropdownSection(); syncPillUI();
         if (drawerEl && !drawerEl.hidden) { syncComposerControls(); void refreshEnvAndWorkspace(false); }
         const sec = doc.getElementById?.('ag-cs-settings-sec') || doc.getElementById?.('ag-prism-settings-sec');
         if (sec) (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.mountInSettingsSection?.(sec, { state });

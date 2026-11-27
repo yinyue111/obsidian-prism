@@ -404,18 +404,16 @@ test('CustomModels: Channel 17 registration, 9-locale hygiene, and dropdown/draw
   });
 
   const ddSec = modelPanel.querySelector('[data-testid="prism-custom-models-dropdown-sec"]');
-  assert.ok(ddSec, 'Custom models section must mount inside model-selector-panel');
-  const modelRow = ddSec.querySelector('[data-custom-model-id="cm-ds"]');
-  assert.ok(modelRow, 'Configured custom model row must appear in dropdown');
+  assert.equal(ddSec, null, 'Custom models must NOT clutter host native model-selector-panel');
   const pill = footer.querySelector('[data-testid="prism-custom-model-pill"]');
   assert.ok(pill, 'Quick custom model pill must mount inside composer-footer');
 
-  // Simulate clicking the model row in dropdown -> opens streaming chat drawer
-  const clickHandlers = modelRow.listeners.get('click') || [];
+  // Simulate clicking the footer pill -> opens streaming chat drawer
+  const clickHandlers = pill.listeners.get('click') || [];
   assert.ok(clickHandlers.length > 0);
   clickHandlers[0]({ preventDefault() {}, stopPropagation() {} });
   const drawer = doc.body.querySelector('[data-testid="prism-custom-models-drawer"]');
-  assert.ok(drawer && drawer.hidden === false, 'Clicking custom model in dropdown must open streaming chat drawer');
+  assert.ok(drawer && drawer.hidden === false, 'Clicking custom model pill must open streaming chat drawer');
   assert.ok(drawer.querySelector('[data-testid="prism-cm-composer-model-btn"]'), 'Claude/Codex composer must include model selector pill');
   assert.ok(drawer.querySelector('[data-testid="prism-cm-composer-effort-btn"]'), 'Claude/Codex composer must include Thinking Effort selector pill');
 
