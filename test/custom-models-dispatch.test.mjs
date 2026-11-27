@@ -200,6 +200,31 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
     assert.ok(openedCount >= 1, 'Dispatched task start event must auto-open right-hand Copilot drawer');
     assert.equal(trackedMsgs.length, 4, 'Two parallel dispatched tasks must produce 2 user cards + 2 assistant cards');
 
+    // Verify self-mutation filter & keyboard navigation helpers
+    const ownedNode = { nodeType: 1, closest: (sel) => (sel === '[data-ag-prism-cm-owned="1"]' ? {} : null) };
+    const hostNode = { nodeType: 1, closest: () => null };
+    assert.equal(winObj.__agPrismCustomModelsComposerExtras.isOwnedMutationOnly([{ target: ownedNode }]), true);
+    assert.equal(winObj.__agPrismCustomModelsComposerExtras.isOwnedMutationOnly([{ target: ownedNode }, { target: hostNode }]), false);
+
+    let clickedIdx = -1;
+    const mockItems = [0, 1].map((idx) => {
+      const attrs = new Map();
+      return {
+        setAttribute: (k, v) => attrs.set(k, v),
+        removeAttribute: (k) => attrs.delete(k),
+        getAttribute: (k) => attrs.get(k) || null,
+        click: () => { clickedIdx = idx; },
+      };
+    });
+    const keyNav = winObj.__agPrismCustomModelsComposerExtras.createPopoverKeyNav(() => ({
+      hidden: false,
+      querySelectorAll: () => mockItems,
+    }));
+    keyNav.reset(true);
+    keyNav.handleKeyDown({ key: 'ArrowDown', preventDefault() {} });
+    keyNav.handleKeyDown({ key: 'Enter', preventDefault() {} });
+    assert.equal(clickedIdx, 1, 'ArrowDown + Enter must activate second popover item without submitting form');
+
     // 5) Extract undoIds and roll back both parallel edits via undo_dispatched_edits MCP tool
     const directBridgeRes = await tryForwardViaDaemonBridge(
       'dispatch-task',

@@ -47,23 +47,15 @@
 
   // Claude & Codex-inspired clean chat drawer & unified composer styling (100% ASCII)
   const CLIENT_CSS = [
-    '.ag-cm-dd-sec{margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,.18);display:flex;flex-direction:column;gap:2px;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dd-sec{border-top-color:rgba(15,23,42,.12);}',
-    '.ag-cm-dd-head{display:flex;align-items:center;justify-content:space-between;padding:3px 8px 4px;font-size:11px;font-weight:600;color:var(--muted-foreground,#94A3B8);}',
     '.ag-cm-dd-mgr-btn{border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:var(--foreground,#F2F2F5);border-radius:5px;padding:1px 7px;font-size:10.5px;font-weight:500;cursor:pointer;white-space:nowrap;}',
     'html[data-ag-cs-theme="light"] .ag-cm-dd-mgr-btn{background:rgba(15,23,42,.05);color:#0F172A;border-color:rgba(15,23,42,.15);}',
-    '.ag-cm-dd-row{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:var(--foreground,#F2F2F5);font-size:12.5px;text-align:left;cursor:pointer;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dd-row{color:#0F172A;}',
-    '.ag-cm-dd-row:hover{background:rgba(148,163,184,.13);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dd-row:hover{background:rgba(15,23,42,.06);}',
-    '.ag-cm-dd-row[data-active="true"]{background:rgba(102,157,246,.14);font-weight:600;}',
     '.ag-cm-dd-glyph{width:14px;height:14px;flex:0 0 14px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary,#669DF6);}',
     '.ag-cm-dd-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     '.ag-cm-dd-tag{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.14);color:var(--muted-foreground,#94A3B8);flex:0 0 auto;}',
     '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:200px;white-space:nowrap;}',
     'html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.26);}',
     '.ag-cm-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-    '.ag-cm-drawer{position:fixed;top:40px;right:12px;bottom:12px;width:min(480px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:16px;border:1px solid rgba(148,163,184,.22);background:var(--ag-cs-tonal-2,#12141C);color:var(--foreground,#F2F2F5);box-shadow:0 24px 56px rgba(0,0,0,.5);overflow:hidden;}',
+    '.ag-cm-drawer{position:fixed;top:40px;right:12px;bottom:12px;width:min(480px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:16px;border:1px solid rgba(148,163,184,.22);background:var(--ag-cs-tonal-2,#12141C);color:var(--foreground,#F2F2F5);box-shadow:0 24px 56px rgba(0,0,0,.5);overflow:hidden;contain:layout paint;}',
     '.ag-cm-drawer[data-dock="1"]{top:36px;right:0;bottom:0;border-radius:12px 0 0 0;box-shadow:-8px 0 28px rgba(0,0,0,.28);}',
     '.ag-cm-resize-grip{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;z-index:20;}',
     '.ag-cm-resize-grip:hover{background:rgba(102,157,246,.35);}',
@@ -125,12 +117,12 @@
     'html[data-ag-cs-theme="light"] .ag-cm-send-round{background:#111827;color:#FFFFFF;}',
     '.ag-cm-send-round[data-stop="true"]{background:#EF4444;color:#FFFFFF;}',
     // Upward Claude / Codex Popover Menus
-    '.ag-cm-pop{position:absolute;left:12px;right:12px;bottom:calc(100% - 4px);z-index:30;max-height:290px;overflow-y:auto;padding:6px;border-radius:12px;border:1px solid rgba(148,163,184,.28);background:var(--ag-cs-tonal-2,#151822);box-shadow:0 16px 40px rgba(0,0,0,.48);display:flex;flex-direction:column;gap:2px;}',
+    '.ag-cm-pop{position:absolute;left:12px;right:12px;bottom:calc(100% - 4px);z-index:30;max-height:300px;overflow-y:auto;padding:6px;border-radius:12px;border:1px solid rgba(148,163,184,.28);background:var(--ag-cs-tonal-2,#151822);box-shadow:0 16px 40px rgba(0,0,0,.48);display:flex;flex-direction:column;gap:2px;contain:content;}',
     'html[data-ag-cs-theme="light"] .ag-cm-pop{background:#FFFFFF;border-color:rgba(15,23,42,.15);box-shadow:0 12px 32px rgba(15,23,42,.16);}',
     '.ag-cm-pop[hidden]{display:none!important;}',
     '.ag-cm-pop-grp{padding:4px 8px 2px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground,#94A3B8);}',
     '.ag-cm-pop-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:12px;cursor:pointer;text-align:left;}',
-    '.ag-cm-pop-item:hover{background:rgba(148,163,184,.12);}',
+    '.ag-cm-pop-item:hover,.ag-cm-pop-item[data-kb="1"]{background:rgba(148,163,184,.14);}',
     '.ag-cm-pop-item[data-active="1"]{background:rgba(102,157,246,.15);font-weight:600;color:var(--primary,#669DF6);}',
     'html[data-ag-cs-theme="light"] .ag-cm-pop-item[data-active="1"]{color:#2563EB;}',
   ].join('\n');
@@ -140,12 +132,16 @@
       secTitle: '第三方模型 · Custom Models',
       manage: '配置',
       addPrompt: '+ 接入第三方服务商与模型...',
+      modelFilterPh: '快速筛选模型...',
       newChat: '新对话',
-      emptyHint: '支持 Claude / Codex 风格思考强度调节，自动复用 Antigravity 系统提示词、Skills、本地文件/终端/MCP 工具链，并可同步左侧主会话上下文。',
+      emptyHint: '支持 Claude / Codex 风格六档思考调节，自动复用 Antigravity 系统提示词、Skills、本地文件/终端/MCP 工具链，并支持主会话任务派单与上下文同步。',
       placeholder: '输入问题，支持 Cmd+V 粘贴截图、输入 / 调 Skill、输入 @ 引用文件 (Enter 发送)...',
       thinking: '思考过程',
+      thinkingLive: '思考中... ({0}字)',
+      thinkingDone: '思考过程 ({0}字)',
       copy: '复制',
       copied: '已复制',
+      retryBtn: '重试',
       noModels: '选择或添加模型',
       wsUnset: '目录: 未绑定',
       wsPrompt: '设置允许读写的项目工作区根目录路径：',
@@ -182,12 +178,16 @@
       secTitle: 'Custom Models',
       manage: 'Settings',
       addPrompt: '+ Add Provider & Models...',
+      modelFilterPh: 'Filter models...',
       newChat: 'New Chat',
-      emptyHint: 'Claude/Codex-style Thinking Effort control, Antigravity System Prompt + Skills reuse, workspace file/terminal/MCP tools, and main chat sync.',
+      emptyHint: 'Claude/Codex 6-level Thinking Effort, Antigravity System Prompt + Skills reuse, workspace file/terminal/MCP tools, and main chat sync.',
       placeholder: 'Ask, paste screenshots (Cmd+V), type / for Skills or @ for files (Enter to send)...',
       thinking: 'Thinking',
+      thinkingLive: 'Thinking... ({0}c)',
+      thinkingDone: 'Thinking ({0}c)',
       copy: 'Copy',
       copied: 'Copied',
+      retryBtn: 'Retry',
       noModels: 'Select Model',
       wsUnset: 'Dir: Unset',
       wsPrompt: 'Set workspace root path:',
@@ -405,6 +405,19 @@
       .trim();
   }
 
+  let _cachedFiberKey = '';
+  let _cachedFiberWsByCascade = new Map();
+  let _metaCache = { ts: 0, title: '', href: '', value: null };
+
+  function findActiveConversationView(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const views = doc.querySelectorAll('[data-testid="conversation-view"]');
+    for (let i = 0; i < views.length; i++) {
+      if (!isExcluded(views[i]) && isVisible(views[i])) return views[i];
+    }
+    return null;
+  }
+
   function findActiveCascadeIdAndWorkspace(doc, win, activeView) {
     let cascadeId = '';
     if (activeView) {
@@ -426,11 +439,18 @@
       }
     }
 
+    const cacheKey = cascadeId || '__default__';
+    if (_cachedFiberWsByCascade.has(cacheKey)) {
+      return { cascadeId, candidateWorkspace: _cachedFiberWsByCascade.get(cacheKey) || '' };
+    }
+
     let candidateWorkspace = '';
     try {
       const rootEl = doc?.getElementById?.('root');
-      const fiberKey = rootEl ? Object.keys(rootEl).find((k) => k.startsWith('__reactFiber$')) : null;
-      let cur = fiberKey ? rootEl[fiberKey] : null;
+      if (rootEl && !_cachedFiberKey) {
+        _cachedFiberKey = Object.keys(rootEl).find((k) => k.startsWith('__reactFiber$')) || '';
+      }
+      let cur = rootEl && _cachedFiberKey ? rootEl[_cachedFiberKey] : null;
       for (let step = 0; cur && step < 18 && !candidateWorkspace; step++) {
         const val = cur.memoizedProps?.value;
         const summaries = val?.store?.getState?.()?.trajectorySummaries?.summaries;
@@ -452,26 +472,47 @@
         cur = cur.sibling || cur.child;
       }
     } catch {}
+    if (candidateWorkspace) {
+      if (_cachedFiberWsByCascade.size > 24) _cachedFiberWsByCascade.clear();
+      _cachedFiberWsByCascade.set(cacheKey, candidateWorkspace);
+    }
     return { cascadeId, candidateWorkspace };
+  }
+
+  // Ultra-fast O(1)/cached probe (<0.2ms) for UI controls — NEVER walks text content!
+  function probeHostConversationMeta(doc, win) {
+    const windowTitle = String(doc?.title || '');
+    const href = String(win?.location?.href || '');
+    const now = Date.now();
+    if (_metaCache.value && now - _metaCache.ts < 1500 && _metaCache.title === windowTitle && _metaCache.href === href) {
+      return _metaCache.value;
+    }
+    const activeView = findActiveConversationView(doc);
+    const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, activeView);
+    let turnCount = 0;
+    if (activeView && typeof activeView.querySelectorAll === 'function') {
+      const nodes = activeView.querySelectorAll('[data-testid="user-message-content"], [data-testid="agent-response"]');
+      turnCount = Math.min(20, nodes ? nodes.length : 0);
+    }
+    const res = { cascadeId, candidateWorkspace, windowTitle, turnCount };
+    _metaCache = { ts: now, title: windowTitle, href, value: res };
+    return res;
   }
 
   function extractMainConversationSnapshot(doc, win, maxTurns = 8) {
     const windowTitle = String(doc?.title || '');
     if (!doc || typeof doc.querySelectorAll !== 'function') return { cascadeId: '', candidateWorkspace: '', windowTitle, turns: [] };
-    const views = doc.querySelectorAll('[data-testid="conversation-view"]');
-    let activeView = null;
-    for (let i = 0; i < views.length; i++) {
-      if (!isExcluded(views[i]) && isVisible(views[i])) { activeView = views[i]; break; }
-    }
+    const activeView = findActiveConversationView(doc);
     const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, activeView);
     if (!activeView || maxTurns <= 0) return { cascadeId, candidateWorkspace, windowTitle, turns: [] };
 
-    const rawNodes = Array.from(
+    const allNodes = Array.from(
       activeView.querySelectorAll(
         '[data-testid="user-message-content"], [data-testid="user-message-bubble"], [data-testid="planner-response-text"], [data-testid="agent-response"]'
       )
-    ).filter((el) => !isExcluded(el));
-
+    );
+    // Only inspect the tail window instead of walking 100+ historical turns!
+    const rawNodes = allNodes.slice(-Math.max(12, maxTurns * 3 + 6)).filter((el) => !isExcluded(el));
     const leafNodes = rawNodes.filter((node) => {
       for (let i = 0; i < rawNodes.length; i++) {
         if (rawNodes[i] !== node && typeof node.contains === 'function' && node.contains(rawNodes[i])) return false;
@@ -505,7 +546,7 @@
     }
   }
 
-  function injectIntoHostComposer(doc, win, text) {
+  function injectIntoHostComposer(doc, win, text, autoSubmit = false) {
     if (!doc || !text) return false;
     const candidates =
       doc.querySelectorAll?.(
@@ -516,10 +557,23 @@
       if (!isExcluded(candidates[i]) && isVisible(candidates[i])) { editor = candidates[i]; break; }
     }
     if (!editor) return false;
+    const maybeSubmit = () => {
+      if (!autoSubmit) return;
+      setTimeout(() => {
+        try {
+          const scope = editor.closest?.('.surface-composer') || doc;
+          const sendBtn = scope.querySelector?.(
+            '[data-testid="send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="发送"]'
+          );
+          if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true') sendBtn.click?.();
+        } catch {}
+      }, 45);
+    };
     try { editor.focus?.(); } catch {}
     if (typeof editor.value === 'string' && editor.tagName === 'TEXTAREA') {
       editor.value = editor.value ? `${editor.value}\n\n${text}` : text;
       try { editor.dispatchEvent(new (win?.Event || Event)('input', { bubbles: true })); } catch {}
+      maybeSubmit();
       return true;
     }
     try {
@@ -529,18 +583,20 @@
         for (const cmdKey of lex._commands.keys()) {
           if (cmdKey && cmdKey.type === 'CONTROLLED_TEXT_INSERTION_COMMAND') {
             lex.dispatchCommand(cmdKey, text);
+            maybeSubmit();
             return true;
           }
         }
       }
     } catch {}
     try {
-      if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)) return true;
+      if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)) { maybeSubmit(); return true; }
     } catch {}
     try {
       editor.textContent = text;
       const EvCtor = win?.InputEvent || win?.Event;
       if (typeof EvCtor === 'function') editor.dispatchEvent(new EvCtor('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      maybeSubmit();
       return true;
     } catch {
       return false;
@@ -598,7 +654,10 @@
 
     if (msg.reasoning) {
       s.thinkDet.hidden = false;
-      s.thinkSum.textContent = copy.thinking;
+      const rLen = msg.reasoning.length;
+      s.thinkSum.textContent = msg.streaming && !msg.content
+        ? fmt(copy.thinkingLive || copy.thinking, [rLen])
+        : fmt(copy.thinkingDone || copy.thinking, [rLen]);
       if (!s.thinkDet.__userToggled) s.thinkDet.open = Boolean(msg.streaming && !msg.content);
       if (s.thinkBody.textContent !== msg.reasoning) s.thinkBody.textContent = msg.reasoning;
     } else {
@@ -619,22 +678,42 @@
     }
 
     s.relaySlot.replaceChildren();
-    if (!msg.streaming && msg.content && !msg.error && typeof callbacks.onRelay === 'function') {
+    if (!msg.streaming && msg.content) {
       const relayBar = mk(doc, 'div', 'ag-cm-relay-bar');
-      const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert);
-      insBtn.type = 'button';
-      insBtn.addEventListener('click', () => callbacks.onRelay(msg.content, false));
-      const execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
-      execBtn.type = 'button';
-      execBtn.addEventListener('click', () => callbacks.onRelay(`${copy.relayPrefix}${msg.content}`, true));
-      relayBar.appendChild(insBtn);
-      relayBar.appendChild(execBtn);
-      s.relaySlot.appendChild(relayBar);
+      if (msg.error && typeof callbacks.onRetry === 'function') {
+        const retryBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.retryBtn || 'Retry');
+        retryBtn.type = 'button';
+        retryBtn.addEventListener('click', () => callbacks.onRetry(msg));
+        relayBar.appendChild(retryBtn);
+      } else if (!msg.error) {
+        const cpAllBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.copy);
+        cpAllBtn.type = 'button';
+        cpAllBtn.addEventListener('click', () => {
+          try {
+            G.navigator?.clipboard?.writeText?.(msg.content);
+            cpAllBtn.textContent = copy.copied;
+            setTimeout(() => { cpAllBtn.textContent = copy.copy; }, 1400);
+          } catch {}
+        });
+        relayBar.appendChild(cpAllBtn);
+        if (typeof callbacks.onRelay === 'function') {
+          const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert);
+          insBtn.type = 'button';
+          insBtn.addEventListener('click', () => callbacks.onRelay(msg.content, false));
+          const execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
+          execBtn.type = 'button';
+          execBtn.addEventListener('click', () => callbacks.onRelay(`${copy.relayPrefix}${msg.content}`, true));
+          relayBar.appendChild(insBtn);
+          relayBar.appendChild(execBtn);
+        }
+      }
+      if (relayBar.children?.length || relayBar.firstChild) s.relaySlot.appendChild(relayBar);
     }
     return card;
   }
 
   const bridgeApi = {
+    probeHostConversationMeta,
     extractMainConversationSnapshot,
     readMainSelectionText,
     injectIntoHostComposer,

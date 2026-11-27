@@ -218,6 +218,171 @@
     try { taEl.setSelectionRange?.(nextPos, nextPos); taEl.focus?.(); } catch {}
   }
 
+  function autoResizeTextarea(taEl) {
+    if (!taEl || !taEl.style) return;
+    taEl.style.height = 'auto';
+    const sh = Number(taEl.scrollHeight) || 48;
+    taEl.style.height = `${Math.max(48, Math.min(150, sh))}px`;
+  }
+
+  function createPopoverKeyNav(getPopoverEl) {
+    let kbIdx = -1;
+    const getItems = () => {
+      const pop = getPopoverEl();
+      if (!pop || pop.hidden || typeof pop.querySelectorAll !== 'function') return [];
+      return Array.from(pop.querySelectorAll('.ag-cm-pop-item'));
+    };
+    const paint = (items) => {
+      for (let i = 0; i < items.length; i++) {
+        if (i === kbIdx) {
+          items[i].setAttribute?.('data-kb', '1');
+          try { items[i].scrollIntoView?.({ block: 'nearest' }); } catch {}
+        } else {
+          items[i].removeAttribute?.('data-kb');
+        }
+      }
+    };
+    return {
+      reset(selectFirst = false) {
+        const items = getItems();
+        kbIdx = selectFirst && items.length > 0 ? 0 : items.findIndex((el) => el.getAttribute?.('data-active') === '1');
+        paint(items);
+      },
+      handleKeyDown(ev, onClose) {
+        const items = getItems();
+        if (items.length === 0) return false;
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault?.();
+          kbIdx = kbIdx < items.length - 1 ? kbIdx + 1 : 0;
+          paint(items);
+          return true;
+        }
+        if (ev.key === 'ArrowUp') {
+          ev.preventDefault?.();
+          kbIdx = kbIdx > 0 ? kbIdx - 1 : items.length - 1;
+          paint(items);
+          return true;
+        }
+        if ((ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey && !ev.isComposing) {
+          const target = items[kbIdx >= 0 ? kbIdx : 0];
+          if (target) {
+            ev.preventDefault?.();
+            target.click?.();
+            return true;
+          }
+        }
+        if (ev.key === 'Escape') {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          onClose?.();
+          return true;
+        }
+        return false;
+      },
+    };
+  }
+
+  function isOwnedMutationOnly(records) {
+    if (!Array.isArray(records) || records.length === 0) return false;
+    for (let i = 0; i < records.length; i++) {
+      const t = records[i]?.target;
+      const el = t?.nodeType === 1 ? t : t?.parentElement;
+      if (!el || typeof el.closest !== 'function' || !el.closest('[data-ag-prism-cm-owned="1"]')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function mountComposerPopoverMenu(opts) {
+    const { doc, popoverEl, kind, mk, createBrandSvg, copy, popKeyNav, closePopover } = opts;
+    if (kind === 'model') {
+      const { enabled, active, onSelectModel, onOpenManager } = opts;
+      const listWrap = mk(doc, 'div', '');
+      const renderRows = (q = '') => {
+        listWrap.replaceChildren();
+        const groups = new Map();
+        for (const m of enabled) {
+          if (q && !m.displayName.toLowerCase().includes(q) && !m.modelId.toLowerCase().includes(q)) continue;
+          const gName = m.providerName || m.provider || 'Models';
+          if (!groups.has(gName)) groups.set(gName, []);
+          groups.get(gName).push(m);
+        }
+        for (const [gName, list] of groups.entries()) {
+          listWrap.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', gName));
+          for (const m of list) {
+            const it = mk(doc, 'button', 'ag-cm-pop-item');
+            it.type = 'button';
+            if (active && active.id === m.id) it.setAttribute('data-active', '1');
+            const left = mk(doc, 'span', 'ag-cm-hd-left');
+            left.appendChild(createBrandSvg(doc, m.brand || 'custom', 14));
+            left.appendChild(mk(doc, 'span', 'ag-cm-dd-name', m.displayName));
+            it.appendChild(left);
+            it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', m.reasoningEffort || 'high'));
+            it.addEventListener('click', () => onSelectModel(m));
+            listWrap.appendChild(it);
+          }
+        }
+      };
+      if (enabled.length >= 7) {
+        const fltInp = mk(doc, 'input', 'ag-cm-ta');
+        fltInp.placeholder = copy.modelFilterPh || 'Filter models...';
+        fltInp.style.minHeight = '26px'; fltInp.style.padding = '3px 8px';
+        fltInp.addEventListener('input', () => { renderRows(fltInp.value.trim().toLowerCase()); popKeyNav?.reset?.(true); });
+        fltInp.addEventListener('keydown', (ev) => popKeyNav?.handleKeyDown?.(ev, closePopover));
+        popoverEl.appendChild(fltInp);
+        setTimeout(() => { try { fltInp.focus?.(); } catch {} }, 0);
+      }
+      renderRows('');
+      popoverEl.appendChild(listWrap);
+      const mgrRow = mk(doc, 'button', 'ag-cm-pop-item', copy.addPrompt);
+      mgrRow.type = 'button';
+      mgrRow.addEventListener('click', onOpenManager);
+      popoverEl.appendChild(mgrRow);
+    } else if (kind === 'effort') {
+      const { effortKeys, currentEffort, onSelectEffort } = opts;
+      for (const key of effortKeys) {
+        const it = mk(doc, 'button', 'ag-cm-pop-item');
+        it.type = 'button';
+        if (currentEffort === key) it.setAttribute('data-active', '1');
+        it.appendChild(mk(doc, 'span', '', copy.effLabels[key] || key));
+        it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', copy.effDescs[key] || ''));
+        it.addEventListener('click', () => onSelectEffort(key));
+        popoverEl.appendChild(it);
+      }
+    } else if (kind === 'skill') {
+      const { availableSkills, getPinnedSkills, onToggleSkill } = opts;
+      const searchInp = mk(doc, 'input', 'ag-cm-ta');
+      searchInp.placeholder = copy.skillSearchPh;
+      searchInp.style.minHeight = '28px'; searchInp.style.padding = '4px 8px';
+      const listWrap = mk(doc, 'div', '');
+      const renderSkills = () => {
+        listWrap.replaceChildren();
+        const pinned = getPinnedSkills();
+        const q = String(searchInp.value || '').trim().toLowerCase();
+        for (const s of availableSkills) {
+          if (q && !s.name.toLowerCase().includes(q) && !s.description.toLowerCase().includes(q)) continue;
+          const it = mk(doc, 'button', 'ag-cm-pop-item');
+          it.type = 'button';
+          const isPinned = pinned.includes(s.name);
+          if (isPinned) it.setAttribute('data-active', '1');
+          it.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `${isPinned ? '✓ ' : ''}${s.name}`));
+          it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', s.source));
+          it.title = s.description;
+          it.addEventListener('click', () => onToggleSkill(s.name, isPinned));
+          listWrap.appendChild(it);
+        }
+        popKeyNav?.reset?.(true);
+      };
+      searchInp.addEventListener('input', renderSkills);
+      searchInp.addEventListener('keydown', (ev) => popKeyNav?.handleKeyDown?.(ev, closePopover));
+      popoverEl.appendChild(searchInp);
+      popoverEl.appendChild(listWrap);
+      renderSkills();
+      setTimeout(() => { try { searchInp.focus?.(); } catch {} }, 0);
+    }
+  }
+
   function createRpcBridge(win, bindingName = '__agPrismCustomModelsCall') {
     let seq = 1;
     const pending = new Map();
@@ -309,6 +474,10 @@
     handlePasteImages,
     detectComposerTrigger,
     replaceComposerTrigger,
+    autoResizeTextarea,
+    createPopoverKeyNav,
+    isOwnedMutationOnly,
+    mountComposerPopoverMenu,
   };
 
   G.__agPrismCustomModelsComposerExtras = extrasApi;

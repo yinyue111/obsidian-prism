@@ -355,6 +355,9 @@ export class CustomModelsService {
     const flat = flattenProvidersToRuntimeModels(store.providers);
     const target = flat.find((m) => m.id === id);
     if (!target) throw new Error('Model not found');
+    if (store.activeModelId === id && target.enabled && input.reasoningEffort === undefined) {
+      return this.getPublicState();
+    }
     if (!target.enabled) this.updateProviderModel({ id, enabled: true });
     store.activeModelId = id;
     if (input.reasoningEffort !== undefined) {
@@ -425,11 +428,17 @@ export class CustomModelsService {
       },
       existingProv
     );
+    const activeInProv =
+      (input.activeModelId || store.activeModelId) &&
+      existingProv?.models?.find((m) => m.id === (input.activeModelId || store.activeModelId) && m.enabled !== false);
+    const enabledInProv = existingProv?.models?.find((m) => m.enabled !== false);
     const probeModelId =
       String(input.modelId || '').trim() ||
+      activeInProv?.modelId ||
+      enabledInProv?.modelId ||
       existingProv?.models?.[0]?.modelId ||
-      'gpt-4.1-mini';
-    return { ...normProv, modelId: probeModelId };
+      '';
+    return { ...normProv, modelId: probeModelId || 'gpt-4.1-mini', hasConfiguredModel: Boolean(probeModelId) };
   }
 
   async fetchModels(input = {}) {
@@ -445,7 +454,7 @@ export class CustomModelsService {
   async testConnection(input = {}) {
     const draft = this._resolveEndpointDraft(input);
     let modelToProbe = draft.modelId;
-    if (!input.modelId) {
+    if (!input.modelId && !draft.hasConfiguredModel) {
       try {
         const fetched = await fetchProviderModels(draft, {
           fetchImpl: this._fetchImpl,
