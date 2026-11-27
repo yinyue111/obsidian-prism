@@ -1,5 +1,5 @@
-// Obsidian Prism — Custom Models Host Context Bridge, Composer Relay & Copilot DOM View Helpers
-// Strict 0 innerHTML / 0 outerHTML (Trusted Types safe), pure ASCII CSS, 9-locale aware.
+// Obsidian Prism — Custom Models Host Context Bridge, Composer Relay & Claude/Codex Drawer View Helpers
+// Strict 0 innerHTML / 0 outerHTML (Trusted Types safe), pure ASCII CSS.
 (function (root) {
   'use strict';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);
@@ -45,155 +45,171 @@
       'M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.86L12 17.77 5.82 21 7 14.14 2 9.27l7.1-1.01L12 2Z',
   };
 
+  // Claude & Codex-inspired clean chat drawer & unified composer styling (100% ASCII)
   const CLIENT_CSS = [
     '.ag-cm-dd-sec{margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,.18);display:flex;flex-direction:column;gap:2px;}',
     'html[data-ag-cs-theme="light"] .ag-cm-dd-sec{border-top-color:rgba(15,23,42,.12);}',
-    '.ag-cm-dd-head{display:flex;align-items:center;justify-content:space-between;padding:3px 8px 4px;font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--muted-foreground,#94A3B8);}',
-    '.ag-cm-dd-mgr-btn{border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:var(--foreground,#F2F2F5);border-radius:5px;padding:1px 7px;font-size:10.5px;font-weight:500;cursor:pointer;line-height:1.5;}',
+    '.ag-cm-dd-head{display:flex;align-items:center;justify-content:space-between;padding:3px 8px 4px;font-size:11px;font-weight:600;color:var(--muted-foreground,#94A3B8);}',
+    '.ag-cm-dd-mgr-btn{border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:var(--foreground,#F2F2F5);border-radius:5px;padding:1px 7px;font-size:10.5px;font-weight:500;cursor:pointer;white-space:nowrap;}',
     'html[data-ag-cs-theme="light"] .ag-cm-dd-mgr-btn{background:rgba(15,23,42,.05);color:#0F172A;border-color:rgba(15,23,42,.15);}',
-    '.ag-cm-dd-mgr-btn:hover{border-color:var(--primary,#669DF6);color:var(--primary,#669DF6);}',
-    '.ag-cm-dd-row{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:var(--foreground,#F2F2F5);font-size:12.5px;text-align:left;cursor:pointer;transition:background-color .14s ease;}',
+    '.ag-cm-dd-row{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:var(--foreground,#F2F2F5);font-size:12.5px;text-align:left;cursor:pointer;}',
     'html[data-ag-cs-theme="light"] .ag-cm-dd-row{color:#0F172A;}',
     '.ag-cm-dd-row:hover{background:rgba(148,163,184,.13);}',
     'html[data-ag-cs-theme="light"] .ag-cm-dd-row:hover{background:rgba(15,23,42,.06);}',
     '.ag-cm-dd-row[data-active="true"]{background:rgba(102,157,246,.14);font-weight:600;}',
-    '.ag-cm-dd-glyph{width:15px;height:15px;flex:0 0 15px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary,#669DF6);}',
+    '.ag-cm-dd-glyph{width:14px;height:14px;flex:0 0 14px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary,#669DF6);}',
     '.ag-cm-dd-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     '.ag-cm-dd-tag{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.14);color:var(--muted-foreground,#94A3B8);flex:0 0 auto;}',
-    '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:190px;white-space:nowrap;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(59,130,246,.09);border-color:rgba(59,130,246,.28);}',
-    '.ag-cm-pill:hover{background:rgba(102,157,246,.18);border-color:var(--primary,#669DF6);}',
+    '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:200px;white-space:nowrap;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.26);}',
     '.ag-cm-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-    '.ag-cm-drawer{position:fixed;top:44px;right:12px;bottom:12px;width:min(460px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:12px;border:1px solid rgba(148,163,184,.24);background:var(--ag-cs-tonal-2,#111319);color:var(--foreground,#F2F2F5);box-shadow:0 20px 48px rgba(0,0,0,.48);overflow:hidden;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-drawer{background:#FFFFFF;color:#0F172A;border-color:rgba(15,23,42,.15);box-shadow:0 16px 40px rgba(15,23,42,.16);}',
+    '.ag-cm-drawer{position:fixed;top:40px;right:12px;bottom:12px;width:min(480px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:16px;border:1px solid rgba(148,163,184,.22);background:var(--ag-cs-tonal-2,#12141C);color:var(--foreground,#F2F2F5);box-shadow:0 24px 56px rgba(0,0,0,.5);overflow:hidden;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-drawer{background:#FAF9F6;color:#111827;border-color:rgba(15,23,42,.13);box-shadow:0 18px 48px rgba(15,23,42,.15);}',
     '.ag-cm-drawer[hidden]{display:none!important;}',
-    '.ag-cm-dr-hd{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid rgba(148,163,184,.16);background:rgba(148,163,184,.05);}',
-    '.ag-cm-subbar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 10px;border-bottom:1px solid rgba(148,163,184,.13);font-size:11px;background:rgba(148,163,184,.03);}',
-    '.ag-cm-dr-sel{flex:1 1 auto;min-width:100px;height:27px;padding:0 7px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-1,#161922);color:inherit;font-size:12px;font-weight:600;outline:0;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dr-sel{background:#F8FAFC;color:#0F172A;border-color:rgba(15,23,42,.18);}',
-    '.ag-cm-icon-btn,.ag-cm-chip{height:24px;padding:0 7px;border-radius:6px;border:1px solid rgba(148,163,184,.22);background:transparent;color:inherit;font-size:11px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;}',
-    '.ag-cm-icon-btn:hover,.ag-cm-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.1);}',
-    '.ag-cm-chip[data-on="1"]{border-color:rgba(102,157,246,.42);background:rgba(102,157,246,.14);color:var(--primary,#669DF6);font-weight:600;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-chip[data-on="1"]{color:#2563EB;background:rgba(37,99,235,.1);}',
-    '.ag-cm-dr-body{flex:1 1 auto;overflow-y:auto;padding:11px;display:flex;flex-direction:column;gap:10px;font-size:12.8px;line-height:1.56;}',
-    '.ag-cm-empty{margin:auto;text-align:center;padding:24px 16px;color:var(--muted-foreground,#94A3B8);font-size:12px;max-width:320px;}',
-    '.ag-cm-msg{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:9px;border:1px solid rgba(148,163,184,.15);word-break:break-word;}',
-    '.ag-cm-msg[data-role="user"]{align-self:flex-end;max-width:88%;background:rgba(102,157,246,.14);border-color:rgba(102,157,246,.28);}',
-    '.ag-cm-msg[data-role="assistant"]{align-self:stretch;background:rgba(148,163,184,.06);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-msg[data-role="assistant"]{background:#F8FAFC;border-color:rgba(15,23,42,.1);}',
-    '.ag-cm-msg-meta{font-size:10.5px;color:var(--muted-foreground,#94A3B8);display:flex;justify-content:space-between;gap:8px;}',
-    '.ag-cm-think{border-left:2px solid rgba(148,163,184,.35);padding-left:8px;font-size:11.5px;color:var(--muted-foreground,#94A3B8);}',
+    '.ag-cm-dr-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 12px;border-bottom:1px solid rgba(148,163,184,.13);}',
+    '.ag-cm-hd-left,.ag-cm-hd-right{display:flex;align-items:center;gap:5px;min-width:0;}',
+    '.ag-cm-icon-btn,.ag-cm-chip{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.2);background:transparent;color:inherit;font-size:11px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;}',
+    '.ag-cm-icon-btn:hover,.ag-cm-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.09);}',
+    '.ag-cm-chip[data-on="1"]{border-color:rgba(102,157,246,.42);background:rgba(102,157,246,.13);color:var(--primary,#669DF6);font-weight:600;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-chip[data-on="1"]{color:#2563EB;background:rgba(37,99,235,.09);}',
+    '.ag-cm-dr-body{flex:1 1 auto;overflow-y:auto;padding:14px 14px 8px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.58;}',
+    '.ag-cm-empty{margin:auto;text-align:center;padding:28px 18px;color:var(--muted-foreground,#94A3B8);font-size:12px;max-width:340px;line-height:1.6;}',
+    '.ag-cm-msg{display:flex;flex-direction:column;gap:6px;word-break:break-word;}',
+    '.ag-cm-msg[data-role="user"]{align-self:flex-end;max-width:86%;padding:8px 12px;border-radius:14px 14px 4px 14px;background:rgba(102,157,246,.16);border:1px solid rgba(102,157,246,.26);}',
+    'html[data-ag-cs-theme="light"] .ag-cm-msg[data-role="user"]{background:#EEF2FF;border-color:rgba(37,99,235,.2);color:#1E293B;}',
+    '.ag-cm-msg[data-role="assistant"]{align-self:stretch;padding:4px 2px;}',
+    '.ag-cm-msg-meta{font-size:10.5px;color:var(--muted-foreground,#94A3B8);display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+    '.ag-cm-think{border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(148,163,184,.05);padding:5px 9px;font-size:11.5px;color:var(--muted-foreground,#94A3B8);}',
     '.ag-cm-think summary{cursor:pointer;user-select:none;font-weight:500;}',
-    '.ag-cm-think-body{white-space:pre-wrap;margin-top:4px;max-height:180px;overflow-y:auto;}',
+    '.ag-cm-think-body{white-space:pre-wrap;margin-top:5px;max-height:190px;overflow-y:auto;padding-top:4px;border-top:1px solid rgba(148,163,184,.12);}',
     '.ag-cm-tools{display:flex;flex-direction:column;gap:5px;}',
-    '.ag-cm-tool-row{font-size:11px;padding:4px 7px;border-radius:6px;background:rgba(148,163,184,.08);color:var(--muted-foreground,#94A3B8);display:flex;align-items:center;justify-content:space-between;gap:6px;}',
-    '.ag-cm-diff-card{border:1px solid rgba(148,163,184,.24);border-radius:8px;overflow:hidden;background:rgba(0,0,0,.24);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-diff-card{background:#FFFFFF;border-color:rgba(15,23,42,.15);}',
-    '.ag-cm-diff-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;font-size:11px;font-weight:600;border-bottom:1px solid rgba(148,163,184,.16);background:rgba(148,163,184,.07);}',
-    '.ag-cm-diff-pre{max-height:190px;overflow:auto;padding:5px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.2px;line-height:1.42;}',
-    '.ag-cm-dl{padding:0 8px;white-space:pre;}',
+    '.ag-cm-tool-row{font-size:11px;padding:4px 8px;border-radius:7px;border:1px solid rgba(148,163,184,.14);background:rgba(148,163,184,.05);color:var(--muted-foreground,#94A3B8);display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+    '.ag-cm-diff-card{border:1px solid rgba(148,163,184,.24);border-radius:9px;overflow:hidden;background:rgba(0,0,0,.22);}',
+    'html[data-ag-cs-theme="light"] .ag-cm-diff-card{background:#FFFFFF;border-color:rgba(15,23,42,.14);}',
+    '.ag-cm-diff-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 9px;font-size:11px;font-weight:600;border-bottom:1px solid rgba(148,163,184,.14);background:rgba(148,163,184,.06);}',
+    '.ag-cm-diff-pre{max-height:180px;overflow:auto;padding:5px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.2px;line-height:1.42;}',
+    '.ag-cm-dl{padding:0 9px;white-space:pre;}',
     '.ag-cm-dl[data-k="add"]{background:rgba(34,197,94,.15);color:#86EFAC;}',
     '.ag-cm-dl[data-k="del"]{background:rgba(239,68,68,.15);color:#FCA5A5;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="add"]{background:rgba(22,163,74,.12);color:#15803D;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="del"]{background:rgba(220,38,38,.11);color:#B91C1C;}',
-    '.ag-cm-dl[data-k="hunk"]{color:var(--muted-foreground,#94A3B8);opacity:.85;}',
-    '.ag-cm-diff-acts{display:flex;align-items:center;gap:6px;padding:6px 8px;border-top:1px solid rgba(148,163,184,.14);}',
-    '.ag-cm-btn-ok{height:24px;padding:0 10px;border-radius:5px;border:0;background:#22C55E;color:#052E16;font-size:11px;font-weight:600;cursor:pointer;}',
-    '.ag-cm-btn-no{height:24px;padding:0 9px;border-radius:5px;border:1px solid rgba(248,113,113,.4);background:transparent;color:#F87171;font-size:11px;cursor:pointer;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="add"]{background:rgba(22,163,74,.11);color:#15803D;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="del"]{background:rgba(220,38,38,.1);color:#B91C1C;}',
+    '.ag-cm-dl[data-k="hunk"]{color:var(--muted-foreground,#94A3B8);}',
+    '.ag-cm-diff-acts{display:flex;align-items:center;gap:6px;padding:6px 9px;border-top:1px solid rgba(148,163,184,.13);}',
+    '.ag-cm-btn-ok{height:24px;padding:0 10px;border-radius:6px;border:0;background:#22C55E;color:#052E16;font-size:11px;font-weight:600;cursor:pointer;}',
+    '.ag-cm-btn-no{height:24px;padding:0 9px;border-radius:6px;border:1px solid rgba(239,68,68,.4);background:transparent;color:#EF4444;font-size:11px;cursor:pointer;}',
     '.ag-cm-text{white-space:pre-wrap;}',
-    '.ag-cm-code-wrap{margin:4px 0;border-radius:7px;border:1px solid rgba(148,163,184,.22);background:rgba(0,0,0,.28);overflow:hidden;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-code-wrap{background:#F1F5F9;border-color:rgba(15,23,42,.12);}',
-    '.ag-cm-code-hd{display:flex;align-items:center;justify-content:space-between;padding:3px 8px;font-size:10.5px;color:var(--muted-foreground,#94A3B8);border-bottom:1px solid rgba(148,163,184,.14);}',
+    '.ag-cm-code-wrap{margin:4px 0;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(0,0,0,.26);overflow:hidden;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-code-wrap{background:#F1F5F9;border-color:rgba(15,23,42,.11);}',
+    '.ag-cm-code-hd{display:flex;align-items:center;justify-content:space-between;padding:3px 9px;font-size:10.5px;color:var(--muted-foreground,#94A3B8);border-bottom:1px solid rgba(148,163,184,.13);}',
     '.ag-cm-code-pre{margin:0;padding:8px 10px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.8px;line-height:1.45;white-space:pre;}',
-    '.ag-cm-relay-bar{display:flex;align-items:center;gap:6px;padding-top:4px;border-top:1px dashed rgba(148,163,184,.16);flex-wrap:wrap;}',
-    '.ag-cm-dr-ft{padding:8px 10px;border-top:1px solid rgba(148,163,184,.18);display:flex;flex-direction:column;gap:6px;}',
+    '.ag-cm-relay-bar{display:flex;align-items:center;gap:6px;padding-top:4px;flex-wrap:wrap;}',
+    // Unified Claude / Codex Composer Box
+    '.ag-cm-comp-wrap{padding:8px 12px 12px;position:relative;}',
+    '.ag-cm-comp-box{display:flex;flex-direction:column;gap:6px;padding:9px 10px 8px;border-radius:14px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-1,#181B26);box-shadow:0 4px 16px rgba(0,0,0,.18);transition:border-color .15s ease;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-comp-box{background:#FFFFFF;border-color:rgba(15,23,42,.16);box-shadow:0 4px 14px rgba(15,23,42,.06);}',
+    '.ag-cm-comp-box:focus-within{border-color:var(--primary,#669DF6);}',
     '.ag-cm-ctx-bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap;}',
-    '.ag-cm-ta{width:100%;min-height:58px;max-height:140px;resize:vertical;padding:7px 9px;border-radius:8px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-1,#161922);color:inherit;font-size:12.5px;font-family:inherit;outline:0;box-sizing:border-box;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-ta{background:#FFFFFF;color:#0F172A;border-color:rgba(15,23,42,.18);}',
-    '.ag-cm-ta:focus{border-color:var(--primary,#669DF6);}',
-    '.ag-cm-ft-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
-    '.ag-cm-status{font-size:11px;color:var(--muted-foreground,#94A3B8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-    '.ag-cm-send-btn{height:28px;padding:0 12px;border-radius:6px;border:0;background:var(--primary,#669DF6);color:#090D16;font-size:12px;font-weight:600;cursor:pointer;}',
-    '.ag-cm-send-btn[data-stop="true"]{background:#EF4444;color:#FFFFFF;}',
+    '.ag-cm-ta{width:100%;min-height:48px;max-height:150px;resize:none;padding:2px 2px;border:0;background:transparent;color:inherit;font-size:13px;line-height:1.5;font-family:inherit;outline:0;box-sizing:border-box;}',
+    '.ag-cm-comp-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:2px;}',
+    '.ag-cm-bar-left{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;}',
+    '.ag-cm-sel-pill{height:26px;padding:0 9px;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(148,163,184,.07);color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;max-width:175px;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-sel-pill{background:#F1F5F9;border-color:rgba(15,23,42,.12);}',
+    '.ag-cm-sel-pill:hover{border-color:var(--primary,#669DF6);}',
+    '.ag-cm-send-round{width:28px;height:28px;border-radius:999px;border:0;background:var(--primary,#669DF6);color:#090D16;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-send-round{background:#111827;color:#FFFFFF;}',
+    '.ag-cm-send-round[data-stop="true"]{background:#EF4444;color:#FFFFFF;}',
+    // Upward Claude / Codex Popover Menus
+    '.ag-cm-pop{position:absolute;left:12px;right:12px;bottom:calc(100% - 4px);z-index:30;max-height:290px;overflow-y:auto;padding:6px;border-radius:12px;border:1px solid rgba(148,163,184,.28);background:var(--ag-cs-tonal-2,#151822);box-shadow:0 16px 40px rgba(0,0,0,.48);display:flex;flex-direction:column;gap:2px;}',
+    'html[data-ag-cs-theme="light"] .ag-cm-pop{background:#FFFFFF;border-color:rgba(15,23,42,.15);box-shadow:0 12px 32px rgba(15,23,42,.16);}',
+    '.ag-cm-pop[hidden]{display:none!important;}',
+    '.ag-cm-pop-grp{padding:4px 8px 2px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground,#94A3B8);}',
+    '.ag-cm-pop-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:12px;cursor:pointer;text-align:left;}',
+    '.ag-cm-pop-item:hover{background:rgba(148,163,184,.12);}',
+    '.ag-cm-pop-item[data-active="1"]{background:rgba(102,157,246,.15);font-weight:600;color:var(--primary,#669DF6);}',
+    'html[data-ag-cs-theme="light"] .ag-cm-pop-item[data-active="1"]{color:#2563EB;}',
   ].join('\n');
 
   const UI_COPY = {
     'zh-CN': {
       secTitle: '第三方模型 · Custom Models',
-      manage: '管理',
-      addPrompt: '+ 接入第三方模型 (OpenAI / Claude / DeepSeek / Ollama...)',
-      drawerTitle: '第三方模型副驾驶',
-      clearChat: '清空',
-      close: '关闭',
-      emptyHint: '已打通「主对话上下文同步 + 本地代码读写 + 双脑接力」。可直接提问、让右侧模型改项目代码，或将方案一键推回左下角主输入框执行。',
-      placeholder: '输入任务或问题 (可同步左侧上下文并直接读写代码，Enter 发送)...',
-      send: '发送',
-      stop: '停止',
-      thinking: '思考过程 (Reasoning)',
+      manage: '配置',
+      addPrompt: '+ 接入第三方服务商与模型...',
+      newChat: '新对话',
+      emptyHint: '支持 Claude / Codex 风格思考强度调节，自动复用 Antigravity 系统提示词、Skills、本地文件/终端/MCP 工具链，并可同步左侧主会话上下文。',
+      placeholder: '向模型提问、执行代码修改或调用 Skill (Enter 发送，Shift+Enter 换行)...',
+      thinking: '思考过程',
       copy: '复制',
       copied: '已复制',
-      streaming: '正在流式推理 / 执行工具...',
-      ready: '直连就绪',
-      noModels: '未配置可用模型',
-      wsUnset: '项目目录: 点击设置',
-      wsPrefix: '项目: ',
-      wsPrompt: '确认或修改右侧模型允许读写的项目根目录绝对路径：',
-      modeConfirm: '改码: 预览确认',
-      modeAuto: '改码: 自动写入',
-      ctxOff: '主对话同步: 关',
-      ctxOn: '同步主对话: {0}轮 (已读{1})',
-      toolsOn: '改码工具: 开',
-      toolsOff: '改码工具: 关',
-      quoteSel: '+ 引用选中 ({0}字)',
-      quotedTag: '已附带选中 ({0}字) ×',
-      approveBtn: '应用修改',
+      noModels: '选择或添加模型',
+      wsUnset: '目录: 未绑定',
+      wsPrompt: '设置允许读写的项目工作区根目录路径：',
+      agyOn: 'AGY提示词+Skills({0})',
+      agyOff: 'AGY提示词: 关',
+      pickSkill: '+ Skill',
+      skillSearchPh: '搜索 Antigravity Skill 注入当前对话...',
+      modeConfirm: '审批执行',
+      modeAuto: '自动执行',
+      ctxOff: '主会话同步: 关',
+      ctxOn: '主会话: {0}轮({1})',
+      quoteSel: '+ 引用选中({0}字)',
+      quotedTag: '已引用({0}字) ×',
+      approveBtn: '允许并执行',
       rejectBtn: '拒绝',
       undoBtn: '撤回修改',
-      undoneLbl: '已撤回还原',
-      appliedLbl: '已写入磁盘',
-      rejectedLbl: '已拒绝修改',
+      undoneLbl: '已撤回',
+      appliedLbl: '已执行',
+      rejectedLbl: '已拒绝',
       relayInsert: '填入主输入框',
       relayExec: '交给主会话执行',
-      relayOk: '已填入左下角主输入框',
+      effLabels: { off: '思考: 关', low: '思考: 低', medium: '思考: 中', high: '思考: 高', xhigh: '思考: 极高' },
+      effDescs: {
+        off: '不开启推理预算，极速直出',
+        low: '轻量推理 (~2K tokens)',
+        medium: '均衡思考 (~8K tokens)',
+        high: '深度推理 (~16K tokens · 推荐)',
+        xhigh: '极限思考 (~32K / xhigh)',
+      },
       relayPrefix: '请根据以下方案修改当前项目代码并完成验证：\n\n',
     },
     en: {
       secTitle: 'Custom Models',
-      manage: 'Manage',
-      addPrompt: '+ Add Custom Model (OpenAI / Claude / DeepSeek / Ollama...)',
-      drawerTitle: 'Custom Model Copilot',
-      clearChat: 'Clear',
-      close: 'Close',
-      emptyHint: 'Context sync, workspace file editing (with Diff approval & Undo), and main composer relay are active.',
-      placeholder: 'Ask or instruct custom model to edit workspace files (Enter to send)...',
-      send: 'Send',
-      stop: 'Stop',
-      thinking: 'Reasoning',
+      manage: 'Settings',
+      addPrompt: '+ Add Provider & Models...',
+      newChat: 'New Chat',
+      emptyHint: 'Claude/Codex-style Thinking Effort control, Antigravity System Prompt + Skills reuse, workspace file/terminal/MCP tools, and main chat sync.',
+      placeholder: 'Ask, edit files, run commands, or invoke Skills (Enter to send)...',
+      thinking: 'Thinking',
       copy: 'Copy',
       copied: 'Copied',
-      streaming: 'Streaming / running tools...',
-      ready: 'Ready',
-      noModels: 'No enabled models',
-      wsUnset: 'Workspace: Set path',
-      wsPrefix: 'Dir: ',
-      wsPrompt: 'Enter workspace root directory path for file tools:',
-      modeConfirm: 'Write: Confirm Diff',
-      modeAuto: 'Write: Auto Apply',
+      noModels: 'Select Model',
+      wsUnset: 'Dir: Unset',
+      wsPrompt: 'Set workspace root path:',
+      agyOn: 'AGY+Skills({0})',
+      agyOff: 'AGY Prompt: Off',
+      pickSkill: '+ Skill',
+      skillSearchPh: 'Filter Antigravity Skills to attach...',
+      modeConfirm: 'Ask First',
+      modeAuto: 'Auto Run',
       ctxOff: 'Host Sync: Off',
-      ctxOn: 'Host Sync: {0} ({1} read)',
-      toolsOn: 'File Tools: On',
-      toolsOff: 'File Tools: Off',
-      quoteSel: '+ Quote Selection ({0}c)',
-      quotedTag: 'Quoted ({0}c) x',
-      approveBtn: 'Apply Edit',
+      ctxOn: 'Host: {0}({1})',
+      quoteSel: '+ Quote({0}c)',
+      quotedTag: 'Quoted({0}c) x',
+      approveBtn: 'Approve & Run',
       rejectBtn: 'Reject',
       undoBtn: 'Undo Edit',
       undoneLbl: 'Reverted',
-      appliedLbl: 'Applied',
+      appliedLbl: 'Done',
       rejectedLbl: 'Rejected',
       relayInsert: 'Insert to Composer',
       relayExec: 'Send to Main Agent',
-      relayOk: 'Inserted into main composer',
+      effLabels: { off: 'Think: Off', low: 'Think: Low', medium: 'Think: Med', high: 'Think: High', xhigh: 'Think: Max' },
+      effDescs: {
+        off: 'Fast direct response',
+        low: 'Light reasoning (~2K)',
+        medium: 'Balanced reasoning (~8K)',
+        high: 'Deep reasoning (~16K)',
+        xhigh: 'Maximum effort (~32K / xhigh)',
+      },
       relayPrefix: 'Please apply and verify the following changes in the workspace:\n\n',
     },
   };
@@ -252,9 +268,7 @@
     let lastIdx = 0;
     let match;
     while ((match = fenceRe.exec(text)) !== null) {
-      if (match.index > lastIdx) {
-        container.appendChild(mk(doc, 'div', 'ag-cm-text', text.slice(lastIdx, match.index)));
-      }
+      if (match.index > lastIdx) container.appendChild(mk(doc, 'div', 'ag-cm-text', text.slice(lastIdx, match.index)));
       const lang = match[1] || 'code';
       const codeBody = match[2] || '';
       const wrap = mk(doc, 'div', 'ag-cm-code-wrap');
@@ -284,35 +298,39 @@
     if (!Array.isArray(toolEvents) || toolEvents.length === 0) return;
     const wrap = mk(doc, 'div', 'ag-cm-tools');
     for (const ev of toolEvents) {
-      if (ev.diffText) {
+      if (ev.diffText || ev.commandPreview) {
         const card = mk(doc, 'div', 'ag-cm-diff-card');
         card.setAttribute('data-testid', 'prism-cm-diff-card');
         const hd = mk(doc, 'div', 'ag-cm-diff-hd');
-        hd.appendChild(mk(doc, 'span', '', `${ev.relPath || ev.summary} (+${ev.addedLines || 0}/-${ev.removedLines || 0})`));
-        const stateTxt =
-          ev.undone ? copy.undoneLbl : ev.status === 'applied' ? copy.appliedLbl : ev.status === 'rejected' ? copy.rejectedLbl : ev.name;
+        const titleTxt = ev.diffText
+          ? `${ev.relPath || ev.summary} (+${ev.addedLines || 0}/-${ev.removedLines || 0})`
+          : `$ ${ev.commandPreview}`;
+        hd.appendChild(mk(doc, 'span', 'ag-cm-dd-name', titleTxt));
+        const stateTxt = ev.undone ? copy.undoneLbl : ev.status === 'applied' ? copy.appliedLbl : ev.status === 'rejected' ? copy.rejectedLbl : ev.name;
         hd.appendChild(mk(doc, 'span', '', stateTxt));
         card.appendChild(hd);
 
-        const pre = mk(doc, 'div', 'ag-cm-diff-pre');
-        for (const line of String(ev.diffText).split('\n')) {
-          const dl = mk(doc, 'div', 'ag-cm-dl', line);
-          if (line.startsWith('+') && !line.startsWith('+++')) dl.setAttribute('data-k', 'add');
-          else if (line.startsWith('-') && !line.startsWith('---')) dl.setAttribute('data-k', 'del');
-          else if (line.startsWith('@@')) dl.setAttribute('data-k', 'hunk');
-          pre.appendChild(dl);
+        if (ev.diffText) {
+          const pre = mk(doc, 'div', 'ag-cm-diff-pre');
+          for (const line of String(ev.diffText).split('\n')) {
+            const dl = mk(doc, 'div', 'ag-cm-dl', line);
+            if (line.startsWith('+') && !line.startsWith('+++')) dl.setAttribute('data-k', 'add');
+            else if (line.startsWith('-') && !line.startsWith('---')) dl.setAttribute('data-k', 'del');
+            else if (line.startsWith('@@')) dl.setAttribute('data-k', 'hunk');
+            pre.appendChild(dl);
+          }
+          card.appendChild(pre);
+        } else if (ev.outputPreview) {
+          card.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', ev.outputPreview));
         }
-        card.appendChild(pre);
 
         if (ev.status === 'pending-approval' && ev.approvalId && typeof onApprove === 'function') {
           const acts = mk(doc, 'div', 'ag-cm-diff-acts');
           const okBtn = mk(doc, 'button', 'ag-cm-btn-ok', copy.approveBtn);
           okBtn.type = 'button';
-          okBtn.setAttribute('data-testid', 'prism-cm-approve-btn');
           okBtn.addEventListener('click', () => { okBtn.disabled = true; onApprove(ev, true); });
           const noBtn = mk(doc, 'button', 'ag-cm-btn-no', copy.rejectBtn);
           noBtn.type = 'button';
-          noBtn.setAttribute('data-testid', 'prism-cm-reject-btn');
           noBtn.addEventListener('click', () => { noBtn.disabled = true; onApprove(ev, false); });
           acts.appendChild(okBtn);
           acts.appendChild(noBtn);
@@ -321,7 +339,6 @@
           const acts = mk(doc, 'div', 'ag-cm-diff-acts');
           const undoBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.undoBtn);
           undoBtn.type = 'button';
-          undoBtn.setAttribute('data-testid', 'prism-cm-undo-btn');
           undoBtn.addEventListener('click', () => onUndo(ev));
           acts.appendChild(undoBtn);
           card.appendChild(acts);
@@ -329,7 +346,7 @@
         wrap.appendChild(card);
       } else {
         const row = mk(doc, 'div', 'ag-cm-tool-row');
-        row.appendChild(mk(doc, 'span', '', `${ev.name}(${ev.summary || ''})`));
+        row.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `${ev.name}(${ev.summary || ''})`));
         row.appendChild(mk(doc, 'span', '', ev.status === 'error' ? ev.error || 'err' : ev.status));
         wrap.appendChild(row);
       }
@@ -408,9 +425,8 @@
       let cur = fiberKey ? rootEl[fiberKey] : null;
       for (let step = 0; cur && step < 18 && !candidateWorkspace; step++) {
         const val = cur.memoizedProps?.value;
-        const st = val?.store?.getState?.();
-        if (st?.trajectorySummaries?.summaries) {
-          const summaries = st.trajectorySummaries.summaries;
+        const summaries = val?.store?.getState?.()?.trajectorySummaries?.summaries;
+        if (summaries) {
           const targetSummary = (cascadeId && summaries[cascadeId]) || Object.values(summaries)[0];
           const wsList = targetSummary?.workspaces || targetSummary?.workspaceUris || [];
           if (Array.isArray(wsList) && wsList.length > 0) {
@@ -492,7 +508,6 @@
     }
     if (!editor) return false;
     try { editor.focus?.(); } catch {}
-
     if (typeof editor.value === 'string' && editor.tagName === 'TEXTAREA') {
       editor.value = editor.value ? `${editor.value}\n\n${text}` : text;
       try { editor.dispatchEvent(new (win?.Event || Event)('input', { bubbles: true })); } catch {}

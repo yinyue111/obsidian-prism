@@ -1,4 +1,4 @@
-// Obsidian Prism — Custom Third-Party Models Daemon Service, Context Composer & Coding Agent Coordinator
+// Obsidian Prism — Custom Third-Party Models Daemon Service (V2 Multi-Model Providers + AGY Skills/Tools)
 // Zero external dependencies; clean-room implementation under GPL-3.0-only.
 
 import fs from 'node:fs';
@@ -8,15 +8,29 @@ import { assertNoSymlink, atomicWriteFileExclusiveSync } from '../../src/securit
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 import {
   CUSTOM_MODELS_SCHEMA_VERSION,
-  MAX_CUSTOM_MODELS,
+  MAX_CUSTOM_PROVIDERS,
+  MAX_MODELS_PER_PROVIDER,
   PROVIDER_PRESETS,
   PROTOCOLS,
+  REASONING_EFFORTS,
+  normalizeProviderEntry,
+  normalizeProviderModelItem,
   normalizeModelEntry,
+  normalizeReasoningEffort,
+  migrateParsedStoreToProviders,
+  flattenProvidersToRuntimeModels,
+  toPublicProviderEntry,
   toPublicModelEntry,
 } from './providers-catalog.mjs';
 import { fetchProviderModels, streamProviderChat } from './protocol-adapters.mjs';
 import { UndoSnapshotManager } from './workspace-tools.mjs';
 import { resolveEffectiveWorkspace, readTranscriptFallbackTurns } from './context-reader.mjs';
+import {
+  composeAntigravitySystemPrompt,
+  discoverAntigravityRules,
+  discoverAntigravitySkills,
+  discoverLocalMcpServers,
+} from './agy-env.mjs';
 import { runCustomModelAgentLoop } from './agent-loop.mjs';
 
 const MAX_CONCURRENT_STREAMS = 6;
@@ -24,25 +38,13 @@ const MAX_IMPORT_JSON_BYTES = 256 * 1024;
 const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 
 export function resolveCustomModelsConfigPath(customPath = null) {
-  if (typeof customPath === 'string' && customPath.trim()) {
-    return path.resolve(customPath.trim());
-  }
+  if (typeof customPath === 'string' && customPath.trim()) return path.resolve(customPath.trim());
   const envPath =
     typeof process.env.PRISM_CUSTOM_MODELS_CONFIG_PATH === 'string'
       ? process.env.PRISM_CUSTOM_MODELS_CONFIG_PATH.trim()
       : '';
-  if (envPath) {
-    return path.resolve(envPath);
-  }
+  if (envPath) return path.resolve(envPath);
   return path.join(os.homedir(), '.gemini', 'config', 'obsidian-prism-custom-models.json');
-}
-
-function createEmptyStore() {
-  return {
-    schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION,
-    activeModelId: '',
-    models: [],
-  };
 }
 
 function formatHostContextSystemBlock(hostTurns = [], selectedSnippet = '') {
@@ -50,24 +52,17 @@ function formatHostContextSystemBlock(hostTurns = [], selectedSnippet = '') {
   if (Array.isArray(hostTurns) && hostTurns.length > 0) {
     const formatted = hostTurns
       .slice(-16)
-      .map((t) => {
-        const who = t.role === 'user' ? 'User' : 'Main Agent';
-        return `[${who}]:\n${String(t.content || t.text || '').trim().slice(0, 3200)}`;
-      })
+      .map((t) => `[${t.role === 'user' ? 'User' : 'Main Agent'}]:\n${String(t.content || t.text || '').trim().slice(0, 3200)}`)
       .filter(Boolean)
       .join('\n\n---\n\n');
     if (formatted) {
       blocks.push(
-        `<active_antigravity_conversation_context>\nThe user is currently working in an Antigravity session. Recent main conversation turns:\n\n${formatted}\n</active_antigravity_conversation_context>`
+        `<active_antigravity_conversation_context>\nRecent turns from the active left-hand Antigravity conversation:\n\n${formatted}\n</active_antigravity_conversation_context>`
       );
     }
   }
   const sel = typeof selectedSnippet === 'string' ? selectedSnippet.trim().slice(0, 8000) : '';
-  if (sel) {
-    blocks.push(
-      `<user_highlighted_selection>\n${sel}\n</user_highlighted_selection>`
-    );
-  }
+  if (sel) blocks.push(`<user_highlighted_selection>\n${sel}\n</user_highlighted_selection>`);
   return blocks.join('\n\n');
 }
 
@@ -95,51 +90,45 @@ export class CustomModelsService {
     try {
       const resolved = assertNoSymlink(this._configPath);
       if (!fs.existsSync(resolved)) {
-        this._store = createEmptyStore();
+        this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: '', providers: [] };
         return this._store;
       }
       const raw = fs.readFileSync(resolved, 'utf8').replace(/^\uFEFF/, '').trim();
       if (!raw) {
-        this._store = createEmptyStore();
+        this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: '', providers: [] };
         return this._store;
       }
       const parsed = JSON.parse(raw);
-      const rawList = Array.isArray(parsed?.models) ? parsed.models : [];
-      const validModels = [];
-      const seenIds = new Set();
-      for (const item of rawList) {
-        if (validModels.length >= MAX_CUSTOM_MODELS) break;
-        try {
-          const norm = normalizeModelEntry({ ...item, allowEmptyKeyForDraft: true });
-          if (!seenIds.has(norm.id)) {
-            seenIds.add(norm.id);
-            validModels.push(norm);
-          }
-        } catch {}
-      }
+      const { providers, migrated } = migrateParsedStoreToProviders(parsed);
+      const flat = flattenProvidersToRuntimeModels(providers);
       let activeId = typeof parsed?.activeModelId === 'string' ? parsed.activeModelId.trim() : '';
-      if (activeId && !validModels.some((m) => m.id === activeId && m.enabled !== false)) {
-        activeId = validModels.find((m) => m.enabled !== false)?.id || '';
+      if (!activeId || !flat.some((m) => m.id === activeId && m.enabled)) {
+        activeId = flat.find((m) => m.enabled)?.id || '';
       }
-      this._store = {
-        schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION,
-        activeModelId: activeId,
-        models: validModels,
-      };
+      this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: activeId, providers };
+      if (migrated) {
+        try { this._persistStoreSync(); } catch {}
+      }
     } catch (err) {
       this._logger(`[custom-models] load fallback: ${sanitizeSecretText(err?.message || err)}`);
-      this._store = createEmptyStore();
+      this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: '', providers: [] };
     }
     return this._store;
   }
 
   _persistStoreSync() {
     const store = this._loadStoreSync();
+    const flat = flattenProvidersToRuntimeModels(store.providers);
+    if (store.activeModelId && !flat.some((m) => m.id === store.activeModelId && m.enabled)) {
+      store.activeModelId = flat.find((m) => m.enabled)?.id || '';
+    } else if (!store.activeModelId) {
+      store.activeModelId = flat.find((m) => m.enabled)?.id || '';
+    }
     const payload = JSON.stringify(
       {
         schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION,
         activeModelId: store.activeModelId || '',
-        models: store.models,
+        providers: store.providers,
       },
       null,
       2
@@ -154,7 +143,9 @@ export class CustomModelsService {
 
   getPublicState() {
     const store = this._loadStoreSync();
-    const models = store.models.map((m) => toPublicModelEntry(m)).filter(Boolean);
+    const providers = store.providers.map((p) => toPublicProviderEntry(p));
+    const runtimeModels = flattenProvidersToRuntimeModels(store.providers);
+    const models = runtimeModels.map((m) => toPublicModelEntry(m)).filter(Boolean);
     let activeModelId = store.activeModelId || '';
     if (!activeModelId || !models.some((m) => m.id === activeModelId && m.enabled)) {
       activeModelId = models.find((m) => m.enabled)?.id || '';
@@ -163,71 +154,162 @@ export class CustomModelsService {
       ok: true,
       schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION,
       activeModelId,
+      providers,
       models,
       presets: PROVIDER_PRESETS,
       protocols: PROTOCOLS,
+      reasoningEfforts: REASONING_EFFORTS,
     };
   }
 
-  _resolveRuntimeModelForDraftOrSaved(input = {}) {
+  saveProvider(input = {}) {
     const store = this._loadStoreSync();
-    const existing = input.id ? store.models.find((m) => m.id === String(input.id).trim()) || null : null;
-    if (!input.baseUrl && !input.provider && existing) return existing;
-    return normalizeModelEntry(
-      { ...input, modelId: input.modelId || existing?.modelId || 'probe-model' },
-      existing
-    );
+    const targetId = String(input.id || '').trim();
+    const idx = targetId ? store.providers.findIndex((p) => p.id === targetId) : -1;
+    const existing = idx >= 0 ? store.providers[idx] : null;
+    if (!existing && store.providers.length >= MAX_CUSTOM_PROVIDERS) {
+      throw new Error(`Maximum of ${MAX_CUSTOM_PROVIDERS} providers reached`);
+    }
+    const saved = normalizeProviderEntry(input, existing);
+    if (idx >= 0) store.providers[idx] = saved;
+    else store.providers.push(saved);
+    this._persistStoreSync();
+    return { ...this.getPublicState(), savedProvider: toPublicProviderEntry(saved) };
   }
 
+  deleteProvider(input = {}) {
+    const id = String(input.id || '').trim();
+    if (!id) throw new Error('Provider id is required');
+    const store = this._loadStoreSync();
+    const before = store.providers.length;
+    store.providers = store.providers.filter((p) => p.id !== id);
+    if (store.providers.length === before) throw new Error('Provider not found');
+    this._persistStoreSync();
+    return this.getPublicState();
+  }
+
+  addProviderModels(input = {}) {
+    const store = this._loadStoreSync();
+    const prov = store.providers.find((p) => p.id === String(input.providerId || '').trim());
+    if (!prov) throw new Error('Please save the provider configuration first');
+    const rawList = Array.isArray(input.modelIds)
+      ? input.modelIds
+      : String(input.modelIds || input.modelId || '')
+          .split(/[\r\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+    if (rawList.length === 0) throw new Error('Enter or select at least one Model ID');
+    const existingLower = new Set(prov.models.map((m) => m.modelId.toLowerCase()));
+    let addedCount = 0;
+    for (const rawId of rawList) {
+      if (prov.models.length >= MAX_MODELS_PER_PROVIDER) break;
+      const mid = String(rawId || '').trim();
+      if (!mid || existingLower.has(mid.toLowerCase())) continue;
+      prov.models.push(
+        normalizeProviderModelItem(
+          { modelId: mid, displayName: mid.replace(/^models\//, ''), enabled: true, reasoningEffort: input.reasoningEffort || 'high' },
+          prov.preset
+        )
+      );
+      existingLower.add(mid.toLowerCase());
+      addedCount += 1;
+    }
+    prov.updatedAt = Date.now();
+    this._persistStoreSync();
+    return { ...this.getPublicState(), addedCount, savedProvider: toPublicProviderEntry(prov) };
+  }
+
+  updateProviderModel(input = {}) {
+    const store = this._loadStoreSync();
+    const modelKey = String(input.id || input.modelEntryId || '').trim();
+    for (const prov of store.providers) {
+      const m = prov.models.find((x) => x.id === modelKey);
+      if (!m) continue;
+      if (input.enabled !== undefined) m.enabled = Boolean(input.enabled);
+      if (input.displayName !== undefined && String(input.displayName).trim()) {
+        m.displayName = String(input.displayName).trim().slice(0, 96);
+      }
+      if (input.reasoningEffort !== undefined) {
+        m.reasoningEffort = normalizeReasoningEffort(input.reasoningEffort, m.reasoningEffort);
+      }
+      m.updatedAt = Date.now();
+      prov.updatedAt = Date.now();
+      this._persistStoreSync();
+      return { ...this.getPublicState(), savedProvider: toPublicProviderEntry(prov) };
+    }
+    throw new Error('Model not found');
+  }
+
+  deleteProviderModel(input = {}) {
+    const store = this._loadStoreSync();
+    const modelKey = String(input.id || '').trim();
+    for (const prov of store.providers) {
+      const before = prov.models.length;
+      prov.models = prov.models.filter((m) => m.id !== modelKey);
+      if (prov.models.length !== before) {
+        prov.updatedAt = Date.now();
+        this._persistStoreSync();
+        return { ...this.getPublicState(), savedProvider: toPublicProviderEntry(prov) };
+      }
+    }
+    throw new Error('Model not found');
+  }
+
+  // Legacy single-model helpers (group into matching Base URL provider or create one)
   saveModel(input = {}) {
     const store = this._loadStoreSync();
-    const targetId = typeof input.id === 'string' ? input.id.trim() : '';
-    const existingIdx = targetId ? store.models.findIndex((m) => m.id === targetId) : -1;
-    const existing = existingIdx >= 0 ? store.models[existingIdx] : null;
-    if (!existing && store.models.length >= MAX_CUSTOM_MODELS) {
-      throw new Error(`Maximum of ${MAX_CUSTOM_MODELS} custom models reached`);
-    }
-    const saved = normalizeModelEntry(input, existing);
-    if (existingIdx >= 0) store.models[existingIdx] = saved;
-    else store.models.push(saved);
+    const flat = flattenProvidersToRuntimeModels(store.providers);
+    const existingFlat = input.id ? flat.find((m) => m.id === String(input.id).trim()) || null : null;
+    const norm = normalizeModelEntry(input, existingFlat);
 
-    if (saved.enabled && (!store.activeModelId || !store.models.some((m) => m.id === store.activeModelId && m.enabled))) {
-      store.activeModelId = saved.id;
-    } else if (!saved.enabled && store.activeModelId === saved.id) {
-      store.activeModelId = store.models.find((m) => m.enabled)?.id || '';
+    if (existingFlat) {
+      const oldProv = store.providers.find((p) => p.id === existingFlat.providerId);
+      if (oldProv) oldProv.models = oldProv.models.filter((m) => m.id !== existingFlat.id);
     }
+    let targetProv = store.providers.find(
+      (p) => p.protocol === norm.protocol && p.baseUrl.toLowerCase() === norm.baseUrl.toLowerCase()
+    );
+    if (!targetProv) {
+      targetProv = normalizeProviderEntry({
+        preset: norm.provider,
+        name: norm.providerName,
+        protocol: norm.protocol,
+        baseUrl: norm.baseUrl,
+        apiKey: norm.apiKey,
+        maxOutputTokens: norm.maxOutputTokens,
+        systemPrompt: norm.systemPrompt,
+        models: [],
+      });
+      store.providers.push(targetProv);
+    } else {
+      if (norm.apiKey) targetProv.apiKey = norm.apiKey;
+      if (input.clearApiKey) targetProv.apiKey = '';
+      targetProv.maxOutputTokens = norm.maxOutputTokens;
+      if (input.systemPrompt !== undefined) targetProv.systemPrompt = norm.systemPrompt;
+    }
+    targetProv.models.push({
+      id: norm.id,
+      modelId: norm.modelId,
+      displayName: norm.displayName,
+      enabled: norm.enabled,
+      reasoningEffort: norm.reasoningEffort,
+      brand: norm.brand,
+      updatedAt: Date.now(),
+    });
+    store.providers = store.providers.filter((p) => p.models.length > 0 || p.id === targetProv.id);
     this._persistStoreSync();
-    return { ...this.getPublicState(), savedModel: toPublicModelEntry(saved) };
+    return { ...this.getPublicState(), savedModel: toPublicModelEntry(norm) };
   }
 
   deleteModel(input = {}) {
-    const id = String(input.id || '').trim();
-    if (!id) throw new Error('Model id is required');
-    const store = this._loadStoreSync();
-    const before = store.models.length;
-    store.models = store.models.filter((m) => m.id !== id);
-    if (store.models.length === before) throw new Error('Model not found');
-    if (store.activeModelId === id) {
-      store.activeModelId = store.models.find((m) => m.enabled)?.id || '';
-    }
-    this._persistStoreSync();
-    return this.getPublicState();
+    return this.deleteProviderModel(input);
   }
 
   toggleModel(input = {}) {
-    const id = String(input.id || '').trim();
-    const store = this._loadStoreSync();
-    const item = store.models.find((m) => m.id === id);
-    if (!item) throw new Error('Model not found');
-    item.enabled = input.enabled !== undefined ? Boolean(input.enabled) : !item.enabled;
-    item.updatedAt = Date.now();
-    if (!item.enabled && store.activeModelId === id) {
-      store.activeModelId = store.models.find((m) => m.enabled)?.id || '';
-    } else if (item.enabled && !store.activeModelId) {
-      store.activeModelId = item.id;
-    }
-    this._persistStoreSync();
-    return this.getPublicState();
+    const flat = flattenProvidersToRuntimeModels(this._loadStoreSync().providers);
+    const cur = flat.find((m) => m.id === String(input.id || '').trim());
+    if (!cur) throw new Error('Model not found');
+    return this.updateProviderModel({ id: cur.id, enabled: input.enabled !== undefined ? Boolean(input.enabled) : !cur.enabled });
   }
 
   selectActiveModel(input = {}) {
@@ -238,35 +320,39 @@ export class CustomModelsService {
       this._persistStoreSync();
       return this.getPublicState();
     }
-    const target = store.models.find((m) => m.id === id);
+    const flat = flattenProvidersToRuntimeModels(store.providers);
+    const target = flat.find((m) => m.id === id);
     if (!target) throw new Error('Model not found');
-    if (!target.enabled) {
-      target.enabled = true;
-      target.updatedAt = Date.now();
+    if (!target.enabled) this.updateProviderModel({ id, enabled: true });
+    store.activeModelId = id;
+    if (input.reasoningEffort !== undefined) {
+      this.updateProviderModel({ id, reasoningEffort: input.reasoningEffort });
+    } else {
+      this._persistStoreSync();
     }
-    store.activeModelId = target.id;
-    this._persistStoreSync();
     return this.getPublicState();
   }
 
   exportSanitizedConfig() {
     const store = this._loadStoreSync();
-    const exportedModels = store.models.map((m) => ({
-      provider: m.provider,
-      protocol: m.protocol,
-      displayName: m.displayName,
-      modelId: m.modelId,
-      baseUrl: m.baseUrl,
-      enabled: m.enabled,
-      contextWindow: m.contextWindow,
-      maxOutputTokens: m.maxOutputTokens,
-      temperature: m.temperature,
-      systemPrompt: m.systemPrompt,
+    const exportedProviders = store.providers.map((p) => ({
+      preset: p.preset,
+      name: p.name,
+      protocol: p.protocol,
+      baseUrl: p.baseUrl,
+      maxOutputTokens: p.maxOutputTokens,
+      systemPrompt: p.systemPrompt,
+      models: p.models.map((m) => ({
+        modelId: m.modelId,
+        displayName: m.displayName,
+        enabled: m.enabled,
+        reasoningEffort: m.reasoningEffort,
+      })),
     }));
     return {
       ok: true,
-      json: JSON.stringify({ schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, exportedAt: new Date().toISOString(), models: exportedModels }, null, 2),
-      count: exportedModels.length,
+      json: JSON.stringify({ schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, exportedAt: new Date().toISOString(), providers: exportedProviders }, null, 2),
+      count: exportedProviders.reduce((n, p) => n + p.models.length, 0),
     };
   }
 
@@ -276,20 +362,89 @@ export class CustomModelsService {
       throw new Error('Invalid or oversized import payload');
     }
     const parsed = JSON.parse(rawJson);
-    const incoming = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.models) ? parsed.models : null;
-    if (!incoming) throw new Error('Import JSON must contain a models array');
+    const { providers: incoming } = migrateParsedStoreToProviders(Array.isArray(parsed) ? { models: parsed } : parsed);
+    if (!incoming || incoming.length === 0) throw new Error('No valid providers or models found in JSON');
     const store = this._loadStoreSync();
     let importedCount = 0;
-    for (const raw of incoming) {
-      if (store.models.length >= MAX_CUSTOM_MODELS) break;
-      store.models.push(normalizeModelEntry({ ...raw, id: '', apiKey: '', allowEmptyKeyForDraft: true }));
-      importedCount += 1;
-    }
-    if (!store.activeModelId) {
-      store.activeModelId = store.models.find((m) => m.enabled)?.id || '';
+    for (const p of incoming) {
+      if (store.providers.length >= MAX_CUSTOM_PROVIDERS) break;
+      p.apiKey = '';
+      store.providers.push(p);
+      importedCount += p.models.length;
     }
     this._persistStoreSync();
     return { ...this.getPublicState(), importedCount };
+  }
+
+  _resolveEndpointDraft(input = {}) {
+    const store = this._loadStoreSync();
+    const existingProv =
+      (input.providerId && store.providers.find((p) => p.id === input.providerId)) ||
+      (input.id && store.providers.find((p) => p.id === input.id || p.models.some((m) => m.id === input.id))) ||
+      null;
+    const normProv = normalizeProviderEntry(
+      {
+        preset: input.preset || input.provider || existingProv?.preset || 'openai',
+        protocol: input.protocol || existingProv?.protocol,
+        baseUrl: input.baseUrl || existingProv?.baseUrl,
+        apiKey: input.apiKey,
+        clearApiKey: input.clearApiKey,
+        maxOutputTokens: input.maxOutputTokens || existingProv?.maxOutputTokens || 32000,
+      },
+      existingProv
+    );
+    const probeModelId =
+      String(input.modelId || '').trim() ||
+      existingProv?.models?.[0]?.modelId ||
+      'gpt-4.1-mini';
+    return { ...normProv, modelId: probeModelId };
+  }
+
+  async fetchModels(input = {}) {
+    const draft = this._resolveEndpointDraft(input);
+    return fetchProviderModels(draft, {
+      fetchImpl: this._fetchImpl,
+      dnsLookup: this._dnsLookup,
+      skipDnsLookup: this._skipDnsLookup,
+      timeoutMs: 18000,
+    });
+  }
+
+  async testConnection(input = {}) {
+    const draft = this._resolveEndpointDraft(input);
+    let modelToProbe = draft.modelId;
+    if (!input.modelId) {
+      try {
+        const fetched = await fetchProviderModels(draft, {
+          fetchImpl: this._fetchImpl,
+          dnsLookup: this._dnsLookup,
+          skipDnsLookup: this._skipDnsLookup,
+          timeoutMs: 8000,
+        });
+        if (fetched.models?.length > 0 && !fetched.models.includes(modelToProbe)) {
+          modelToProbe = fetched.models[0];
+        }
+      } catch {}
+    }
+    const res = await streamProviderChat(
+      { ...draft, modelId: modelToProbe },
+      [{ role: 'user', content: 'Reply with "OK" only.' }],
+      {
+        maxOutputTokens: 64,
+        reasoningEffort: 'off',
+        systemPrompt: '',
+        fetchImpl: this._fetchImpl,
+        dnsLookup: this._dnsLookup,
+        skipDnsLookup: this._skipDnsLookup,
+        timeoutMs: 25000,
+      }
+    );
+    return {
+      ok: true,
+      latencyMs: res.latencyMs,
+      modelId: modelToProbe,
+      replyPreview: sanitizeSecretText(String(res.content || res.reasoning || 'OK').trim()).slice(0, 120),
+    };
   }
 
   resolveWorkspace(input = {}) {
@@ -299,6 +454,20 @@ export class CustomModelsService {
       cascadeId: input.cascadeId || '',
       homeDir: this._homeDir,
     });
+  }
+
+  listAntigravityEnvironment(input = {}) {
+    const ws = this.resolveWorkspace(input);
+    const skills = discoverAntigravitySkills({ workspaceRoot: ws.workspaceRoot, homeDir: this._homeDir });
+    const rules = discoverAntigravityRules({ workspaceRoot: ws.workspaceRoot, homeDir: this._homeDir });
+    const mcpServers = discoverLocalMcpServers({ homeDir: this._homeDir });
+    return {
+      ok: true,
+      workspaceRoot: ws.workspaceRoot,
+      skills: skills.map((s) => ({ name: s.name, description: s.description, source: s.source })),
+      ruleCount: rules.length,
+      mcpCount: mcpServers.length,
+    };
   }
 
   resolveApproval(input = {}) {
@@ -324,61 +493,14 @@ export class CustomModelsService {
           this._pendingApprovals.delete(approvalId);
         }
       };
-      const timer = setTimeout(() => {
-        cleanup();
-        resolve({ approved: false, reason: 'timeout' });
-      }, APPROVAL_TIMEOUT_MS);
+      const timer = setTimeout(() => { cleanup(); resolve({ approved: false, reason: 'timeout' }); }, APPROVAL_TIMEOUT_MS);
       if (typeof timer.unref === 'function') timer.unref();
       if (signal) {
-        if (signal.aborted) {
-          clearTimeout(timer);
-          resolve({ approved: false, reason: 'aborted' });
-          return;
-        }
-        signal.addEventListener(
-          'abort',
-          () => {
-            cleanup();
-            resolve({ approved: false, reason: 'aborted' });
-          },
-          { once: true }
-        );
+        if (signal.aborted) { clearTimeout(timer); resolve({ approved: false, reason: 'aborted' }); return; }
+        signal.addEventListener('abort', () => { cleanup(); resolve({ approved: false, reason: 'aborted' }); }, { once: true });
       }
       this._pendingApprovals.set(approvalId, { resolve, timer });
     });
-  }
-
-  async fetchModels(input = {}) {
-    const entry = this._resolveRuntimeModelForDraftOrSaved(input);
-    return fetchProviderModels(entry, {
-      fetchImpl: this._fetchImpl,
-      dnsLookup: this._dnsLookup,
-      skipDnsLookup: this._skipDnsLookup,
-      timeoutMs: 18000,
-    });
-  }
-
-  async testConnection(input = {}) {
-    const entry = this._resolveRuntimeModelForDraftOrSaved(input);
-    const res = await streamProviderChat(
-      entry,
-      [{ role: 'user', content: 'Reply with a brief "OK" only.' }],
-      {
-        maxOutputTokens: 64,
-        temperature: 0,
-        systemPrompt: '',
-        fetchImpl: this._fetchImpl,
-        dnsLookup: this._dnsLookup,
-        skipDnsLookup: this._skipDnsLookup,
-        timeoutMs: 25000,
-      }
-    );
-    return {
-      ok: true,
-      latencyMs: res.latencyMs,
-      modelId: res.modelId,
-      replyPreview: sanitizeSecretText(String(res.content || res.reasoning || 'OK').trim()).slice(0, 120),
-    };
   }
 
   async streamChat(input = {}, { onChunk = null } = {}) {
@@ -387,11 +509,12 @@ export class CustomModelsService {
       throw new Error('Too many concurrent custom model streams; please wait or cancel an active stream');
     }
     const store = this._loadStoreSync();
+    const flat = flattenProvidersToRuntimeModels(store.providers);
     const modelIdKey = String(input.id || input.activeModelId || store.activeModelId || '').trim();
-    const entry = modelIdKey ? store.models.find((m) => m.id === modelIdKey) : store.models.find((m) => m.enabled);
+    const entry = modelIdKey ? flat.find((m) => m.id === modelIdKey) : flat.find((m) => m.enabled);
     if (!entry) throw new Error('No enabled custom model configured; please add a model first');
     if (!entry.apiKey && !toPublicModelEntry(entry)?.keylessAllowed) {
-      throw new Error(`API key not set for "${entry.displayName}". Open Custom Models Manager to enter your key.`);
+      throw new Error(`API key not set for "${entry.providerName}". Open Provider Manager to enter your key.`);
     }
 
     const wsResolved = this.resolveWorkspace({
@@ -408,14 +531,23 @@ export class CustomModelsService {
       input.syncHostContext === false ? [] : hostTurns,
       input.selectedSnippet || ''
     );
-    const baseSys = input.systemPrompt !== undefined ? input.systemPrompt : entry.systemPrompt;
-    const effectiveSys = [baseSys, contextBlock].filter(Boolean).join('\n\n');
+
+    const agySystem = composeAntigravitySystemPrompt({
+      baseSystemPrompt: input.systemPrompt !== undefined ? input.systemPrompt : entry.systemPrompt,
+      workspaceRoot: wsResolved.workspaceRoot,
+      homeDir: this._homeDir,
+      enableAgyPrompt: input.useAgyPrompt !== false,
+      pinnedSkillNames: Array.isArray(input.pinnedSkills) ? input.pinnedSkills : [],
+    });
+    const effectiveSys = [agySystem, contextBlock].filter(Boolean).join('\n\n');
+    const effort =
+      input.reasoningEffort !== undefined
+        ? normalizeReasoningEffort(input.reasoningEffort, entry.reasoningEffort)
+        : entry.reasoningEffort;
 
     const streamKey = String(input.streamId || `s-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     const prev = this._activeStreams.get(streamKey);
-    if (prev) {
-      try { prev.abort(); } catch {}
-    }
+    if (prev) { try { prev.abort(); } catch {} }
     const ac = new AbortController();
     this._activeStreams.set(streamKey, ac);
 
@@ -424,10 +556,11 @@ export class CustomModelsService {
         entry,
         messages: input.messages,
         systemPrompt: effectiveSys,
-        temperature: input.temperature !== undefined ? Number(input.temperature) : entry.temperature,
+        reasoningEffort: effort,
         maxOutputTokens: input.maxOutputTokens !== undefined ? Number(input.maxOutputTokens) : entry.maxOutputTokens,
         workspaceRoot: wsResolved.workspaceRoot,
-        enableTools: Boolean(input.enableTools && wsResolved.ok),
+        homeDir: this._homeDir,
+        enableTools: input.enableTools !== false,
         writeMode: input.writeMode === 'auto' ? 'auto' : 'confirm',
         undoManager: this._undoManager,
         waitForApproval: (approvalId, sig) => this._waitForToolApproval(approvalId, sig),
@@ -437,16 +570,9 @@ export class CustomModelsService {
         dnsLookup: this._dnsLookup,
         skipDnsLookup: this._skipDnsLookup,
       });
-      return {
-        ...res,
-        id: entry.id,
-        displayName: entry.displayName,
-        streamId: streamKey,
-      };
+      return { ...res, id: entry.id, displayName: entry.displayName, reasoningEffort: effort, streamId: streamKey };
     } finally {
-      if (this._activeStreams.get(streamKey) === ac) {
-        this._activeStreams.delete(streamKey);
-      }
+      if (this._activeStreams.get(streamKey) === ac) this._activeStreams.delete(streamKey);
     }
   }
 
@@ -462,53 +588,37 @@ export class CustomModelsService {
       return { ok: true, cancelled: 0 };
     }
     let count = 0;
-    for (const ac of this._activeStreams.values()) {
-      try { ac.abort(new Error('Cancelled by user')); } catch {}
-      count += 1;
-    }
+    for (const ac of this._activeStreams.values()) { try { ac.abort(new Error('Cancelled by user')); } catch {} count += 1; }
     this._activeStreams.clear();
-    for (const [, p] of this._pendingApprovals.entries()) {
-      clearTimeout(p.timer);
-      p.resolve({ approved: false, reason: 'cancelled' });
-    }
+    for (const [, p] of this._pendingApprovals.entries()) { clearTimeout(p.timer); p.resolve({ approved: false }); }
     this._pendingApprovals.clear();
     return { ok: true, cancelled: count };
   }
 
   async handleAction(action, payload = {}, hooks = {}) {
     switch (action) {
-      case 'get-state':
-        return this.getPublicState();
-      case 'reload':
-        return this.reloadFromDisk();
-      case 'save-model':
-        return this.saveModel(payload);
-      case 'delete-model':
-        return this.deleteModel(payload);
-      case 'toggle-model':
-        return this.toggleModel(payload);
-      case 'select-active':
-        return this.selectActiveModel(payload);
-      case 'fetch-models':
-        return await this.fetchModels(payload);
-      case 'test-model':
-        return await this.testConnection(payload);
-      case 'resolve-workspace':
-        return this.resolveWorkspace(payload);
-      case 'approve-tool':
-        return this.resolveApproval(payload);
-      case 'undo-edit':
-        return this.undoFileEdit(payload);
-      case 'chat-stream':
-        return await this.streamChat(payload, hooks);
-      case 'cancel-chat':
-        return this.cancelStream(payload);
-      case 'export-config':
-        return this.exportSanitizedConfig();
-      case 'import-config':
-        return this.importSanitizedConfig(payload);
-      default:
-        return { ok: false, error: `Unknown custom-models action: ${action}` };
+      case 'get-state': return this.getPublicState();
+      case 'reload': return this.reloadFromDisk();
+      case 'save-provider': return this.saveProvider(payload);
+      case 'delete-provider': return this.deleteProvider(payload);
+      case 'add-provider-models': return this.addProviderModels(payload);
+      case 'update-provider-model': return this.updateProviderModel(payload);
+      case 'delete-provider-model': return this.deleteProviderModel(payload);
+      case 'save-model': return this.saveModel(payload);
+      case 'delete-model': return this.deleteModel(payload);
+      case 'toggle-model': return this.toggleModel(payload);
+      case 'select-active': return this.selectActiveModel(payload);
+      case 'fetch-models': return await this.fetchModels(payload);
+      case 'test-model': return await this.testConnection(payload);
+      case 'resolve-workspace': return this.resolveWorkspace(payload);
+      case 'list-skills': return this.listAntigravityEnvironment(payload);
+      case 'approve-tool': return this.resolveApproval(payload);
+      case 'undo-edit': return this.undoFileEdit(payload);
+      case 'chat-stream': return await this.streamChat(payload, hooks);
+      case 'cancel-chat': return this.cancelStream(payload);
+      case 'export-config': return this.exportSanitizedConfig();
+      case 'import-config': return this.importSanitizedConfig(payload);
+      default: return { ok: false, error: `Unknown custom-models action: ${action}` };
     }
   }
 

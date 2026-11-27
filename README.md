@@ -35,7 +35,7 @@
 > 本项目为独立的开源社区工程，与 Google LLC 无任何隶属、赞助或官方背书关系；文中提及的 “Antigravity” 与 “Google” 仅作兼容性说明用途。
 >
 > Built upon [Obsidian Prism](https://github.com/RMvdesi/obsidian-prism) by [@RMvdesi](https://github.com/RMvdesi), licensed under [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html). Upstream component notices are preserved in [`NOTICE`](./NOTICE) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
-> Fork modifications (`2026-11-27`): Added zero-ASAR Custom Third-Party Models Copilot suite (`vendor/custom-models/`, Channel 17 dropdown integration, main conversation context sync, workspace file editing with Diff approval & Undo, Lexical composer relay, and `sidecars/mcp/custom-models-mcp.mjs` MCP delegation server).
+> Fork modifications (`2026-11-27`): Added zero-ASAR Custom Third-Party Models Copilot suite (`vendor/custom-models/`, multi-model Provider manager, Claude/Codex-style 5-level Thinking Effort composer, Antigravity System Prompt + Skills + Rules + local MCP + terminal/workspace 10-tool Agent engine, and `sidecars/mcp/custom-models-mcp.mjs`).
 
 ---
 

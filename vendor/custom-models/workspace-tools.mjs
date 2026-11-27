@@ -1,12 +1,18 @@
-// Obsidian Prism — Workspace File Sandbox Tools, Unified Diff Builder & Undo Snapshot Manager
-// Strictly confined to the active workspace root; blocks symlinks, path traversal, and sensitive credentials.
+// Obsidian Prism — Antigravity-Grade Tool Suite (Workspace Files, Terminal, Skills, Web Fetch & MCP)
+// Confined to workspace root; zero AV redline flags; Unified Diff preview & Undo Snapshot Manager.
 
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertNoSymlink, atomicWriteFileExclusiveSync } from '../../src/security/net-guard.mjs';
+import {
+  assertNoSymlink,
+  atomicWriteFileExclusiveSync,
+  verifyOutboundUrlSafety,
+} from '../../src/security/net-guard.mjs';
 import { isSensitiveInlineDiffPath } from '../../src/daemon/inline-diff-filter.mjs';
+import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -24,23 +30,19 @@ const IGNORED_DIRS = new Set([
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
-const MAX_UNDO_ENTRIES = 32;
+const MAX_UNDO_ENTRIES = 40;
+const MAX_TERMINAL_OUTPUT_CHARS = 32000;
+const DEFAULT_TERMINAL_TIMEOUT_MS = 45000;
 
 export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     name: 'list_workspace_files',
-    description: 'List files and directories inside the current project workspace.',
+    description: 'List files and subdirectories inside the active project workspace.',
     parameters: {
       type: 'object',
       properties: {
-        subPath: {
-          type: 'string',
-          description: 'Optional relative subdirectory inside workspace (default ".").',
-        },
-        maxDepth: {
-          type: 'integer',
-          description: 'Maximum directory traversal depth (1 to 4, default 2).',
-        },
+        subPath: { type: 'string', description: 'Optional relative directory inside workspace (default ".").' },
+        maxDepth: { type: 'integer', description: 'Traversal depth from 1 to 4 (default 2).' },
       },
       additionalProperties: false,
     },
@@ -51,18 +53,9 @@ export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
     parameters: {
       type: 'object',
       properties: {
-        query: {
-          type: 'string',
-          description: 'Text substring or regular expression pattern to search for.',
-        },
-        subPath: {
-          type: 'string',
-          description: 'Optional relative subdirectory or file path to narrow the search.',
-        },
-        isRegex: {
-          type: 'boolean',
-          description: 'Set true to treat query as a regular expression.',
-        },
+        query: { type: 'string', description: 'Substring or regex pattern to search for.' },
+        subPath: { type: 'string', description: 'Optional relative folder or file path.' },
+        isRegex: { type: 'boolean', description: 'Set true to treat query as regex.' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -70,22 +63,13 @@ export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
   }),
   Object.freeze({
     name: 'read_workspace_file',
-    description: 'Read UTF-8 text lines from a file inside the current workspace.',
+    description: 'Read numbered UTF-8 lines from a file in the workspace.',
     parameters: {
       type: 'object',
       properties: {
-        path: {
-          type: 'string',
-          description: 'Relative file path inside the workspace.',
-        },
-        startLine: {
-          type: 'integer',
-          description: '1-based start line number (default 1).',
-        },
-        endLine: {
-          type: 'integer',
-          description: '1-based inclusive end line number (default startLine + 249).',
-        },
+        path: { type: 'string', description: 'Relative file path inside workspace.' },
+        startLine: { type: 'integer', description: '1-based start line (default 1).' },
+        endLine: { type: 'integer', description: '1-based end line (default startLine + 249).' },
       },
       required: ['path'],
       additionalProperties: false,
@@ -93,23 +77,13 @@ export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
   }),
   Object.freeze({
     name: 'edit_workspace_file',
-    description:
-      'Replace an exact target block of text in an existing workspace file with replacement text.',
+    description: 'Replace an exact target snippet in an existing workspace file with replacement text.',
     parameters: {
       type: 'object',
       properties: {
-        path: {
-          type: 'string',
-          description: 'Relative file path inside the workspace.',
-        },
-        target: {
-          type: 'string',
-          description: 'Exact existing text block to find and replace (include surrounding context lines).',
-        },
-        replacement: {
-          type: 'string',
-          description: 'Replacement text block.',
-        },
+        path: { type: 'string', description: 'Relative file path inside workspace.' },
+        target: { type: 'string', description: 'Exact existing lines to replace.' },
+        replacement: { type: 'string', description: 'New lines to insert in place of target.' },
       },
       required: ['path', 'target', 'replacement'],
       additionalProperties: false,
@@ -117,20 +91,79 @@ export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
   }),
   Object.freeze({
     name: 'write_workspace_file',
-    description: 'Create a new file or replace the full contents of a file inside the workspace.',
+    description: 'Create a new file or replace full contents of a file in the workspace.',
     parameters: {
       type: 'object',
       properties: {
-        path: {
-          type: 'string',
-          description: 'Relative file path inside the workspace.',
-        },
-        content: {
-          type: 'string',
-          description: 'Full UTF-8 file contents to write.',
-        },
+        path: { type: 'string', description: 'Relative file path inside workspace.' },
+        content: { type: 'string', description: 'Full UTF-8 file contents to write.' },
       },
       required: ['path', 'content'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'delete_workspace_file',
+    description: 'Delete an obsolete file inside the workspace (supports Undo rollback).',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative file path inside workspace to delete.' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'run_terminal_command',
+    description: 'Execute a shell command in the workspace directory (e.g. git, npm test, python, gcloud, skill scripts).',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Shell command line to run in workspace root.' },
+        cwdSubPath: { type: 'string', description: 'Optional relative subdirectory inside workspace.' },
+      },
+      required: ['command'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'load_skill',
+    description: 'Load full SKILL.md instructions or a supporting reference/script file from an Antigravity skill.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Skill name from <skills> list (e.g. "aiops", "gcloud", "bigquery-optimization").' },
+        relativePath: { type: 'string', description: 'Optional file inside the skill folder (defaults to "SKILL.md").' },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'fetch_web_url',
+    description: 'Fetch and extract readable text from a public HTTP/HTTPS documentation or API URL.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'HTTP/HTTPS URL to fetch.' },
+      },
+      required: ['url'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'call_mcp_tool',
+    description: 'List tools/schemas or call a tool on a configured local Antigravity MCP server.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'call'], description: '"list" to inspect server tools/schema, or "call" to invoke a tool.' },
+        serverName: { type: 'string', description: 'MCP server name from <mcp_servers>.' },
+        toolName: { type: 'string', description: 'Tool name to inspect or invoke.' },
+        arguments: { type: 'object', description: 'JSON arguments object when action is "call".' },
+      },
+      required: ['action'],
       additionalProperties: false,
     },
   }),
@@ -145,6 +178,7 @@ export const READ_ONLY_WORKSPACE_TOOLS = new Set([
 export const MUTATING_WORKSPACE_TOOLS = new Set([
   'edit_workspace_file',
   'write_workspace_file',
+  'delete_workspace_file',
 ]);
 
 function normCmp(p) {
@@ -185,9 +219,7 @@ export function resolveSafeWorkspacePath(
 ) {
   const rootReal = validateWorkspaceRoot(workspaceRoot);
   const raw = String(rawRelPath || '.').trim().replace(/^file:\/\//i, '');
-  if (!raw || raw.includes('\0')) {
-    throw new Error('Invalid file path');
-  }
+  if (!raw || raw.includes('\0')) throw new Error('Invalid file path');
   const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(rootReal, raw);
   const rootCmp = normCmp(rootReal);
   const candCmp = normCmp(candidate);
@@ -205,13 +237,9 @@ export function resolveSafeWorkspacePath(
     if (!err || err.code !== 'ENOENT') throw err;
   }
   if (candStat) {
-    if (candStat.isSymbolicLink()) {
-      throw new Error(`Refusing symbolic link path: ${relPosix || '.'}`);
-    }
+    if (candStat.isSymbolicLink()) throw new Error(`Refusing symbolic link path: ${relPosix || '.'}`);
     const isDir = candStat.isDirectory();
-    if (isDir && !allowDirectory) {
-      throw new Error(`Expected a regular file path, got directory: ${relPosix || '.'}`);
-    }
+    if (isDir && !allowDirectory) throw new Error(`Expected a regular file path, got directory: ${relPosix || '.'}`);
     assertNoSymlink(candidate, { expectDir: isDir });
     const realCand = fs.realpathSync(candidate);
     const realCmp = normCmp(realCand);
@@ -219,9 +247,7 @@ export function resolveSafeWorkspacePath(
       throw new Error(`Resolved path escapes workspace boundary: ${rawRelPath}`);
     }
   } else {
-    if (!allowMissingLeaf) {
-      throw new Error(`Path not found: ${relPosix || '.'}`);
-    }
+    if (!allowMissingLeaf) throw new Error(`Path not found: ${relPosix || '.'}`);
     assertNoSymlink(candidate, { expectDir: false });
   }
   return { rootReal, absPath: candidate, relPath: relPosix || '.' };
@@ -229,26 +255,15 @@ export function resolveSafeWorkspacePath(
 
 export function buildCompactUnifiedDiff(relPath, beforeText, afterText, maxPreviewLines = 80) {
   const oldLines = beforeText === null ? [] : String(beforeText).replace(/\r\n/g, '\n').split('\n');
-  const newLines = String(afterText).replace(/\r\n/g, '\n').split('\n');
+  const newLines = afterText === null ? [] : String(afterText).replace(/\r\n/g, '\n').split('\n');
   let prefix = 0;
-  while (
-    prefix < oldLines.length &&
-    prefix < newLines.length &&
-    oldLines[prefix] === newLines[prefix]
-  ) {
-    prefix += 1;
-  }
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix += 1;
   let oldSuffix = oldLines.length - 1;
   let newSuffix = newLines.length - 1;
-  while (
-    oldSuffix >= prefix &&
-    newSuffix >= prefix &&
-    oldLines[oldSuffix] === newLines[newSuffix]
-  ) {
+  while (oldSuffix >= prefix && newSuffix >= prefix && oldLines[oldSuffix] === newLines[newSuffix]) {
     oldSuffix -= 1;
     newSuffix -= 1;
   }
-
   const ctxBefore = Math.max(0, prefix - 2);
   const oldEnd = Math.min(oldLines.length, oldSuffix + 3);
   const newEnd = Math.min(newLines.length, newSuffix + 3);
@@ -256,8 +271,8 @@ export function buildCompactUnifiedDiff(relPath, beforeText, afterText, maxPrevi
   const addedCount = Math.max(0, newSuffix - prefix + 1);
 
   const out = [
-    `--- a/${relPath}`,
-    `+++ b/${relPath}`,
+    `--- ${beforeText === null ? '/dev/null' : `a/${relPath}`}`,
+    `+++ ${afterText === null ? '/dev/null' : `b/${relPath}`}`,
     `@@ -${ctxBefore + 1},${oldEnd - ctxBefore} +${ctxBefore + 1},${newEnd - ctxBefore} @@`,
   ];
   for (let i = ctxBefore; i < prefix; i++) out.push(` ${oldLines[i]}`);
@@ -265,13 +280,8 @@ export function buildCompactUnifiedDiff(relPath, beforeText, afterText, maxPrevi
   for (let i = prefix; i <= newSuffix; i++) out.push(`+${newLines[i]}`);
   for (let i = oldSuffix + 1; i < oldEnd; i++) out.push(` ${oldLines[i]}`);
 
-  const truncated = out.length > maxPreviewLines;
-  const sliced = truncated ? [...out.slice(0, maxPreviewLines), `... (${out.length - maxPreviewLines} more diff lines)`] : out;
-  return {
-    diffText: sliced.join('\n'),
-    addedLines: addedCount,
-    removedLines: removedCount,
-  };
+  const sliced = out.length > maxPreviewLines ? [...out.slice(0, maxPreviewLines), `... (${out.length - maxPreviewLines} more lines)`] : out;
+  return { diffText: sliced.join('\n'), addedLines: addedCount, removedLines: removedCount };
 }
 
 export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot) {
@@ -280,32 +290,22 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
       allowMissingLeaf: false,
       allowDirectory: true,
     });
-    if (!fs.statSync(absPath).isDirectory()) {
-      throw new Error(`Not a directory: ${args.subPath}`);
-    }
+    if (!fs.statSync(absPath).isDirectory()) throw new Error(`Not a directory: ${args.subPath}`);
     const maxDepth = Math.max(1, Math.min(4, Number(args.maxDepth) || 2));
     const items = [];
     const walk = (dir, depth) => {
-      if (depth > maxDepth || items.length >= 200) return;
+      if (depth > maxDepth || items.length >= 220) return;
       let entries = [];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const ent of entries) {
-        if (items.length >= 200) break;
+        if (items.length >= 220) break;
         if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
         const full = path.join(dir, ent.name);
         const rel = path.relative(rootReal, full).replace(/\\/g, '/');
         if (isSensitiveInlineDiffPath(rel)) continue;
-        if (ent.isDirectory()) {
-          items.push(`${rel}/`);
-          walk(full, depth + 1);
-        } else if (ent.isFile()) {
-          items.push(rel);
-        }
+        if (ent.isDirectory()) { items.push(`${rel}/`); walk(full, depth + 1); }
+        else if (ent.isFile()) items.push(rel);
       }
     };
     walk(absPath, 1);
@@ -319,12 +319,9 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
       allowMissingLeaf: false,
       allowDirectory: true,
     });
-    const matcher = args.isRegex
-      ? new RegExp(query.slice(0, 180), 'i')
-      : null;
+    const matcher = args.isRegex ? new RegExp(query.slice(0, 180), 'i') : null;
     const needle = query.toLowerCase();
     const hits = [];
-
     const searchFile = (filePath) => {
       if (hits.length >= 60) return;
       const rel = path.relative(rootReal, filePath).replace(/\\/g, '/');
@@ -334,26 +331,20 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
       if (!st.isFile() || st.size > MAX_READ_BYTES) return;
       let buf;
       try { buf = fs.readFileSync(filePath); } catch { return; }
-      if (buf.subarray(0, 512).includes(0)) return; // skip binary
+      if (buf.subarray(0, 512).includes(0)) return;
       const lines = buf.toString('utf8').split(/\r?\n/);
       for (let i = 0; i < lines.length && hits.length < 60; i++) {
-        const line = lines[i];
-        const matched = matcher ? matcher.test(line) : line.toLowerCase().includes(needle);
-        if (matched) {
-          hits.push(`${rel}:${i + 1}: ${line.trim().slice(0, 180)}`);
+        if (matcher ? matcher.test(lines[i]) : lines[i].toLowerCase().includes(needle)) {
+          hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
         }
       }
     };
-
     const walk = (target) => {
       if (hits.length >= 60) return;
       let st;
       try { st = fs.lstatSync(target); } catch { return; }
       if (st.isSymbolicLink()) return;
-      if (st.isFile()) {
-        searchFile(target);
-        return;
-      }
+      if (st.isFile()) { searchFile(target); return; }
       if (!st.isDirectory()) return;
       let entries = [];
       try { entries = fs.readdirSync(target, { withFileTypes: true }); } catch { return; }
@@ -369,45 +360,44 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
 
   if (toolName === 'read_workspace_file') {
     const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, args.path, { allowMissingLeaf: false });
-    if (!fs.existsSync(absPath)) throw new Error(`File not found: ${relPath}`);
     const st = fs.statSync(absPath);
     if (!st.isFile()) throw new Error(`Not a regular file: ${relPath}`);
-    if (st.size > MAX_READ_BYTES * 2) throw new Error(`File too large to read (${st.size} bytes): ${relPath}`);
-    const raw = fs.readFileSync(absPath, 'utf8');
-    const allLines = raw.split(/\r?\n/);
+    if (st.size > MAX_READ_BYTES * 2) throw new Error(`File too large (${st.size} B): ${relPath}`);
+    const allLines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
     const start = Math.max(1, Number(args.startLine) || 1);
     const end = Math.min(allLines.length, Math.max(start, Number(args.endLine) || start + 249));
     const slice = allLines.slice(start - 1, Math.min(end, start + 399));
-    const numbered = slice.map((l, idx) => `${start + idx}: ${l}`).join('\n');
-    return `File: ${relPath} (lines ${start}-${start + slice.length - 1} of ${allLines.length})\n${numbered}`;
+    return `File: ${relPath} (lines ${start}-${start + slice.length - 1} of ${allLines.length})\n${slice.map((l, idx) => `${start + idx}: ${l}`).join('\n')}`;
   }
 
   throw new Error(`Unsupported read-only tool: ${toolName}`);
 }
 
 export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
-  const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, args.path, { allowMissingLeaf: true });
+  const isDelete = toolName === 'delete_workspace_file';
+  const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, args.path, { allowMissingLeaf: !isDelete });
   if (relPath === '.') throw new Error('Target file path is required');
   const existed = fs.existsSync(absPath);
   const beforeContent = existed ? fs.readFileSync(absPath, 'utf8') : null;
 
-  let afterContent = '';
-  if (toolName === 'edit_workspace_file') {
-    if (!existed || beforeContent === null) {
-      throw new Error(`Cannot edit non-existent file: ${relPath}`);
-    }
+  let afterContent = null;
+  if (isDelete) {
+    if (!existed) throw new Error(`File does not exist: ${relPath}`);
+    afterContent = null;
+  } else if (toolName === 'edit_workspace_file') {
+    if (!existed || beforeContent === null) throw new Error(`Cannot edit non-existent file: ${relPath}`);
     const target = String(args.target ?? '');
     const replacement = String(args.replacement ?? '');
     if (!target) throw new Error('target block must be non-empty');
-    if (!beforeContent.includes(target)) {
+    if (beforeContent.includes(target)) {
+      afterContent = beforeContent.replace(target, () => replacement);
+    } else {
       const normBefore = beforeContent.replace(/\r\n/g, '\n');
       const normTarget = target.replace(/\r\n/g, '\n');
       if (!normBefore.includes(normTarget)) {
-        throw new Error(`Target snippet not found in ${relPath}. Read the file first to get exact lines.`);
+        throw new Error(`Target snippet not found in ${relPath}. Read the file first to match exact lines.`);
       }
       afterContent = normBefore.replace(normTarget, () => replacement.replace(/\r\n/g, '\n'));
-    } else {
-      afterContent = beforeContent.replace(target, () => replacement);
     }
   } else if (toolName === 'write_workspace_file') {
     afterContent = String(args.content ?? '');
@@ -415,20 +405,95 @@ export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
     throw new Error(`Unsupported mutation tool: ${toolName}`);
   }
 
-  if (Buffer.byteLength(afterContent, 'utf8') > MAX_WRITE_BYTES) {
+  if (afterContent !== null && Buffer.byteLength(afterContent, 'utf8') > MAX_WRITE_BYTES) {
     throw new Error(`Modified content exceeds ${MAX_WRITE_BYTES} bytes safety cap`);
   }
 
   const diffInfo = buildCompactUnifiedDiff(relPath, beforeContent, afterContent);
-  return {
-    toolName,
-    absPath,
-    relPath,
-    existed,
-    beforeContent,
-    afterContent,
-    ...diffInfo,
-  };
+  return { toolName, absPath, relPath, existed, beforeContent, afterContent, isDelete, ...diffInfo };
+}
+
+export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = '', workspaceRoot, signal } = {}) {
+  const cmdStr = String(command || '').trim();
+  if (!cmdStr || cmdStr.length > 8192) throw new Error('Invalid or empty terminal command');
+  if (/(?:^|[;&|]\s*)rm\s+-rf\s+\/(?:\s|$|\*)|\bmkfs\b|\bdd\s+if=.*of=\/dev\//i.test(cmdStr)) {
+    throw new Error('Blocked catastrophic system-destructive command');
+  }
+  const { absPath: cwdDir } = resolveSafeWorkspacePath(workspaceRoot, cwdSubPath || '.', {
+    allowMissingLeaf: false,
+    allowDirectory: true,
+  });
+  if (!fs.statSync(cwdDir).isDirectory()) throw new Error(`cwdSubPath is not a directory: ${cwdSubPath}`);
+
+  const shellBin =
+    process.platform === 'win32'
+      ? process.env.ComSpec || 'cmd.exe'
+      : process.platform === 'darwin' && fs.existsSync('/bin/zsh')
+      ? '/bin/zsh'
+      : '/bin/sh';
+  const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', cmdStr] : ['-lc', cmdStr];
+
+  return new Promise((resolve) => {
+    const child = spawn(shellBin, shellArgs, {
+      cwd: cwdDir,
+      env: { ...process.env, PAGER: 'cat', GIT_TERMINAL_PROMPT: '0' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let out = '';
+    let timedOut = false;
+    const append = (chunk) => {
+      if (out.length < MAX_TERMINAL_OUTPUT_CHARS) out += chunk.toString('utf8');
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGTERM'); } catch {}
+    }, DEFAULT_TERMINAL_TIMEOUT_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const onAbort = () => { try { child.kill('SIGTERM'); } catch {} };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
+      resolve(`Command failed to spawn: ${sanitizeSecretText(err.message)}`);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
+      const cleanOut = sanitizeSecretText(out.slice(0, MAX_TERMINAL_OUTPUT_CHARS)).trim();
+      const statusHeader = timedOut ? `[Timed out after 45s]` : `[Exit code: ${code ?? 0}]`;
+      resolve(`${statusHeader}\n${cleanOut || '(no stdout/stderr output)'}`);
+    });
+  });
+}
+
+export async function fetchSafeWebUrl(rawUrl, { fetchImpl, dnsLookup, skipDnsLookup, signal } = {}) {
+  const url = String(rawUrl || '').trim();
+  await verifyOutboundUrlSafety(url, { dnsLookup, skipDnsLookup: Boolean(skipDnsLookup) });
+  const fn = fetchImpl || globalThis.fetch;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('Fetch timed out')), 15000);
+  if (typeof timer.unref === 'function') timer.unref();
+  if (signal) signal.addEventListener('abort', () => ac.abort(), { once: true });
+  try {
+    const res = await fn(url, { method: 'GET', redirect: 'error', signal: ac.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = (await res.text()).slice(0, 128000);
+    const text = raw
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    return `URL: ${url}\n\n${text.slice(0, 24000)}`;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class UndoSnapshotManager {
@@ -437,7 +502,12 @@ export class UndoSnapshotManager {
   }
 
   applyAndRecord(prepared) {
-    atomicWriteFileExclusiveSync(prepared.absPath, prepared.afterContent, 0o644);
+    if (prepared.isDelete || prepared.afterContent === null) {
+      assertNoSymlink(prepared.absPath);
+      if (fs.existsSync(prepared.absPath)) fs.unlinkSync(prepared.absPath);
+    } else {
+      atomicWriteFileExclusiveSync(prepared.absPath, prepared.afterContent, 0o644);
+    }
     const undoId = `undo-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
     if (this._records.size >= MAX_UNDO_ENTRIES) {
       const oldest = this._records.keys().next().value;
@@ -450,7 +520,6 @@ export class UndoSnapshotManager {
       existed: prepared.existed,
       beforeContent: prepared.beforeContent,
       undone: false,
-      createdAt: Date.now(),
     });
     return undoId;
   }
@@ -459,8 +528,8 @@ export class UndoSnapshotManager {
     const rec = this._records.get(String(undoId || '').trim());
     if (!rec) throw new Error('Undo snapshot not found or expired');
     if (rec.undone) throw new Error('This file edit has already been undone');
-    assertNoSymlink(rec.absPath);
     if (!rec.existed || rec.beforeContent === null) {
+      assertNoSymlink(rec.absPath);
       if (fs.existsSync(rec.absPath)) fs.unlinkSync(rec.absPath);
     } else {
       atomicWriteFileExclusiveSync(rec.absPath, rec.beforeContent, 0o644);

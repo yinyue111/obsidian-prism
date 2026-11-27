@@ -1,14 +1,16 @@
-// Obsidian Prism — Custom Third-Party Model Providers Catalog & Schema Validator
-// Inspired by multi-provider catalog design; clean-room zero-dependency implementation under GPL-3.0-only.
+// Obsidian Prism — Custom Third-Party Model Providers Catalog, Multi-Model Store & V1->V2 Migrator
+// Clean-room zero-dependency implementation under GPL-3.0-only.
 
-export const CUSTOM_MODELS_SCHEMA_VERSION = 1;
-export const MAX_CUSTOM_MODELS = 64;
+export const CUSTOM_MODELS_SCHEMA_VERSION = 2;
+export const MAX_CUSTOM_PROVIDERS = 32;
+export const MAX_MODELS_PER_PROVIDER = 64;
+export const MAX_CUSTOM_MODELS = 128;
 export const MAX_MODEL_NAME_LEN = 96;
 export const MAX_MODEL_ID_LEN = 160;
 export const MAX_BASE_URL_LEN = 512;
 export const MAX_API_KEY_LEN = 512;
 export const MAX_SYSTEM_PROMPT_LEN = 16384;
-export const MAX_CHAT_MESSAGES = 64;
+export const MAX_CHAT_MESSAGES = 80;
 export const MAX_CHAT_CONTENT_LEN = 131072;
 
 export const PROTOCOLS = Object.freeze([
@@ -17,13 +19,21 @@ export const PROTOCOLS = Object.freeze([
   'google-gemini',
   'ollama',
 ]);
-
 const PROTOCOL_SET = new Set(PROTOCOLS);
+
+export const REASONING_EFFORTS = Object.freeze(['off', 'low', 'medium', 'high', 'xhigh']);
+const EFFORT_SET = new Set(REASONING_EFFORTS);
+
+export function normalizeReasoningEffort(raw, fallback = 'high') {
+  const v = String(raw || '').trim().toLowerCase();
+  if (EFFORT_SET.has(v)) return v;
+  return EFFORT_SET.has(fallback) ? fallback : 'high';
+}
 
 export const PROVIDER_PRESETS = Object.freeze([
   Object.freeze({
     id: 'openai',
-    name: 'OpenAI',
+    name: 'OpenAI / Compatible Relay',
     brand: 'openai',
     protocol: 'openai-completions',
     defaultBaseUrl: 'https://api.openai.com/v1',
@@ -45,7 +55,7 @@ export const PROVIDER_PRESETS = Object.freeze([
     brand: 'deepseek',
     protocol: 'openai-completions',
     defaultBaseUrl: 'https://api.deepseek.com/v1',
-    defaultModelId: 'deepseek-chat',
+    defaultModelId: 'deepseek-reasoner',
     keylessAllowed: false,
   }),
   Object.freeze({
@@ -122,7 +132,7 @@ export const PROVIDER_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: 'custom',
-    name: 'Custom OpenAI-Compatible',
+    name: 'Custom Relay / Gateway',
     brand: 'custom',
     protocol: 'openai-completions',
     defaultBaseUrl: 'https://api.example.com/v1',
@@ -141,13 +151,13 @@ export function getProviderPreset(providerId) {
 export function inferBrandFromModel(providerId, modelId = '', displayName = '') {
   const preset = PRESET_BY_ID.get(String(providerId || '').trim().toLowerCase());
   const text = `${modelId} ${displayName}`.toLowerCase();
-  if (/\b(claude|anthropic|sonnet|opus|haiku)\b/.test(text)) return 'claude';
-  if (/\bdeepseek\b/.test(text)) return 'deepseek';
-  if (/\b(qwen|qwq|tongyi)\b/.test(text)) return 'qwen';
-  if (/\bgemini\b/.test(text)) return 'gemini';
-  if (/\b(gpt|o1|o3|o4|codex|openai)\b/.test(text)) return 'openai';
-  if (/\bmistral|codestral\b/.test(text)) return 'mistral';
-  if (/\bollama|llama\b/.test(text)) return 'ollama';
+  if (/(?:^|[\s/._-])(claude|anthropic|sonnet|opus|haiku)(?:$|[\s/._-\d])/.test(text)) return 'claude';
+  if (/deepseek/.test(text)) return 'deepseek';
+  if (/qwen|qwq|tongyi/.test(text)) return 'qwen';
+  if (/gemini/.test(text)) return 'gemini';
+  if (/(?:^|[\s/._-])(gpt|o1|o3|o4|codex|openai)(?:$|[\s/._-\d])/.test(text)) return 'openai';
+  if (/mistral|codestral/.test(text)) return 'mistral';
+  if (/ollama|llama/.test(text)) return 'ollama';
   if (preset && preset.brand) return preset.brand;
   return 'custom';
 }
@@ -198,11 +208,11 @@ export function normalizeBaseUrl(rawUrl, protocol = 'openai-completions') {
   if (parsed.username || parsed.password) {
     throw new Error('Credentials in Base URL are not permitted');
   }
-  // Enforce HTTPS for non-loopback endpoints unless explicitly local
   if (parsed.protocol === 'http:' && !isLoopbackUrl(trimmed)) {
     throw new Error('Plain HTTP is restricted to localhost / 127.0.0.1 loopback endpoints');
   }
-  let clean = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  const cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+  let clean = `${parsed.origin}${cleanPath}`;
   if (protocol === 'openai-completions') {
     clean = clean.replace(/\/chat\/completions$/i, '');
   } else if (protocol === 'anthropic-messages') {
@@ -211,6 +221,20 @@ export function normalizeBaseUrl(rawUrl, protocol = 'openai-completions') {
     clean = clean.replace(/\/api\/(?:chat|tags|generate)$/i, '');
   }
   return clean;
+}
+
+export function inferProviderDisplayName(presetId, baseUrl, explicitName = '') {
+  const trimmed = String(explicitName || '').trim().slice(0, MAX_MODEL_NAME_LEN);
+  if (trimmed) return trimmed;
+  const preset = getProviderPreset(presetId);
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    const defHost = new URL(preset.defaultBaseUrl).hostname.toLowerCase();
+    if (host && host !== defHost && host !== 'api.example.com') {
+      return host.replace(/^api\./, '');
+    }
+  } catch {}
+  return preset.name.split(' / ')[0];
 }
 
 export function sanitizeModelIdSlug(raw) {
@@ -223,55 +247,71 @@ export function sanitizeModelIdSlug(raw) {
   return cleaned || 'model';
 }
 
-export function normalizeModelEntry(input, existingEntry = null) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('Invalid model configuration object');
-  }
-  const preset = getProviderPreset(input.provider || existingEntry?.provider || 'openai');
-  const protocolRaw = String(input.protocol || existingEntry?.protocol || preset.protocol).trim();
-  const protocol = PROTOCOL_SET.has(protocolRaw) ? protocolRaw : preset.protocol;
-
-  const baseUrl = normalizeBaseUrl(
-    input.baseUrl !== undefined ? input.baseUrl : existingEntry?.baseUrl || preset.defaultBaseUrl,
-    protocol
-  );
-
-  const modelId = String(
-    input.modelId !== undefined ? input.modelId : existingEntry?.modelId || ''
-  )
+export function normalizeProviderModelItem(input = {}, presetId = 'custom', existingItem = null) {
+  const modelId = String(input.modelId !== undefined ? input.modelId : existingItem?.modelId || '')
     .trim()
     .slice(0, MAX_MODEL_ID_LEN);
-  if (!modelId) {
-    throw new Error('Model ID is required');
-  }
-
-  const displayNameRaw = String(
-    input.displayName !== undefined ? input.displayName : existingEntry?.displayName || ''
+  if (!modelId) throw new Error('Model ID is required');
+  const displayName = String(
+    input.displayName !== undefined ? input.displayName : existingItem?.displayName || modelId.replace(/^models\//, '')
   )
     .trim()
-    .slice(0, MAX_MODEL_NAME_LEN);
-  const displayName = displayNameRaw || `${preset.name.split(' ')[0]} · ${modelId.replace(/^models\//, '')}`.slice(0, MAX_MODEL_NAME_LEN);
+    .slice(0, MAX_MODEL_NAME_LEN) || modelId;
+  const enabled =
+    input.enabled !== undefined ? Boolean(input.enabled) : existingItem ? existingItem.enabled !== false : true;
+  const reasoningEffort = normalizeReasoningEffort(
+    input.reasoningEffort !== undefined ? input.reasoningEffort : existingItem?.reasoningEffort,
+    'high'
+  );
+  const idRaw = String(input.id || existingItem?.id || '').trim();
+  const id =
+    idRaw && /^[a-z0-9][a-z0-9._-]{1,79}$/i.test(idRaw)
+      ? idRaw
+      : `cm-${sanitizeModelIdSlug(presetId)}-${sanitizeModelIdSlug(modelId)}-${Math.random().toString(36).slice(2, 7)}`;
+  return {
+    id,
+    modelId,
+    displayName,
+    enabled,
+    reasoningEffort,
+    brand: inferBrandFromModel(presetId, modelId, displayName),
+    updatedAt: Date.now(),
+  };
+}
 
-  // Secret key resolution with strict cross-origin protection:
-  // Reusing an existing stored key is ONLY allowed when baseUrl keeps the exact same origin.
+export function normalizeProviderEntry(input = {}, existingProvider = null) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Invalid provider configuration');
+  }
+  const preset = getProviderPreset(input.preset || input.provider || existingProvider?.preset || 'openai');
+  const protocolRaw = String(input.protocol || existingProvider?.protocol || preset.protocol).trim();
+  const protocol = PROTOCOL_SET.has(protocolRaw) ? protocolRaw : preset.protocol;
+  const baseUrl = normalizeBaseUrl(
+    input.baseUrl !== undefined ? input.baseUrl : existingProvider?.baseUrl || preset.defaultBaseUrl,
+    protocol
+  );
+  const name = inferProviderDisplayName(
+    preset.id,
+    baseUrl,
+    input.name !== undefined ? input.name : existingProvider?.name || ''
+  );
+
   let apiKey = '';
   if (input.clearApiKey === true) {
     apiKey = '';
   } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
     const candidate = input.apiKey.trim();
-    if (candidate.length > MAX_API_KEY_LEN) {
-      throw new Error('API key exceeds maximum allowed length');
-    }
+    if (candidate.length > MAX_API_KEY_LEN) throw new Error('API key exceeds maximum allowed length');
     if (!candidate.includes('••••')) {
       apiKey = candidate;
-    } else if (existingEntry && isSameOriginUrl(baseUrl, existingEntry.baseUrl)) {
-      apiKey = existingEntry.apiKey || '';
+    } else if (existingProvider && isSameOriginUrl(baseUrl, existingProvider.baseUrl)) {
+      apiKey = existingProvider.apiKey || '';
     }
-  } else if (existingEntry && existingEntry.apiKey) {
-    if (!isSameOriginUrl(baseUrl, existingEntry.baseUrl)) {
+  } else if (existingProvider && existingProvider.apiKey) {
+    if (!isSameOriginUrl(baseUrl, existingProvider.baseUrl)) {
       throw new Error('Base URL origin changed; please re-enter the API key for the new endpoint');
     }
-    apiKey = existingEntry.apiKey;
+    apiKey = existingProvider.apiKey;
   }
 
   const keylessOk = preset.keylessAllowed || isLoopbackUrl(baseUrl);
@@ -279,53 +319,228 @@ export function normalizeModelEntry(input, existingEntry = null) {
     throw new Error('API key is required for remote endpoints');
   }
 
-  const maxTokensNum = Number(input.maxOutputTokens ?? existingEntry?.maxOutputTokens ?? 8192);
+  const maxTokensNum = Number(input.maxOutputTokens ?? existingProvider?.maxOutputTokens ?? 32000);
   const maxOutputTokens = Number.isFinite(maxTokensNum)
-    ? Math.max(128, Math.min(131072, Math.trunc(maxTokensNum)))
-    : 8192;
-
-  const contextNum = Number(input.contextWindow ?? existingEntry?.contextWindow ?? 128000);
-  const contextWindow = Number.isFinite(contextNum)
-    ? Math.max(4096, Math.min(2097152, Math.trunc(contextNum)))
-    : 128000;
-
-  const tempNum = Number(input.temperature ?? existingEntry?.temperature ?? 0.7);
-  const temperature = Number.isFinite(tempNum)
-    ? Math.max(0, Math.min(2, Math.round(tempNum * 100) / 100))
-    : 0.7;
+    ? Math.max(256, Math.min(262144, Math.trunc(maxTokensNum)))
+    : 32000;
 
   const systemPrompt = String(
-    input.systemPrompt !== undefined ? input.systemPrompt : existingEntry?.systemPrompt || ''
+    input.systemPrompt !== undefined ? input.systemPrompt : existingProvider?.systemPrompt || ''
   ).slice(0, MAX_SYSTEM_PROMPT_LEN);
 
-  const enabled =
-    input.enabled !== undefined
-      ? Boolean(input.enabled)
-      : existingEntry
-      ? Boolean(existingEntry.enabled)
-      : true;
+  const rawModels = Array.isArray(input.models)
+    ? input.models
+    : Array.isArray(existingProvider?.models)
+    ? existingProvider.models
+    : [];
+  const existingById = new Map((existingProvider?.models || []).map((m) => [m.id, m]));
+  const existingByModelId = new Map((existingProvider?.models || []).map((m) => [m.modelId, m]));
+  const models = [];
+  const seenModelIds = new Set();
+  for (const rm of rawModels) {
+    if (models.length >= MAX_MODELS_PER_PROVIDER) break;
+    const mObj = typeof rm === 'string' ? { modelId: rm } : rm;
+    if (!mObj || typeof mObj !== 'object') continue;
+    const prev = (mObj.id && existingById.get(mObj.id)) || (mObj.modelId && existingByModelId.get(String(mObj.modelId).trim())) || null;
+    try {
+      const normM = normalizeProviderModelItem(mObj, preset.id, prev);
+      const dedupeKey = normM.modelId.toLowerCase();
+      if (!seenModelIds.has(dedupeKey)) {
+        seenModelIds.add(dedupeKey);
+        models.push(normM);
+      }
+    } catch {}
+  }
 
-  const idRaw = String(input.id || existingEntry?.id || '').trim();
+  const idRaw = String(input.id || existingProvider?.id || '').trim();
   const id =
     idRaw && /^[a-z0-9][a-z0-9._-]{1,79}$/i.test(idRaw)
       ? idRaw
-      : `cm-${sanitizeModelIdSlug(preset.id)}-${sanitizeModelIdSlug(modelId)}-${Date.now().toString(36).slice(-5)}`;
+      : `prov-${sanitizeModelIdSlug(name)}-${Date.now().toString(36).slice(-5)}`;
 
   return {
     id,
-    provider: preset.id,
+    preset: preset.id,
+    name,
     protocol,
-    displayName,
-    modelId,
     baseUrl,
     apiKey,
-    enabled,
-    contextWindow,
     maxOutputTokens,
-    temperature,
     systemPrompt,
-    brand: inferBrandFromModel(preset.id, modelId, displayName),
+    models,
     updatedAt: Date.now(),
+  };
+}
+
+// Backward-compatible single-model normalizer (used by direct callers & unit tests)
+export function normalizeModelEntry(input, existingEntry = null) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Invalid model configuration object');
+  }
+  const prov = normalizeProviderEntry(
+    {
+      preset: input.provider || existingEntry?.provider || 'openai',
+      name: input.providerName || existingEntry?.providerName || '',
+      protocol: input.protocol || existingEntry?.protocol,
+      baseUrl: input.baseUrl !== undefined ? input.baseUrl : existingEntry?.baseUrl,
+      apiKey: input.apiKey,
+      clearApiKey: input.clearApiKey,
+      allowEmptyKeyForDraft: input.allowEmptyKeyForDraft,
+      maxOutputTokens: input.maxOutputTokens ?? existingEntry?.maxOutputTokens ?? 32000,
+      systemPrompt: input.systemPrompt !== undefined ? input.systemPrompt : existingEntry?.systemPrompt || '',
+      models: [
+        {
+          id: input.id || existingEntry?.id,
+          modelId: input.modelId !== undefined ? input.modelId : existingEntry?.modelId,
+          displayName: input.displayName !== undefined ? input.displayName : existingEntry?.displayName,
+          enabled: input.enabled !== undefined ? input.enabled : existingEntry?.enabled,
+          reasoningEffort: input.reasoningEffort ?? existingEntry?.reasoningEffort ?? 'high',
+        },
+      ],
+    },
+    existingEntry
+      ? {
+          preset: existingEntry.provider,
+          protocol: existingEntry.protocol,
+          baseUrl: existingEntry.baseUrl,
+          apiKey: existingEntry.apiKey,
+          maxOutputTokens: existingEntry.maxOutputTokens,
+          systemPrompt: existingEntry.systemPrompt,
+          models: [existingEntry],
+        }
+      : null
+  );
+  if (prov.models.length === 0) throw new Error('Model ID is required');
+  const m = prov.models[0];
+  return {
+    id: m.id,
+    providerId: prov.id,
+    provider: prov.preset,
+    providerName: prov.name,
+    protocol: prov.protocol,
+    displayName: m.displayName,
+    modelId: m.modelId,
+    baseUrl: prov.baseUrl,
+    apiKey: prov.apiKey,
+    enabled: m.enabled,
+    reasoningEffort: m.reasoningEffort,
+    maxOutputTokens: prov.maxOutputTokens,
+    systemPrompt: prov.systemPrompt,
+    brand: m.brand,
+    updatedAt: prov.updatedAt,
+  };
+}
+
+export function migrateParsedStoreToProviders(parsed) {
+  if (Array.isArray(parsed?.providers)) {
+    const out = [];
+    const seen = new Set();
+    for (const rawP of parsed.providers) {
+      if (out.length >= MAX_CUSTOM_PROVIDERS) break;
+      try {
+        const p = normalizeProviderEntry({ ...rawP, allowEmptyKeyForDraft: true });
+        if (!seen.has(p.id)) {
+          seen.add(p.id);
+          out.push(p);
+        }
+      } catch {}
+    }
+    return { providers: out, migrated: false };
+  }
+
+  // Migrate schemaVersion 1 flat models[] -> grouped providers[] by protocol + normalized Base URL
+  const rawModels = Array.isArray(parsed?.models) ? parsed.models : [];
+  const groupMap = new Map();
+  for (const item of rawModels) {
+    try {
+      const norm = normalizeModelEntry({ ...item, allowEmptyKeyForDraft: true });
+      const groupKey = `${norm.protocol}|${norm.baseUrl.toLowerCase()}`;
+      let grp = groupMap.get(groupKey);
+      if (!grp) {
+        grp = {
+          preset: norm.provider,
+          name: inferProviderDisplayName(norm.provider, norm.baseUrl, ''),
+          protocol: norm.protocol,
+          baseUrl: norm.baseUrl,
+          apiKey: norm.apiKey || '',
+          maxOutputTokens: norm.maxOutputTokens || 32000,
+          systemPrompt: norm.systemPrompt || '',
+          models: [],
+        };
+        groupMap.set(groupKey, grp);
+      } else {
+        if (!grp.apiKey && norm.apiKey) grp.apiKey = norm.apiKey;
+        if ((norm.maxOutputTokens || 0) > grp.maxOutputTokens) grp.maxOutputTokens = norm.maxOutputTokens;
+        if (!grp.systemPrompt && norm.systemPrompt) grp.systemPrompt = norm.systemPrompt;
+      }
+      grp.models.push({
+        id: norm.id,
+        modelId: norm.modelId,
+        displayName: norm.displayName,
+        enabled: norm.enabled,
+        reasoningEffort: norm.reasoningEffort || 'high',
+      });
+    } catch {}
+  }
+
+  const providers = [];
+  for (const grp of groupMap.values()) {
+    if (providers.length >= MAX_CUSTOM_PROVIDERS) break;
+    try {
+      providers.push(normalizeProviderEntry({ ...grp, allowEmptyKeyForDraft: true }));
+    } catch {}
+  }
+  return { providers, migrated: rawModels.length > 0 };
+}
+
+export function flattenProvidersToRuntimeModels(providers = []) {
+  const flat = [];
+  for (const p of providers) {
+    for (const m of p.models || []) {
+      if (flat.length >= MAX_CUSTOM_MODELS) break;
+      flat.push({
+        id: m.id,
+        providerId: p.id,
+        provider: p.preset,
+        providerName: p.name,
+        protocol: p.protocol,
+        displayName: m.displayName,
+        modelId: m.modelId,
+        baseUrl: p.baseUrl,
+        apiKey: p.apiKey,
+        enabled: m.enabled !== false,
+        reasoningEffort: normalizeReasoningEffort(m.reasoningEffort, 'high'),
+        maxOutputTokens: p.maxOutputTokens || 32000,
+        systemPrompt: p.systemPrompt || '',
+        brand: m.brand || inferBrandFromModel(p.preset, m.modelId, m.displayName),
+        updatedAt: m.updatedAt || p.updatedAt || 0,
+      });
+    }
+  }
+  return flat;
+}
+
+export function toPublicProviderEntry(p) {
+  const hasApiKey = Boolean(p.apiKey && String(p.apiKey).trim());
+  return {
+    id: p.id,
+    preset: p.preset || 'custom',
+    name: p.name || p.preset,
+    protocol: p.protocol || 'openai-completions',
+    baseUrl: p.baseUrl,
+    hasApiKey,
+    maskedApiKey: hasApiKey ? maskApiKey(p.apiKey) : '',
+    keylessAllowed: isLoopbackUrl(p.baseUrl) || getProviderPreset(p.preset).keylessAllowed,
+    maxOutputTokens: p.maxOutputTokens || 32000,
+    systemPrompt: p.systemPrompt || '',
+    models: (p.models || []).map((m) => ({
+      id: m.id,
+      modelId: m.modelId,
+      displayName: m.displayName || m.modelId,
+      enabled: m.enabled !== false,
+      reasoningEffort: normalizeReasoningEffort(m.reasoningEffort, 'high'),
+      brand: m.brand || inferBrandFromModel(p.preset, m.modelId, m.displayName),
+    })),
   };
 }
 
@@ -334,7 +549,9 @@ export function toPublicModelEntry(entry) {
   const hasApiKey = Boolean(entry.apiKey && String(entry.apiKey).trim());
   return {
     id: entry.id,
+    providerId: entry.providerId || '',
     provider: entry.provider || 'custom',
+    providerName: entry.providerName || entry.provider || 'Custom',
     protocol: entry.protocol || 'openai-completions',
     displayName: entry.displayName || entry.modelId,
     modelId: entry.modelId,
@@ -343,9 +560,8 @@ export function toPublicModelEntry(entry) {
     maskedApiKey: hasApiKey ? maskApiKey(entry.apiKey) : '',
     keylessAllowed: isLoopbackUrl(entry.baseUrl) || getProviderPreset(entry.provider).keylessAllowed,
     enabled: entry.enabled !== false,
-    contextWindow: entry.contextWindow || 128000,
-    maxOutputTokens: entry.maxOutputTokens || 8192,
-    temperature: typeof entry.temperature === 'number' ? entry.temperature : 0.7,
+    reasoningEffort: normalizeReasoningEffort(entry.reasoningEffort, 'high'),
+    maxOutputTokens: entry.maxOutputTokens || 32000,
     systemPrompt: entry.systemPrompt || '',
     brand: entry.brand || inferBrandFromModel(entry.provider, entry.modelId, entry.displayName),
     updatedAt: entry.updatedAt || 0,

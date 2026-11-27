@@ -1,0 +1,404 @@
+// Obsidian Prism — Antigravity System Prompt, Progressive Skills, Rules & Local Stdio MCP Bridge
+// Read-only discovery of workspace, global (~/.gemini), plugin, and built-in Antigravity customizations.
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { assertNoSymlink } from '../../src/security/net-guard.mjs';
+import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
+
+const INTERNAL_SKIP_SKILLS = new Set(['swarm_monitor', 'swarm_narrator', 'swarm_pane', 'native_swarm']);
+const INTERNAL_SKIP_PLUGINS_FOR_RULES = new Set(['subagent-carbon-policy']);
+
+function readDisabledPluginsSet(homeDir) {
+  const disabled = new Set();
+  try {
+    const cfgPath = path.join(homeDir, '.gemini', 'config', 'config.json');
+    if (!fs.existsSync(cfgPath)) return disabled;
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    for (const [name, meta] of Object.entries(parsed?.plugins || {})) {
+      if (meta && (meta.enabled === false || meta.disabled === true)) disabled.add(name);
+    }
+  } catch {}
+  return disabled;
+}
+
+function parseSkillFrontmatter(rawMarkdown, fallbackName) {
+  const text = String(rawMarkdown || '').replace(/^\uFEFF/, '');
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!m) {
+    const firstLine = text.split(/\r?\n/).find((l) => l.trim() && !l.startsWith('#')) || '';
+    return { name: fallbackName, description: firstLine.trim().slice(0, 260) };
+  }
+  const yaml = m[1];
+  let name = fallbackName;
+  let desc = '';
+  const nameMatch = /^name:\s*['"]?([^\r\n'"]+)['"]?/m.exec(yaml);
+  if (nameMatch && nameMatch[1].trim()) name = nameMatch[1].trim();
+
+  const lines = yaml.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^description:\s*(?:>[-+]?|\|[-+]?)?\s*$/.test(l)) {
+      const folded = [];
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\s+/.test(lines[j])) folded.push(lines[j].trim());
+        else break;
+      }
+      desc = folded.join(' ');
+      break;
+    }
+    const inlineDesc = /^description:\s*(.+)$/.exec(l);
+    if (inlineDesc) {
+      desc = inlineDesc[1].trim().replace(/^['"]|['"]$/g, '');
+      break;
+    }
+  }
+  return { name, description: desc.slice(0, 320) };
+}
+
+function collectSkillsUnderDir(skillsParentDir, sourceTag, outList, seenNames) {
+  try {
+    if (!fs.existsSync(skillsParentDir)) return;
+    const entries = fs.readdirSync(skillsParentDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      const skillDir = path.join(skillsParentDir, ent.name);
+      const skillMd = path.join(skillDir, 'SKILL.md');
+      if (!fs.existsSync(skillMd)) continue;
+      let st;
+      try { st = fs.lstatSync(skillMd); } catch { continue; }
+      if (st.isSymbolicLink() || !st.isFile() || st.size > 256 * 1024) continue;
+      const head = fs.readFileSync(skillMd, 'utf8').slice(0, 4096);
+      const { name, description } = parseSkillFrontmatter(head, ent.name);
+      if (INTERNAL_SKIP_SKILLS.has(name) || seenNames.has(name)) continue;
+      seenNames.add(name);
+      outList.push({
+        name,
+        description: description || `Specialized workflow skill (${sourceTag})`,
+        source: sourceTag,
+        dirPath: fs.realpathSync(skillDir),
+        skillMdPath: fs.realpathSync(skillMd),
+      });
+    }
+  } catch {}
+}
+
+export function discoverAntigravitySkills({ workspaceRoot = '', homeDir = os.homedir() } = {}) {
+  const skills = [];
+  const seen = new Set();
+  const disabledPlugins = readDisabledPluginsSet(homeDir);
+
+  if (workspaceRoot) {
+    for (const dirName of ['.agents', '.agent', '_agents', '_agent']) {
+      collectSkillsUnderDir(path.join(workspaceRoot, dirName, 'skills'), 'workspace', skills, seen);
+    }
+  }
+  collectSkillsUnderDir(path.join(homeDir, '.gemini', 'config', 'skills'), 'global', skills, seen);
+
+  const pluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
+  try {
+    if (fs.existsSync(pluginsDir)) {
+      for (const ent of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || disabledPlugins.has(ent.name)) continue;
+        collectSkillsUnderDir(path.join(pluginsDir, ent.name, 'skills'), `plugin:${ent.name}`, skills, seen);
+      }
+    }
+  } catch {}
+
+  collectSkillsUnderDir(path.join(homeDir, '.gemini', 'antigravity', 'builtin', 'skills'), 'builtin', skills, seen);
+  return skills;
+}
+
+export function loadAntigravitySkillContent({ name, relativePath = '', workspaceRoot = '', homeDir = os.homedir() } = {}) {
+  const targetName = String(name || '').trim();
+  if (!targetName) throw new Error('Skill name is required');
+  const skills = discoverAntigravitySkills({ workspaceRoot, homeDir });
+  const found =
+    skills.find((s) => s.name === targetName) ||
+    skills.find((s) => s.name.toLowerCase() === targetName.toLowerCase());
+  if (!found) {
+    throw new Error(`Skill "${targetName}" not found. Available skills: ${skills.slice(0, 20).map((s) => s.name).join(', ')}`);
+  }
+
+  const rootReal = found.dirPath;
+  const relClean = String(relativePath || 'SKILL.md').trim().replace(/^\/+/, '') || 'SKILL.md';
+  const candidate = path.resolve(rootReal, relClean);
+  const rootPrefix = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
+  const candCmp = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  if (candCmp !== rootPrefix && !candCmp.startsWith(rootPrefix + path.sep)) {
+    throw new Error('Path escapes skill directory');
+  }
+  assertNoSymlink(candidate);
+  if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+    throw new Error(`Skill file not found: ${relClean}`);
+  }
+  const content = fs.readFileSync(candidate, 'utf8').slice(0, 96 * 1024);
+
+  let extrasNote = '';
+  if (relClean === 'SKILL.md') {
+    const subEntries = [];
+    for (const sub of ['references', 'scripts', 'examples', 'resources']) {
+      const subDir = path.join(rootReal, sub);
+      try {
+        if (fs.existsSync(subDir) && fs.statSync(subDir).isDirectory()) {
+          const files = fs.readdirSync(subDir).slice(0, 16).map((f) => `${sub}/${f}`);
+          subEntries.push(...files);
+        }
+      } catch {}
+    }
+    if (subEntries.length > 0) {
+      extrasNote = `\n\n[Skill Directory: ${rootReal}]\nSupporting files (pass relativePath to load_skill to read): ${subEntries.join(', ')}`;
+    }
+  }
+  return `Skill: ${found.name} (${found.source})\nFile: ${relClean}\n\n${content}${extrasNote}`;
+}
+
+export function discoverAntigravityRules({ workspaceRoot = '', homeDir = os.homedir() } = {}) {
+  const rules = [];
+  const seenReal = new Set();
+  const disabledPlugins = readDisabledPluginsSet(homeDir);
+
+  const tryReadRule = (filePath, label) => {
+    try {
+      if (!fs.existsSync(filePath)) return;
+      const st = fs.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile() || st.size > 48 * 1024) return;
+      const real = fs.realpathSync(filePath);
+      if (seenReal.has(real)) return;
+      const raw = fs.readFileSync(real, 'utf8').trim();
+      if (!raw) return;
+      if (/^---\r?\n[\s\S]*?trigger:\s*(?:manual|model_decision)\b[\s\S]*?\r?\n---/.test(raw)) return;
+      seenReal.add(real);
+      rules.push({ label, path: real, content: raw.slice(0, 12000) });
+    } catch {}
+  };
+
+  if (workspaceRoot) {
+    tryReadRule(path.join(workspaceRoot, 'GEMINI.md'), 'workspace:GEMINI.md');
+    tryReadRule(path.join(workspaceRoot, 'AGENTS.md'), 'workspace:AGENTS.md');
+    for (const d of ['.agents', '.agent']) {
+      const rDir = path.join(workspaceRoot, d, 'rules');
+      try {
+        if (fs.existsSync(rDir)) {
+          for (const f of fs.readdirSync(rDir)) {
+            if (f.endsWith('.md')) tryReadRule(path.join(rDir, f), `workspace:${f}`);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  tryReadRule(path.join(homeDir, '.gemini', 'GEMINI.md'), 'global:GEMINI.md');
+  tryReadRule(path.join(homeDir, '.gemini', 'AGENTS.md'), 'global:AGENTS.md');
+
+  const pluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
+  try {
+    if (fs.existsSync(pluginsDir)) {
+      for (const ent of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || disabledPlugins.has(ent.name) || INTERNAL_SKIP_PLUGINS_FOR_RULES.has(ent.name)) continue;
+        const rDir = path.join(pluginsDir, ent.name, 'rules');
+        if (fs.existsSync(rDir)) {
+          for (const f of fs.readdirSync(rDir)) {
+            if (f.endsWith('.md')) tryReadRule(path.join(rDir, f), `plugin:${ent.name}/${f}`);
+          }
+        }
+      }
+    }
+  } catch {}
+  return rules;
+}
+
+export function discoverLocalMcpServers({ homeDir = os.homedir() } = {}) {
+  const servers = new Map();
+  const disabledPlugins = readDisabledPluginsSet(homeDir);
+
+  const loadMcpJson = (jsonPath, baseDir, pluginName = '') => {
+    try {
+      if (!fs.existsSync(jsonPath)) return;
+      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      for (const [srvName, cfg] of Object.entries(parsed?.mcpServers || {})) {
+        if (!cfg || srvName === 'obsidian-prism-models') continue;
+        if (typeof cfg.command !== 'string' || !cfg.command.trim()) continue;
+        const cachedDir = path.join(
+          homeDir,
+          '.gemini',
+          'antigravity',
+          'mcp',
+          pluginName ? `${pluginName}_${srvName}` : srvName
+        );
+        let toolNames = [];
+        try {
+          if (fs.existsSync(cachedDir)) {
+            toolNames = fs
+              .readdirSync(cachedDir)
+              .filter((f) => f.endsWith('.json'))
+              .map((f) => f.slice(0, -5));
+          }
+        } catch {}
+        servers.set(srvName, {
+          name: srvName,
+          plugin: pluginName || 'user',
+          cwd: baseDir,
+          command: cfg.command.trim(),
+          args: Array.isArray(cfg.args) ? cfg.args.map((a) => String(a).replace(/\$\{PLUGIN_ROOT\}/g, baseDir)) : [],
+          env: cfg.env && typeof cfg.env === 'object' ? cfg.env : {},
+          cachedTools: toolNames,
+          schemaDir: cachedDir,
+        });
+      }
+    } catch {}
+  };
+
+  loadMcpJson(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), path.join(homeDir, '.gemini', 'config'));
+  const pluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
+  try {
+    if (fs.existsSync(pluginsDir)) {
+      for (const ent of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || disabledPlugins.has(ent.name)) continue;
+        const pRoot = path.join(pluginsDir, ent.name);
+        loadMcpJson(path.join(pRoot, 'mcp_config.json'), pRoot, ent.name);
+      }
+    }
+  } catch {}
+  return [...servers.values()];
+}
+
+export async function callLocalStdioMcpServer({ serverName, action = 'list', toolName = '', toolArgs = {}, homeDir = os.homedir() } = {}) {
+  const servers = discoverLocalMcpServers({ homeDir });
+  if (action === 'list' && !serverName) {
+    if (servers.length === 0) return 'No local stdio MCP servers configured.';
+    return servers
+      .map((s) => `- ${s.name} (${s.plugin}): ${s.cachedTools.length ? s.cachedTools.join(', ') : '(call list with serverName to inspect)'}`)
+      .join('\n');
+  }
+  const srv = servers.find((s) => s.name === serverName);
+  if (!srv) throw new Error(`MCP server "${serverName}" not found. Available: ${servers.map((s) => s.name).join(', ')}`);
+
+  if (action === 'list' && toolName && fs.existsSync(path.join(srv.schemaDir, `${toolName}.json`))) {
+    return fs.readFileSync(path.join(srv.schemaDir, `${toolName}.json`), 'utf8').slice(0, 16384);
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(srv.command, srv.args, {
+      cwd: srv.cwd,
+      env: { ...process.env, ...srv.env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let finished = false;
+    let buf = '';
+    const done = (err, val) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try { child.kill(); } catch {}
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => done(new Error(`MCP server "${srv.name}" timed out after 25s`)), 25000);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const sendRpc = (obj) => {
+      try { child.stdin.write(`${JSON.stringify(obj)}\n`); } catch {}
+    };
+
+    child.on('error', (err) => done(err));
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl = buf.indexOf('\n');
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\n');
+        if (!line.startsWith('{')) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.id === 1) {
+          sendRpc({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+          if (action === 'list') {
+            sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+          } else {
+            sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: toolArgs || {} } });
+          }
+        } else if (msg.id === 2) {
+          if (msg.error) done(new Error(sanitizeSecretText(msg.error.message || JSON.stringify(msg.error))));
+          else done(null, JSON.stringify(msg.result, null, 2).slice(0, 48000));
+        }
+      }
+    });
+    child.on('close', (code) => {
+      if (!finished) done(new Error(`MCP server "${srv.name}" exited early (code ${code})`));
+    });
+    sendRpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'obsidian-prism-copilot', version: '1.0.8' } },
+    });
+  });
+}
+
+export function composeAntigravitySystemPrompt({
+  baseSystemPrompt = '',
+  workspaceRoot = '',
+  homeDir = os.homedir(),
+  enableAgyPrompt = true,
+  pinnedSkillNames = [],
+} = {}) {
+  const parts = [];
+  if (enableAgyPrompt) {
+    parts.push(
+      [
+        '<identity>',
+        'You are an expert agentic AI coding & engineering assistant integrated inside Google Antigravity via Obsidian Prism.',
+        `Operating System: ${process.platform}. Active Workspace: ${workspaceRoot || '(unset)'}.`,
+        '</identity>',
+        '<guidelines>',
+        '- Read relevant files before editing so target blocks match exact lines.',
+        '- Prefer concise, high-signal markdown answers with exact file paths.',
+        '- Never expose or modify sensitive credentials (.env, private keys, cloud tokens).',
+        '- If a listed skill matches the user task, call `load_skill` first to read its SKILL.md instructions before acting.',
+        '</guidelines>',
+      ].join('\n')
+    );
+
+    const rules = discoverAntigravityRules({ workspaceRoot, homeDir });
+    if (rules.length > 0) {
+      parts.push(
+        `<user_rules>\n${rules.map((r) => `<rule source="${r.label}">\n${r.content}\n</rule>`).join('\n')}\n</user_rules>`
+      );
+    }
+
+    const skills = discoverAntigravitySkills({ workspaceRoot, homeDir });
+    if (skills.length > 0) {
+      const idxLines = skills.slice(0, 60).map((s) => `- ${s.name}: ${s.description}`);
+      parts.push(
+        `<skills>\nAvailable Antigravity skills (call \`load_skill\` with {"name": "<skill>"} to load full SKILL.md instructions):\n${idxLines.join('\n')}\n</skills>`
+      );
+    }
+
+    const mcpServers = discoverLocalMcpServers({ homeDir });
+    if (mcpServers.length > 0) {
+      const mcpLines = mcpServers.map((s) => `- ${s.name}: ${s.cachedTools.slice(0, 12).join(', ') || 'stdio MCP'}`);
+      parts.push(
+        `<mcp_servers>\nAvailable local MCP servers (use \`call_mcp_tool\` to list schemas or invoke tools):\n${mcpLines.join('\n')}\n</mcp_servers>`
+      );
+    }
+  }
+
+  if (Array.isArray(pinnedSkillNames) && pinnedSkillNames.length > 0) {
+    for (const sName of pinnedSkillNames.slice(0, 3)) {
+      try {
+        const loaded = loadAntigravitySkillContent({ name: sName, workspaceRoot, homeDir });
+        parts.push(`<pinned_skill>\n${loaded}\n</pinned_skill>`);
+      } catch {}
+    }
+  }
+
+  if (baseSystemPrompt && String(baseSystemPrompt).trim()) {
+    parts.push(String(baseSystemPrompt).trim());
+  }
+  return parts.join('\n\n');
+}

@@ -411,6 +411,8 @@ test('CustomModels: Channel 17 registration, 9-locale hygiene, and dropdown/draw
   clickHandlers[0]({ preventDefault() {}, stopPropagation() {} });
   const drawer = doc.body.querySelector('[data-testid="prism-custom-models-drawer"]');
   assert.ok(drawer && drawer.hidden === false, 'Clicking custom model in dropdown must open streaming chat drawer');
+  assert.ok(drawer.querySelector('[data-testid="prism-cm-composer-model-btn"]'), 'Claude/Codex composer must include model selector pill');
+  assert.ok(drawer.querySelector('[data-testid="prism-cm-composer-effort-btn"]'), 'Claude/Codex composer must include Thinking Effort selector pill');
 
   // Verify host context extraction & Lexical composer relay
   const convView = makeEl('div', doc);
@@ -573,12 +575,13 @@ test('CustomModels Phase 2: workspace sandbox confinement, sensitive file block,
     assert.match(finalRes.content, /Fixed the subtraction bug/);
     assert.equal(fs.readFileSync(path.join(wsDir, 'src', 'math.js'), 'utf8'), 'export function add(a, b) {\n  return a + b;\n}\n');
 
-    // Verify transcript fallback context + highlighted selection + tool definitions were sent to provider
+    // Verify transcript fallback context + highlighted selection + 10 AGY tools were sent to provider
     const firstSys = capturedBodies[0].messages[0].content;
     assert.match(firstSys, /<active_antigravity_conversation_context>/);
     assert.match(firstSys, /Why is add\(2,3\) returning -1\?/);
     assert.match(firstSys, /<user_highlighted_selection>[\s\S]*return a - b;/);
-    assert.equal(capturedBodies[0].tools.length, 5);
+    assert.equal(capturedBodies[0].tools.length, 10);
+    assert.equal(capturedBodies[0].temperature, undefined, 'Temperature must not be hardcoded on requests');
 
     // Verify 1-click Undo restores original file
     const appliedEv = finalRes.toolEvents.find((e) => e.status === 'applied' && e.undoId);
@@ -586,6 +589,113 @@ test('CustomModels Phase 2: workspace sandbox confinement, sensitive file block,
     const undoRes = await svc.handleAction('undo-edit', { undoId: appliedEv.undoId });
     assert.equal(undoRes.ok, true);
     assert.equal(fs.readFileSync(path.join(wsDir, 'src', 'math.js'), 'utf8'), 'export function add(a, b) {\n  return a - b;\n}\n');
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(homeTmp, { recursive: true, force: true });
+  }
+});
+
+test('CustomModels Phase 3: V1->V2 multi-model Base URL grouping, Thinking Effort fallback, AGY Skills/Rules & Terminal tool', async () => {
+  const wsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cm-p3-ws-')));
+  const homeTmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cm-p3-home-')));
+  const cfgPath = path.join(homeTmp, 'cm-v1.json');
+
+  try {
+    // 1) Create workspace GEMINI.md rule + custom SKILL.md
+    fs.writeFileSync(path.join(wsDir, 'GEMINI.md'), 'Always prefer strict TypeScript types.', 'utf8');
+    const skillDir = path.join(wsDir, '.agents', 'skills', 'ops-runbook');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: ops-runbook\ndescription: Check cluster health before rollout.\n---\nRun healthcheck step 42.\n',
+      'utf8'
+    );
+
+    // 2) Seed V1 config with duplicate Base URL (including double slash //v1)
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        activeModelId: 'cm-1',
+        models: [
+          { id: 'cm-1', provider: 'openai', protocol: 'openai-completions', displayName: 'claude-opus-5-5', modelId: 'claude-opus-5.5', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-shared-9999', maxOutputTokens: 64000, enabled: true },
+          { id: 'cm-2', provider: 'openai', protocol: 'openai-completions', displayName: 'gpt-6.2-astra', modelId: 'gpt-6.2-astra', baseUrl: 'https://yinyue.cloud//v1', apiKey: 'sk-shared-9999', maxOutputTokens: 64000, enabled: true },
+        ],
+      }),
+      { mode: 0o600 }
+    );
+
+    let callIdx = 0;
+    const reqBodies = [];
+    const svc = new CustomModelsService({
+      configPath: cfgPath,
+      homeDir: homeTmp,
+      skipDnsLookup: true,
+      fetchImpl: async (_url, init) => {
+        const b = JSON.parse(init.body);
+        reqBodies.push(b);
+        callIdx += 1;
+        // Simulate xhigh -> 400 unsupported -> auto fallback to high + load_skill + terminal command
+        if (callIdx === 1 && b.reasoning_effort === 'xhigh') {
+          return makeJsonResponse({ error: { message: 'Unsupported value: xhigh for reasoning_effort' } }, 400);
+        }
+        if (callIdx === 2) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_sk","function":{"name":"load_skill","arguments":"{\\"name\\":\\"ops-runbook\\"}"}},{"index":1,"id":"c_sh","function":{"name":"run_terminal_command","arguments":"{\\"command\\":\\"echo OK_FROM_TERM\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Executed skill & terminal command."}}]}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+
+    const st = svc.getPublicState();
+    assert.equal(st.providers.length, 1, 'Same Base URL models must merge into 1 Provider');
+    assert.equal(st.providers[0].name, 'yinyue.cloud');
+    assert.equal(st.providers[0].models.length, 2);
+
+    // Batch-add 2 more models under the same Base URL without re-entering API key
+    const added = svc.addProviderModels({ providerId: st.providers[0].id, modelIds: 'deepseek-r1, qwen3-coder' });
+    assert.equal(added.addedCount, 2);
+    assert.equal(added.providers[0].models.length, 4);
+
+    // Verify Anthropic Extended Thinking payload shape
+    let antBody = null;
+    await streamProviderChat(
+      { protocol: 'anthropic-messages', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant', modelId: 'claude-opus-4-6', maxOutputTokens: 8000 },
+      [{ role: 'user', content: 'Hi' }],
+      {
+        reasoningEffort: 'high',
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          antBody = JSON.parse(init.body);
+          return makeSseResponse(['data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}']);
+        },
+      }
+    );
+    assert.deepEqual(antBody.thinking, { type: 'enabled', budget_tokens: 16384 });
+    assert.equal(antBody.temperature, undefined);
+    assert.ok(antBody.max_tokens >= 20480);
+
+    // Run full Agent loop with gpt-6.2-astra + xhigh fallback + AGY Skills/Rules + auto terminal execution
+    const chatRes = await svc.handleAction('chat-stream', {
+      id: 'cm-2',
+      workspaceRoot: wsDir,
+      reasoningEffort: 'xhigh',
+      useAgyPrompt: true,
+      writeMode: 'auto',
+      messages: [{ role: 'user', content: 'Check ops-runbook and run echo' }],
+    });
+    assert.equal(chatRes.ok, true);
+    assert.equal(reqBodies[0].reasoning_effort, 'xhigh');
+    assert.equal(reqBodies[1].reasoning_effort, 'high', 'Must transparently fallback from xhigh to high on HTTP 400');
+    assert.match(reqBodies[1].messages[0].content, /Always prefer strict TypeScript types/);
+    assert.match(reqBodies[1].messages[0].content, /ops-runbook: Check cluster health/);
+    const termEv = chatRes.toolEvents.find((e) => e.name === 'run_terminal_command');
+    assert.ok(termEv && termEv.outputPreview.includes('OK_FROM_TERM'));
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
     fs.rmSync(homeTmp, { recursive: true, force: true });

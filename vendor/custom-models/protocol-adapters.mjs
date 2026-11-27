@@ -1,13 +1,21 @@
 // Obsidian Prism — Multi-Provider Protocol Adapters (OpenAI, Anthropic, Google Gemini, Ollama)
-// Supports streaming text, reasoning blocks, and multi-turn function/tool calling with SSRF protection.
+// Supports Thinking Effort levels (off/low/medium/high/xhigh), streaming, and multi-turn tool calling.
 
 import crypto from 'node:crypto';
 import { verifyOutboundUrlSafety } from '../../src/security/net-guard.mjs';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
-import { normalizeBaseUrl, MAX_CHAT_MESSAGES, MAX_CHAT_CONTENT_LEN } from './providers-catalog.mjs';
+import {
+  normalizeBaseUrl,
+  normalizeReasoningEffort,
+  MAX_CHAT_MESSAGES,
+  MAX_CHAT_CONTENT_LEN,
+} from './providers-catalog.mjs';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 20000;
-const DEFAULT_CHAT_TIMEOUT_MS = 150000;
+const DEFAULT_CHAT_TIMEOUT_MS = 180000;
+
+const ANTHROPIC_THINK_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 31999 };
+const GEMINI_THINK_BUDGETS = { off: 0, low: 2048, medium: 8192, high: 16384, xhigh: 24576 };
 
 function createTimeoutController(timeoutMs, externalSignal = null) {
   const ac = new AbortController();
@@ -60,9 +68,9 @@ async function readErrorSnippet(res) {
         parsed?.error?.message ||
         parsed?.message ||
         (typeof parsed?.error === 'string' ? parsed.error : '');
-      if (msg) return sanitizeSecretText(String(msg)).slice(0, 280);
+      if (msg) return sanitizeSecretText(String(msg)).slice(0, 320);
     } catch {}
-    return clean.slice(0, 280) || `HTTP ${res.status}`;
+    return clean.slice(0, 320) || `HTTP ${res.status}`;
   } catch {
     return `HTTP ${res.status}`;
   }
@@ -181,8 +189,9 @@ async function consumeLineStream(body, onLine) {
   }
 }
 
-function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temperature, maxTokens, tools) {
+function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, tools, effort) {
   const hasTools = Array.isArray(tools) && tools.length > 0;
+  const normEffort = effort ? normalizeReasoningEffort(effort, 'off') : null;
 
   if (protocol === 'anthropic-messages') {
     const chatMsgs = [];
@@ -200,23 +209,17 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temp
       } else if (m.role === 'tool') {
         const trBlock = { type: 'tool_result', tool_use_id: m.toolCallId, content: m.content || '' };
         const prev = chatMsgs[chatMsgs.length - 1];
-        if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
-          prev.content.push(trBlock);
-        } else {
-          chatMsgs.push({ role: 'user', content: [trBlock] });
-        }
+        if (prev && prev.role === 'user' && Array.isArray(prev.content)) prev.content.push(trBlock);
+        else chatMsgs.push({ role: 'user', content: [trBlock] });
       } else {
         chatMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
       }
     }
     if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
-    const bodyObj = {
-      model: modelId,
-      max_tokens: maxTokens,
-      temperature: Math.min(1, Math.max(0, temperature)),
-      messages: chatMsgs,
-      stream: true,
-    };
+    const thinkBudget = normEffort && normEffort !== 'off' ? ANTHROPIC_THINK_BUDGETS[normEffort] : 0;
+    const effectiveMaxTokens = thinkBudget > 0 ? Math.max(maxTokens, thinkBudget + 4096) : maxTokens;
+    const bodyObj = { model: modelId, max_tokens: effectiveMaxTokens, messages: chatMsgs, stream: true };
+    if (thinkBudget > 0) bodyObj.thinking = { type: 'enabled', budget_tokens: thinkBudget };
     if (sysParts.length > 0) bodyObj.system = sysParts.join('\n\n');
     if (hasTools) {
       bodyObj.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
@@ -247,7 +250,11 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temp
         contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
       }
     }
-    const bodyObj = { contents, generationConfig: { temperature, maxOutputTokens: maxTokens } };
+    const generationConfig = { maxOutputTokens: maxTokens };
+    if (normEffort && GEMINI_THINK_BUDGETS[normEffort] !== undefined) {
+      generationConfig.thinkingConfig = { thinkingBudget: GEMINI_THINK_BUDGETS[normEffort] };
+    }
+    const bodyObj = { contents, generationConfig };
     if (sysParts.length > 0) bodyObj.systemInstruction = { parts: [{ text: sysParts.join('\n\n') }] };
     if (hasTools) {
       bodyObj.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }];
@@ -271,14 +278,15 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temp
         ollamaMsgs.push({ role: m.role, content: m.content });
       }
     }
-    const bodyObj = { model: modelId, messages: ollamaMsgs, stream: true, options: { temperature, num_predict: maxTokens } };
+    const bodyObj = { model: modelId, messages: ollamaMsgs, stream: true, options: { num_predict: maxTokens } };
+    if (normEffort) bodyObj.think = normEffort !== 'off';
     if (hasTools) {
       bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
     }
     return { endpoint: `${baseUrl}/api/chat`, bodyObj };
   }
 
-  // Default: openai-completions
+  // Default: openai-completions (OpenAI, Codex, DeepSeek, NewAPI/OneAPI Claude/Gemini relays)
   const oaiMsgs = [];
   if (system) oaiMsgs.push({ role: 'system', content: system });
   for (const m of messages) {
@@ -298,7 +306,11 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temp
       oaiMsgs.push({ role: m.role, content: m.content });
     }
   }
-  const bodyObj = { model: modelId, messages: oaiMsgs, temperature, max_tokens: maxTokens, stream: true };
+  const bodyObj = { model: modelId, messages: oaiMsgs, max_tokens: maxTokens, stream: true };
+  if (normEffort && normEffort !== 'off') {
+    const supportsXhigh = /\b(gpt-[56]|codex|o[34])\b/i.test(modelId);
+    bodyObj.reasoning_effort = normEffort === 'xhigh' && !supportsXhigh ? 'high' : normEffort;
+  }
   if (hasTools) {
     bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
   }
@@ -357,11 +369,12 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   if (!modelId) throw new Error('Model ID is required');
 
   const { system, messages } = sanitizeMessages(rawMessages, opts.systemPrompt ?? entry.systemPrompt ?? '');
-  const temperature = typeof (opts.temperature ?? entry.temperature) === 'number' ? (opts.temperature ?? entry.temperature) : 0.7;
-  const maxTokens = Number(opts.maxOutputTokens ?? entry.maxOutputTokens ?? 8192) || 8192;
-  const { endpoint, bodyObj } = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temperature, maxTokens, opts.tools);
+  const maxTokens = Number(opts.maxOutputTokens ?? entry.maxOutputTokens ?? 32000) || 32000;
+  const requestedEffort = opts.reasoningEffort !== undefined ? opts.reasoningEffort : entry.reasoningEffort;
 
-  await verifyOutboundUrlSafety(endpoint, { dnsLookup: opts.dnsLookup, skipDnsLookup: Boolean(opts.skipDnsLookup) });
+  const firstBuild = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, requestedEffort);
+  await verifyOutboundUrlSafety(firstBuild.endpoint, { dnsLookup: opts.dnsLookup, skipDnsLookup: Boolean(opts.skipDnsLookup) });
+
   const headers = {
     ...buildAuthHeaders(protocol, entry.apiKey),
     'Content-Type': 'application/json',
@@ -398,13 +411,43 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   const splitter = createThinkTagStreamSplitter(emitDelta);
 
   try {
-    const res = await fetchImpl(endpoint, {
+    let activeBody = firstBuild.bodyObj;
+    let res = await fetchImpl(firstBuild.endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(bodyObj),
+      body: JSON.stringify(activeBody),
       redirect: 'error',
       signal: tc.signal,
     });
+
+    // Transparent downgrade fallback if upstream model/gateway rejects thinking/reasoning_effort parameter
+    if (!res.ok && res.status === 400 && requestedEffort && requestedEffort !== 'off') {
+      const errTxt = await readErrorSnippet(res);
+      if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt)) {
+        const retryEffort = activeBody.reasoning_effort === 'xhigh' ? 'high' : null;
+        const retryBuild = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, retryEffort);
+        res = await fetchImpl(retryBuild.endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(retryBuild.bodyObj),
+          redirect: 'error',
+          signal: tc.signal,
+        });
+        if (!res.ok && retryEffort === 'high' && res.status === 400) {
+          const fallbackPlain = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, null);
+          res = await fetchImpl(fallbackPlain.endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(fallbackPlain.bodyObj),
+            redirect: 'error',
+            signal: tc.signal,
+          });
+        }
+      } else {
+        throw new Error(`HTTP ${res.status}: ${errTxt}`);
+      }
+    }
+
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${await readErrorSnippet(res)}`);
 
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
