@@ -35,7 +35,7 @@
 > 本项目为独立的开源社区工程，与 Google LLC 无任何隶属、赞助或官方背书关系；文中提及的 “Antigravity” 与 “Google” 仅作兼容性说明用途。
 >
 > Built upon [Obsidian Prism](https://github.com/RMvdesi/obsidian-prism) by [@RMvdesi](https://github.com/RMvdesi), licensed under [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html). Upstream component notices are preserved in [`NOTICE`](./NOTICE) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
-> Fork modifications (`2026-11-27`): Added zero-ASAR Custom Third-Party Models suite (`vendor/custom-models/`, Channel 17 dropdown integration, streaming chat drawer, and `sidecars/mcp/custom-models-mcp.mjs` MCP delegation server).
+> Fork modifications (`2026-11-27`): Added zero-ASAR Custom Third-Party Models Copilot suite (`vendor/custom-models/`, Channel 17 dropdown integration, main conversation context sync, workspace file editing with Diff approval & Undo, Lexical composer relay, and `sidecars/mcp/custom-models-mcp.mjs` MCP delegation server).
 
 ---
 
@@ -49,7 +49,7 @@
 - **桌面上的像素伙伴**：Clawd、小紫猫和三只迷你蟹会在输入框上方玩叠叠乐，还藏着一个彩虹彩蛋。
 - **更顺手的工作台**：内置浏览器和大文件检视台、右键快捷菜单、长代码块折叠、会话大纲快速跳转。
 - **Chat 对话模式（Beta）**：在写代码之外，多了一个专门聊天、整理资料的空间，和工程设置互不干扰。
-- **第三方模型直连与下拉框展示（Fork 扩展）**：零修改宿主安装包接入 OpenAI、Claude、DeepSeek、Gemini、Ollama、通义千问、智谱等第三方服务商，直接在模型下拉菜单展示并唤起流式对话抽屉，同时内置 `obsidian-prism-models` MCP 服务供主会话 Agent 协同调用。
+- **第三方模型副驾驶与下拉框展示（Fork 扩展）**：零修改宿主安装包接入 OpenAI、Claude、DeepSeek、Gemini、Ollama、通义千问、智谱等第三方服务商，在模型下拉菜单直接展示；右侧副驾驶抽屉打通**主对话上下文与选中文本同步**、**工作区代码读写（含红绿 Diff 预览确认与一键撤回）**、**一键推回主输入框双脑接力**，并内置 `obsidian-prism-models` MCP 服务供主会话 Agent 协同调用。
 - **轻、快、守规矩**：动画空闲时自动降到 0fps；本地服务只监听本机；设置改动 10 毫秒内生效，随时一键卸载还原。
 
 ---

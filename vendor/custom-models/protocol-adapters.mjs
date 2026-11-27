@@ -1,12 +1,13 @@
 // Obsidian Prism — Multi-Provider Protocol Adapters (OpenAI, Anthropic, Google Gemini, Ollama)
-// Zero external dependencies; enforces SSRF / DNS Rebinding & redirect: 'error' guards.
+// Supports streaming text, reasoning blocks, and multi-turn function/tool calling with SSRF protection.
 
+import crypto from 'node:crypto';
 import { verifyOutboundUrlSafety } from '../../src/security/net-guard.mjs';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 import { normalizeBaseUrl, MAX_CHAT_MESSAGES, MAX_CHAT_CONTENT_LEN } from './providers-catalog.mjs';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 20000;
-const DEFAULT_CHAT_TIMEOUT_MS = 120000;
+const DEFAULT_CHAT_TIMEOUT_MS = 150000;
 
 function createTimeoutController(timeoutMs, externalSignal = null) {
   const ac = new AbortController();
@@ -29,9 +30,7 @@ function createTimeoutController(timeoutMs, externalSignal = null) {
     cleanup: () => {
       clearTimeout(timer);
       if (externalSignal) {
-        try {
-          externalSignal.removeEventListener('abort', onExternalAbort);
-        } catch {}
+        try { externalSignal.removeEventListener('abort', onExternalAbort); } catch {}
       }
     },
   };
@@ -69,6 +68,18 @@ async function readErrorSnippet(res) {
   }
 }
 
+function safeParseJsonArgs(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  const s = String(raw || '').trim();
+  if (!s) return {};
+  try {
+    const parsed = JSON.parse(s);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function sanitizeMessages(messages, systemPrompt = '') {
   const sys = typeof systemPrompt === 'string' ? systemPrompt.trim() : '';
   const list = Array.isArray(messages) ? messages.slice(-MAX_CHAT_MESSAGES) : [];
@@ -76,10 +87,22 @@ export function sanitizeMessages(messages, systemPrompt = '') {
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const roleRaw = String(item.role || '').trim().toLowerCase();
+    if (roleRaw === 'tool') {
+      normalized.push({
+        role: 'tool',
+        toolCallId: String(item.toolCallId || item.tool_call_id || ''),
+        toolName: String(item.toolName || item.name || ''),
+        content: String(item.content ?? '').slice(0, MAX_CHAT_CONTENT_LEN),
+      });
+      continue;
+    }
     if (roleRaw !== 'user' && roleRaw !== 'assistant' && roleRaw !== 'system') continue;
     const content = String(item.content ?? '').slice(0, MAX_CHAT_CONTENT_LEN);
-    if (!content.trim()) continue;
-    normalized.push({ role: roleRaw, content });
+    const toolCalls = Array.isArray(item.toolCalls) ? item.toolCalls : null;
+    if (!content.trim() && (!toolCalls || toolCalls.length === 0)) continue;
+    const entry = { role: roleRaw, content };
+    if (toolCalls && toolCalls.length > 0) entry.toolCalls = toolCalls;
+    normalized.push(entry);
   }
   if (normalized.length === 0) {
     throw new Error('At least one non-empty message is required');
@@ -87,9 +110,6 @@ export function sanitizeMessages(messages, systemPrompt = '') {
   return { system: sys, messages: normalized };
 }
 
-/**
- * Splits inline `<think>...</think>` reasoning tags for providers that embed thinking in content.
- */
 export function createThinkTagStreamSplitter(onDelta) {
   let buffer = '';
   let inThink = false;
@@ -100,9 +120,7 @@ export function createThinkTagStreamSplitter(onDelta) {
       const idx = buffer.indexOf(tag);
       if (idx >= 0) {
         const before = buffer.slice(0, idx);
-        if (before) {
-          onDelta(inThink ? { reasoningDelta: before } : { contentDelta: before });
-        }
+        if (before) onDelta(inThink ? { reasoningDelta: before } : { contentDelta: before });
         buffer = buffer.slice(idx + tag.length);
         inThink = !inThink;
         continue;
@@ -112,19 +130,15 @@ export function createThinkTagStreamSplitter(onDelta) {
         buffer = '';
         break;
       }
-      // Keep potential partial tag suffix (<, <t, </think, etc.)
       let keep = 0;
-      const maxTagLen = tag.length - 1;
-      for (let len = Math.min(buffer.length, maxTagLen); len >= 1; len--) {
+      for (let len = Math.min(buffer.length, tag.length - 1); len >= 1; len--) {
         if (tag.startsWith(buffer.slice(-len))) {
           keep = len;
           break;
         }
       }
       const emitPart = keep > 0 ? buffer.slice(0, buffer.length - keep) : buffer;
-      if (emitPart) {
-        onDelta(inThink ? { reasoningDelta: emitPart } : { contentDelta: emitPart });
-      }
+      if (emitPart) onDelta(inThink ? { reasoningDelta: emitPart } : { contentDelta: emitPart });
       buffer = keep > 0 ? buffer.slice(buffer.length - keep) : '';
       break;
     }
@@ -161,27 +175,142 @@ async function consumeLineStream(body, onLine) {
       }
     }
     rest += decoder.decode();
-    if (rest.trim()) {
-      await onLine(rest.replace(/\r$/, ''));
-    }
+    if (rest.trim()) await onLine(rest.replace(/\r$/, ''));
   } finally {
-    try {
-      reader.releaseLock();
-    } catch {}
+    try { reader.releaseLock(); } catch {}
   }
+}
+
+function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temperature, maxTokens, tools) {
+  const hasTools = Array.isArray(tools) && tools.length > 0;
+
+  if (protocol === 'anthropic-messages') {
+    const chatMsgs = [];
+    const sysParts = system ? [system] : [];
+    for (const m of messages) {
+      if (m.role === 'system') {
+        sysParts.push(m.content);
+      } else if (m.role === 'assistant' && m.toolCalls?.length) {
+        const blocks = [];
+        if (m.content) blocks.push({ type: 'text', text: m.content });
+        for (const tc of m.toolCalls) {
+          blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args || {} });
+        }
+        chatMsgs.push({ role: 'assistant', content: blocks });
+      } else if (m.role === 'tool') {
+        const trBlock = { type: 'tool_result', tool_use_id: m.toolCallId, content: m.content || '' };
+        const prev = chatMsgs[chatMsgs.length - 1];
+        if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
+          prev.content.push(trBlock);
+        } else {
+          chatMsgs.push({ role: 'user', content: [trBlock] });
+        }
+      } else {
+        chatMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
+      }
+    }
+    if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
+    const bodyObj = {
+      model: modelId,
+      max_tokens: maxTokens,
+      temperature: Math.min(1, Math.max(0, temperature)),
+      messages: chatMsgs,
+      stream: true,
+    };
+    if (sysParts.length > 0) bodyObj.system = sysParts.join('\n\n');
+    if (hasTools) {
+      bodyObj.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+    }
+    return { endpoint: `${baseUrl}/messages`, bodyObj };
+  }
+
+  if (protocol === 'google-gemini') {
+    const cleanModel = encodeURIComponent(modelId.replace(/^models\//, ''));
+    const contents = [];
+    const sysParts = system ? [system] : [];
+    for (const m of messages) {
+      if (m.role === 'system') sysParts.push(m.content);
+      else if (m.role === 'assistant' && m.toolCalls?.length) {
+        const parts = [];
+        if (m.content) parts.push({ text: m.content });
+        for (const tc of m.toolCalls) parts.push({ functionCall: { name: tc.name, args: tc.args || {} } });
+        contents.push({ role: 'model', parts });
+      } else if (m.role === 'tool') {
+        const frPart = { functionResponse: { name: m.toolName || 'tool', response: { result: m.content || '' } } };
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === 'user' && Array.isArray(prev.parts) && prev.parts[0]?.functionResponse) {
+          prev.parts.push(frPart);
+        } else {
+          contents.push({ role: 'user', parts: [frPart] });
+        }
+      } else {
+        contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
+      }
+    }
+    const bodyObj = { contents, generationConfig: { temperature, maxOutputTokens: maxTokens } };
+    if (sysParts.length > 0) bodyObj.systemInstruction = { parts: [{ text: sysParts.join('\n\n') }] };
+    if (hasTools) {
+      bodyObj.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }];
+    }
+    return { endpoint: `${baseUrl}/models/${cleanModel}:streamGenerateContent?alt=sse`, bodyObj };
+  }
+
+  if (protocol === 'ollama') {
+    const ollamaMsgs = [];
+    if (system) ollamaMsgs.push({ role: 'system', content: system });
+    for (const m of messages) {
+      if (m.role === 'assistant' && m.toolCalls?.length) {
+        ollamaMsgs.push({
+          role: 'assistant',
+          content: m.content || '',
+          tool_calls: m.toolCalls.map((tc) => ({ function: { name: tc.name, arguments: tc.args || {} } })),
+        });
+      } else if (m.role === 'tool') {
+        ollamaMsgs.push({ role: 'tool', content: m.content || '', name: m.toolName || '' });
+      } else {
+        ollamaMsgs.push({ role: m.role, content: m.content });
+      }
+    }
+    const bodyObj = { model: modelId, messages: ollamaMsgs, stream: true, options: { temperature, num_predict: maxTokens } };
+    if (hasTools) {
+      bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+    }
+    return { endpoint: `${baseUrl}/api/chat`, bodyObj };
+  }
+
+  // Default: openai-completions
+  const oaiMsgs = [];
+  if (system) oaiMsgs.push({ role: 'system', content: system });
+  for (const m of messages) {
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      oaiMsgs.push({
+        role: 'assistant',
+        content: m.content || null,
+        tool_calls: m.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
+        })),
+      });
+    } else if (m.role === 'tool') {
+      oaiMsgs.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content || '' });
+    } else {
+      oaiMsgs.push({ role: m.role, content: m.content });
+    }
+  }
+  const bodyObj = { model: modelId, messages: oaiMsgs, temperature, max_tokens: maxTokens, stream: true };
+  if (hasTools) {
+    bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+  }
+  return { endpoint: `${baseUrl}/chat/completions`, bodyObj };
 }
 
 export async function fetchProviderModels(entry, opts = {}) {
   const protocol = entry.protocol || 'openai-completions';
   const baseUrl = normalizeBaseUrl(entry.baseUrl, protocol);
-  const endpoint =
-    protocol === 'ollama' ? `${baseUrl}/api/tags` : `${baseUrl}/models`;
+  const endpoint = protocol === 'ollama' ? `${baseUrl}/api/tags` : `${baseUrl}/models`;
 
-  await verifyOutboundUrlSafety(endpoint, {
-    dnsLookup: opts.dnsLookup,
-    skipDnsLookup: Boolean(opts.skipDnsLookup),
-  });
-
+  await verifyOutboundUrlSafety(endpoint, { dnsLookup: opts.dnsLookup, skipDnsLookup: Boolean(opts.skipDnsLookup) });
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const tc = createTimeoutController(opts.timeoutMs || DEFAULT_FETCH_TIMEOUT_MS, opts.signal);
   const t0 = Date.now();
@@ -192,10 +321,7 @@ export async function fetchProviderModels(entry, opts = {}) {
       redirect: 'error',
       signal: tc.signal,
     });
-    if (!res.ok) {
-      const detail = await readErrorSnippet(res);
-      throw new Error(`HTTP ${res.status}: ${detail}`);
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await readErrorSnippet(res)}`);
     const json = await res.json();
     const rawIds = [];
     if (protocol === 'ollama' && Array.isArray(json?.models)) {
@@ -218,12 +344,7 @@ export async function fetchProviderModels(entry, opts = {}) {
       }
     }
     const models = [...new Set(rawIds)].sort((a, b) => a.localeCompare(b));
-    return {
-      ok: true,
-      models,
-      count: models.length,
-      latencyMs: Math.max(1, Date.now() - t0),
-    };
+    return { ok: true, models, count: models.length, latencyMs: Math.max(1, Date.now() - t0) };
   } finally {
     tc.cleanup();
   }
@@ -238,74 +359,9 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   const { system, messages } = sanitizeMessages(rawMessages, opts.systemPrompt ?? entry.systemPrompt ?? '');
   const temperature = typeof (opts.temperature ?? entry.temperature) === 'number' ? (opts.temperature ?? entry.temperature) : 0.7;
   const maxTokens = Number(opts.maxOutputTokens ?? entry.maxOutputTokens ?? 8192) || 8192;
+  const { endpoint, bodyObj } = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, temperature, maxTokens, opts.tools);
 
-  let endpoint = '';
-  let bodyObj = null;
-
-  if (protocol === 'anthropic-messages') {
-    endpoint = `${baseUrl}/messages`;
-    const chatMsgs = [];
-    const sysParts = system ? [system] : [];
-    for (const m of messages) {
-      if (m.role === 'system') sysParts.push(m.content);
-      else chatMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
-    }
-    if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
-    bodyObj = {
-      model: modelId,
-      max_tokens: maxTokens,
-      temperature: Math.min(1, Math.max(0, temperature)),
-      messages: chatMsgs,
-      stream: true,
-    };
-    if (sysParts.length > 0 && chatMsgs.length > 0) {
-      bodyObj.system = sysParts.join('\n\n');
-    }
-  } else if (protocol === 'google-gemini') {
-    const cleanModel = encodeURIComponent(modelId.replace(/^models\//, ''));
-    endpoint = `${baseUrl}/models/${cleanModel}:streamGenerateContent?alt=sse`;
-    const contents = [];
-    const sysParts = system ? [system] : [];
-    for (const m of messages) {
-      if (m.role === 'system') sysParts.push(m.content);
-      else contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
-    }
-    bodyObj = {
-      contents,
-      generationConfig: {
-        temperature,
-        maxOutputTokens: maxTokens,
-      },
-    };
-    if (sysParts.length > 0) {
-      bodyObj.systemInstruction = { parts: [{ text: sysParts.join('\n\n') }] };
-    }
-  } else if (protocol === 'ollama') {
-    endpoint = `${baseUrl}/api/chat`;
-    const ollamaMsgs = system ? [{ role: 'system', content: system }, ...messages] : messages;
-    bodyObj = {
-      model: modelId,
-      messages: ollamaMsgs,
-      stream: true,
-      options: { temperature, num_predict: maxTokens },
-    };
-  } else {
-    endpoint = `${baseUrl}/chat/completions`;
-    const oaiMsgs = system ? [{ role: 'system', content: system }, ...messages] : messages;
-    bodyObj = {
-      model: modelId,
-      messages: oaiMsgs,
-      temperature,
-      max_tokens: maxTokens,
-      stream: true,
-    };
-  }
-
-  await verifyOutboundUrlSafety(endpoint, {
-    dnsLookup: opts.dnsLookup,
-    skipDnsLookup: Boolean(opts.skipDnsLookup),
-  });
-
+  await verifyOutboundUrlSafety(endpoint, { dnsLookup: opts.dnsLookup, skipDnsLookup: Boolean(opts.skipDnsLookup) });
   const headers = {
     ...buildAuthHeaders(protocol, entry.apiKey),
     'Content-Type': 'application/json',
@@ -317,21 +373,28 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   const t0 = Date.now();
   let fullContent = '';
   let fullReasoning = '';
+  const toolCallAccum = new Map();
+
+  const pushToolCallPart = (idxKey, { id = '', name = '', argsChunk = '', argsObj = null }) => {
+    let slot = toolCallAccum.get(idxKey);
+    if (!slot) {
+      slot = { id: '', name: '', rawArgs: '', argsObj: null };
+      toolCallAccum.set(idxKey, slot);
+    }
+    if (id) slot.id = String(id);
+    if (name) slot.name += String(name);
+    if (argsChunk) slot.rawArgs += String(argsChunk);
+    if (argsObj && typeof argsObj === 'object') slot.argsObj = argsObj;
+  };
 
   const emitDelta = ({ contentDelta = '', reasoningDelta = '' }) => {
     if (!contentDelta && !reasoningDelta) return;
     if (contentDelta) fullContent += contentDelta;
     if (reasoningDelta) fullReasoning += reasoningDelta;
     if (typeof opts.onChunk === 'function') {
-      opts.onChunk({
-        contentDelta,
-        reasoningDelta,
-        content: fullContent,
-        reasoning: fullReasoning,
-      });
+      opts.onChunk({ contentDelta, reasoningDelta, content: fullContent, reasoning: fullReasoning });
     }
   };
-
   const splitter = createThinkTagStreamSplitter(emitDelta);
 
   try {
@@ -342,10 +405,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       redirect: 'error',
       signal: tc.signal,
     });
-    if (!res.ok) {
-      const detail = await readErrorSnippet(res);
-      throw new Error(`HTTP ${res.status}: ${detail}`);
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await readErrorSnippet(res)}`);
 
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
     const isJsonNonStream = contentType.includes('application/json') && protocol !== 'ollama';
@@ -353,85 +413,140 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     if (isJsonNonStream) {
       const json = await res.json();
       if (protocol === 'anthropic-messages' && Array.isArray(json?.content)) {
-        for (const blk of json.content) {
+        json.content.forEach((blk, idx) => {
           if (blk?.type === 'thinking' && blk.thinking) emitDelta({ reasoningDelta: String(blk.thinking) });
           else if (blk?.type === 'text' && blk.text) emitDelta({ contentDelta: String(blk.text) });
-        }
+          else if (blk?.type === 'tool_use' && blk.name) {
+            pushToolCallPart(`ant-${idx}`, { id: blk.id, name: blk.name, argsObj: blk.input || {} });
+          }
+        });
       } else if (protocol === 'google-gemini') {
         const parts = json?.candidates?.[0]?.content?.parts || [];
-        for (const p of parts) {
+        parts.forEach((p, idx) => {
           if (p?.thought && p.text) emitDelta({ reasoningDelta: String(p.text) });
           else if (p?.text) emitDelta({ contentDelta: String(p.text) });
-        }
+          if (p?.functionCall?.name) {
+            pushToolCallPart(`gem-${idx}`, { name: p.functionCall.name, argsObj: p.functionCall.args || {} });
+          }
+        });
       } else {
         const choice = json?.choices?.[0]?.message || {};
         if (choice.reasoning_content || choice.reasoning) {
           emitDelta({ reasoningDelta: String(choice.reasoning_content || choice.reasoning) });
         }
         if (choice.content) splitter.push(String(choice.content));
+        if (Array.isArray(choice.tool_calls)) {
+          choice.tool_calls.forEach((tcItem, idx) => {
+            pushToolCallPart(`oai-${idx}`, {
+              id: tcItem?.id,
+              name: tcItem?.function?.name,
+              argsChunk: tcItem?.function?.arguments,
+            });
+          });
+        }
       }
       splitter.end();
     } else if (protocol === 'ollama') {
+      let olIdx = 0;
       await consumeLineStream(res.body, (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
         let obj;
-        try {
-          obj = JSON.parse(trimmed);
-        } catch {
-          return;
-        }
+        try { obj = JSON.parse(trimmed); } catch { return; }
         if (obj?.error) throw new Error(sanitizeSecretText(String(obj.error)));
         const msg = obj?.message || {};
         if (msg.thinking) emitDelta({ reasoningDelta: String(msg.thinking) });
         if (msg.content) splitter.push(String(msg.content));
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tcItem of msg.tool_calls) {
+            pushToolCallPart(`ol-${olIdx++}`, {
+              name: tcItem?.function?.name,
+              argsObj: safeParseJsonArgs(tcItem?.function?.arguments),
+            });
+          }
+        }
       });
       splitter.end();
     } else {
+      let gemCallCounter = 0;
       await consumeLineStream(res.body, (line) => {
         const trimmed = line.trim();
         if (!trimmed || !trimmed.startsWith('data:')) return;
         const dataStr = trimmed.slice(5).trim();
         if (!dataStr || dataStr === '[DONE]') return;
         let obj;
-        try {
-          obj = JSON.parse(dataStr);
-        } catch {
-          return;
-        }
+        try { obj = JSON.parse(dataStr); } catch { return; }
         if (obj?.error) {
           const msg = obj.error?.message || (typeof obj.error === 'string' ? obj.error : 'Stream error');
           throw new Error(sanitizeSecretText(String(msg)));
         }
         if (protocol === 'anthropic-messages') {
-          const delta = obj?.delta;
-          if (delta?.type === 'thinking_delta' && delta.thinking) {
-            emitDelta({ reasoningDelta: String(delta.thinking) });
-          } else if (delta?.type === 'text_delta' && delta.text) {
-            emitDelta({ contentDelta: String(delta.text) });
+          if (obj?.type === 'content_block_start' && obj.content_block?.type === 'tool_use') {
+            const cb = obj.content_block;
+            const hasInitInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0;
+            pushToolCallPart(`ant-${obj.index ?? 0}`, {
+              id: cb.id,
+              name: cb.name,
+              argsObj: hasInitInput ? cb.input : null,
+            });
+          } else if (obj?.type === 'content_block_delta') {
+            const delta = obj.delta;
+            if (delta?.type === 'thinking_delta' && delta.thinking) {
+              emitDelta({ reasoningDelta: String(delta.thinking) });
+            } else if (delta?.type === 'text_delta' && delta.text) {
+              emitDelta({ contentDelta: String(delta.text) });
+            } else if (delta?.type === 'input_json_delta' && delta.partial_json) {
+              pushToolCallPart(`ant-${obj.index ?? 0}`, { argsChunk: delta.partial_json });
+            }
           }
         } else if (protocol === 'google-gemini') {
           const parts = obj?.candidates?.[0]?.content?.parts || [];
           for (const p of parts) {
             if (p?.thought && p.text) emitDelta({ reasoningDelta: String(p.text) });
             else if (p?.text) emitDelta({ contentDelta: String(p.text) });
+            if (p?.functionCall?.name) {
+              pushToolCallPart(`gem-${gemCallCounter++}`, {
+                name: p.functionCall.name,
+                argsObj: p.functionCall.args || {},
+              });
+            }
           }
         } else {
           const delta = obj?.choices?.[0]?.delta || obj?.choices?.[0]?.message || {};
           const rDelta = delta.reasoning_content || delta.reasoning || '';
           if (rDelta) emitDelta({ reasoningDelta: String(rDelta) });
-          if (typeof delta.content === 'string' && delta.content) {
-            splitter.push(delta.content);
+          if (typeof delta.content === 'string' && delta.content) splitter.push(delta.content);
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tcItem of delta.tool_calls) {
+              const key = `oai-${tcItem.index ?? 0}`;
+              pushToolCallPart(key, {
+                id: tcItem.id || '',
+                name: tcItem.function?.name || '',
+                argsChunk: tcItem.function?.arguments || '',
+              });
+            }
           }
         }
       });
       splitter.end();
     }
 
+    const toolCalls = [];
+    for (const slot of toolCallAccum.values()) {
+      const name = slot.name.trim();
+      if (!name) continue;
+      toolCalls.push({
+        id: slot.id || `call_${crypto.randomBytes(6).toString('hex')}`,
+        name,
+        args: slot.argsObj || safeParseJsonArgs(slot.rawArgs),
+      });
+    }
+
     return {
       ok: true,
       content: fullContent,
       reasoning: fullReasoning,
+      toolCalls,
       latencyMs: Math.max(1, Date.now() - t0),
       modelId,
       protocol,

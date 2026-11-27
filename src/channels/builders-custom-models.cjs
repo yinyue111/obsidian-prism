@@ -21,27 +21,39 @@ function createCustomModelsChannelBuilders({ rootDir, readConfig, bundleCache })
   }
 
   function readCompiledCustomModelsAssets(opts = null) {
+    const ctxBridgePath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-context-bridge.js');
     const clientPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-client.js');
     const settingsUiPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-settings-ui.js');
     if (!fs.existsSync(clientPath) || !fs.existsSync(settingsUiPath)) {
       return { sig: '', minClient: '', minSettingsUi: '', codeHash: '' };
     }
-    const sig = `${getFileSig(clientPath)}|${getFileSig(settingsUiPath)}`;
+    const hasCtxBridge = fs.existsSync(ctxBridgePath);
+    const sig = `${hasCtxBridge ? getFileSig(ctxBridgePath) : '0'}|${getFileSig(clientPath)}|${getFileSig(settingsUiPath)}`;
     const cachePath = resolveBundleCachePathOption(opts);
     const curMem = bundleCache.getChannelMemCache('customModels');
     if (!cachePath && curMem && curMem.sig === sig && curMem.codeHash) {
       return curMem;
     }
+    const fileEntries = [];
+    if (hasCtxBridge) {
+      fileEntries.push({ rel: 'vendor/custom-models/custom-models-context-bridge.js', fullPath: ctxBridgePath });
+    }
+    fileEntries.push(
+      { rel: 'vendor/custom-models/custom-models-client.js', fullPath: clientPath },
+      { rel: 'vendor/custom-models/custom-models-settings-ui.js', fullPath: settingsUiPath }
+    );
     return bundleCache.resolveChannelAssetsWithDiskCache({
       channelName: 'customModels',
       sig,
-      fileEntries: [
-        { rel: 'vendor/custom-models/custom-models-client.js', fullPath: clientPath },
-        { rel: 'vendor/custom-models/custom-models-settings-ui.js', fullPath: settingsUiPath },
-      ],
+      fileEntries,
       opts,
       compileFn: () => {
-        const minClient = minifySingleSource(fs.readFileSync(clientPath, 'utf8'), { allowMemberProps: false });
+        const clientParts = [];
+        if (hasCtxBridge) {
+          clientParts.push(minifySingleSource(fs.readFileSync(ctxBridgePath, 'utf8'), { allowMemberProps: false }));
+        }
+        clientParts.push(minifySingleSource(fs.readFileSync(clientPath, 'utf8'), { allowMemberProps: false }));
+        const minClient = clientParts.join(';\n');
         const minSettingsUi = minifySingleSource(fs.readFileSync(settingsUiPath, 'utf8'), { allowMemberProps: false });
         const codeHash = computeHash(`${minClient}\n${minSettingsUi}`);
         return { minClient, minSettingsUi, codeHash };
@@ -92,6 +104,7 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
       for (const k of [
         '__agPrismCustomModels',
         '__agPrismCustomModelsFactory',
+        '__agPrismCustomModelsContextBridge',
         '__agPrismCustomModelsSettingsUi',
         '__prismMountCustomModelsUi',
         '__agPrismCustomModelsBridge',

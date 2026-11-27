@@ -17,6 +17,12 @@ import {
   streamProviderChat,
 } from '../vendor/custom-models/protocol-adapters.mjs';
 import { CustomModelsService } from '../vendor/custom-models/custom-models-service.mjs';
+import {
+  UndoSnapshotManager,
+  executeReadOnlyWorkspaceTool,
+  prepareWorkspaceMutation,
+  resolveSafeWorkspacePath,
+} from '../vendor/custom-models/workspace-tools.mjs';
 import { createMcpRequestHandler } from '../sidecars/mcp/custom-models-mcp.mjs';
 
 const require = createRequire(import.meta.url);
@@ -276,6 +282,7 @@ test('CustomModels: Channel 17 registration, 9-locale hygiene, and dropdown/draw
   const makeEl = (tag, ownerDoc) => {
     const attrs = new Map();
     const el = {
+      nodeType: 1,
       tagName: String(tag).toUpperCase(),
       ownerDocument: ownerDoc,
       children: [],
@@ -377,9 +384,11 @@ test('CustomModels: Channel 17 registration, 9-locale hygiene, and dropdown/draw
     },
   };
 
+  const ctxBridgeCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-context-bridge.js'), 'utf8');
   const uiCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-settings-ui.js'), 'utf8');
   const clientCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-client.js'), 'utf8');
   const sandbox = { window: win, globalThis: win, document: doc, setTimeout, clearTimeout };
+  vm.runInNewContext(ctxBridgeCode, sandbox);
   vm.runInNewContext(uiCode, sandbox);
   vm.runInNewContext(clientCode, sandbox);
 
@@ -403,6 +412,182 @@ test('CustomModels: Channel 17 registration, 9-locale hygiene, and dropdown/draw
   const drawer = doc.body.querySelector('[data-testid="prism-custom-models-drawer"]');
   assert.ok(drawer && drawer.hidden === false, 'Clicking custom model in dropdown must open streaming chat drawer');
 
+  // Verify host context extraction & Lexical composer relay
+  const convView = makeEl('div', doc);
+  convView.setAttribute('data-testid', 'conversation-view');
+  convView.setAttribute('data-cascade-id', '23b15a25-fa75-4409-9d4f-8341c5041f42');
+  const userTurn = makeEl('div', doc);
+  userTurn.setAttribute('data-testid', 'user-message-content');
+  userTurn.textContent = 'Refactor login handler';
+  const agentTurn = makeEl('div', doc);
+  agentTurn.setAttribute('data-testid', 'agent-response');
+  agentTurn.textContent = 'Here is the initial plan';
+  convView.appendChild(userTurn);
+  convView.appendChild(agentTurn);
+  doc.body.appendChild(convView);
+
+  let lexicalInjected = '';
+  const composerWrap = makeEl('div', doc);
+  composerWrap.className = 'surface-composer';
+  const lexNode = makeEl('div', doc);
+  lexNode.setAttribute('data-lexical-editor', 'true');
+  lexNode.__lexicalEditor = {
+    _commands: new Map([[{ type: 'CONTROLLED_TEXT_INSERTION_COMMAND' }, true]]),
+    dispatchCommand(_cmd, payload) { lexicalInjected = payload; },
+  };
+  composerWrap.appendChild(lexNode);
+  doc.body.appendChild(composerWrap);
+
+  // Add selector support in mock querySelectorAll for Lexical editor & turn lookup
+  const origQsa = doc.documentElement.querySelectorAll;
+  doc.documentElement.querySelectorAll = (sel) => {
+    if (sel.includes('[data-lexical-editor="true"]')) return [lexNode];
+    if (sel.includes('user-message-content')) return [userTurn, agentTurn];
+    return origQsa.call(doc.documentElement, sel);
+  };
+  convView.querySelectorAll = (sel) => (sel.includes('user-message-content') ? [userTurn, agentTurn] : []);
+
+  const snapFull = win.__agPrismCustomModelsContextBridge.extractMainConversationSnapshot(doc, win, 8);
+  assert.equal(snapFull.cascadeId, '23b15a25-fa75-4409-9d4f-8341c5041f42');
+  assert.equal(snapFull.turns.length, 2);
+  assert.equal(snapFull.turns[0].role, 'user');
+  assert.equal(snapFull.turns[0].content, 'Refactor login handler');
+  assert.equal(win.__agPrismCustomModelsContextBridge.injectIntoHostComposer(doc, win, 'Apply patch X'), true);
+  assert.equal(lexicalInjected, 'Apply patch X');
+
   ctl.destroy();
   assert.equal(doc.body.querySelectorAll('[data-ag-prism-cm-owned="1"]').length, 0, 'destroy() must remove all owned DOM nodes');
+});
+
+test('CustomModels Phase 2: workspace sandbox confinement, sensitive file block, Diff approval gate & Undo rollback', async () => {
+  const wsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cm-ws-')));
+  const homeTmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cm-home-')));
+  const cfgPath = path.join(homeTmp, 'cm-store.json');
+
+  try {
+    fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'src', 'math.js'), 'export function add(a, b) {\n  return a - b;\n}\n', 'utf8');
+    fs.writeFileSync(path.join(wsDir, '.env'), 'SECRET_TOKEN=topsecret\n', 'utf8');
+
+    // 1) Security confinement checks
+    assert.throws(() => resolveSafeWorkspacePath(wsDir, '../outside.js'), /escapes workspace boundary/);
+    assert.throws(() => resolveSafeWorkspacePath(wsDir, '.env'), /sensitive or credential file blocked/);
+    assert.throws(() => resolveSafeWorkspacePath(wsDir, '.ssh/id_rsa', { allowMissingLeaf: true }), /sensitive or credential file blocked/);
+
+    // 2) Read-only tools (list subdirectory, search excluding .env, read numbered lines)
+    const listed = executeReadOnlyWorkspaceTool('list_workspace_files', { subPath: 'src' }, wsDir);
+    assert.match(listed, /src\/math\.js/);
+    const searchEnv = executeReadOnlyWorkspaceTool('search_in_workspace', { query: 'topsecret' }, wsDir);
+    assert.match(searchEnv, /No matches found/);
+    const searchBug = executeReadOnlyWorkspaceTool('search_in_workspace', { query: 'a - b', subPath: 'src' }, wsDir);
+    assert.match(searchBug, /src\/math\.js:2:/);
+    const readOut = executeReadOnlyWorkspaceTool('read_workspace_file', { path: 'src/math.js', startLine: 1, endLine: 5 }, wsDir);
+    assert.match(readOut, /2:   return a - b;/);
+
+    // 3) Direct mutation + Undo for newly written file
+    const undoMgr = new UndoSnapshotManager();
+    const prepNew = prepareWorkspaceMutation('write_workspace_file', { path: 'src/new.js', content: 'export const x = 1;\n' }, wsDir);
+    const undoNewId = undoMgr.applyAndRecord(prepNew);
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'new.js')), true);
+    undoMgr.undo(undoNewId);
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'new.js')), false, 'Undoing a newly created file must remove it');
+
+    // 4) Multi-step Agent Loop with Host Context Sync + Confirm Diff Gate + Approve + Undo
+    const cascadeId = '11111111-2222-3333-4444-555555555555';
+    const transcriptDir = path.join(homeTmp, '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
+    fs.mkdirSync(transcriptDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(transcriptDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ role: 'system', content: `Active Workspaces:\n- ${wsDir}` }),
+        JSON.stringify({ role: 'user', content: '<USER_REQUEST>Why is add(2,3) returning -1?</USER_REQUEST>' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    let stepIdx = 0;
+    const capturedBodies = [];
+    const svc = new CustomModelsService({
+      configPath: cfgPath,
+      homeDir: homeTmp,
+      skipDnsLookup: true,
+      fetchImpl: async (_url, init) => {
+        capturedBodies.push(JSON.parse(init.body));
+        stepIdx += 1;
+        if (stepIdx === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_r1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"src/math.js\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (stepIdx === 2) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_e1","function":{"name":"edit_workspace_file","arguments":"{\\"path\\":\\"src/math.js\\",\\"target\\":\\"return a - b;\\",\\"replacement\\":\\"return a + b;\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Fixed the subtraction bug in src/math.js."}}]}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+
+    const saved = svc.saveModel({
+      provider: 'openai',
+      displayName: 'Claude-Opus-Proxy',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test-agent-loop-9999',
+      modelId: 'claude-opus-4-6',
+    });
+    const modelId = saved.savedModel.id;
+
+    let approvedOnce = false;
+    const chatPromise = svc.handleAction(
+      'chat-stream',
+      {
+        id: modelId,
+        cascadeId,
+        syncHostContext: true,
+        selectedSnippet: 'return a - b;',
+        enableTools: true,
+        writeMode: 'confirm',
+        messages: [{ role: 'user', content: 'Fix the bug in src/math.js' }],
+      },
+      {
+        onChunk: (chunk) => {
+          const pendingEv = (chunk.toolEvents || []).find((e) => e.status === 'pending-approval' && e.approvalId);
+          if (pendingEv && !approvedOnce) {
+            approvedOnce = true;
+            assert.match(pendingEv.diffText, /-  return a - b;/);
+            assert.match(pendingEv.diffText, /\+  return a \+ b;/);
+            svc.handleAction('approve-tool', { approvalId: pendingEv.approvalId, approved: true });
+          }
+        },
+      }
+    );
+
+    const finalRes = await chatPromise;
+    assert.equal(finalRes.ok, true);
+    assert.equal(approvedOnce, true, 'Confirm mode must pause for user Diff approval before writing');
+    assert.match(finalRes.content, /Fixed the subtraction bug/);
+    assert.equal(fs.readFileSync(path.join(wsDir, 'src', 'math.js'), 'utf8'), 'export function add(a, b) {\n  return a + b;\n}\n');
+
+    // Verify transcript fallback context + highlighted selection + tool definitions were sent to provider
+    const firstSys = capturedBodies[0].messages[0].content;
+    assert.match(firstSys, /<active_antigravity_conversation_context>/);
+    assert.match(firstSys, /Why is add\(2,3\) returning -1\?/);
+    assert.match(firstSys, /<user_highlighted_selection>[\s\S]*return a - b;/);
+    assert.equal(capturedBodies[0].tools.length, 5);
+
+    // Verify 1-click Undo restores original file
+    const appliedEv = finalRes.toolEvents.find((e) => e.status === 'applied' && e.undoId);
+    assert.ok(appliedEv, 'Applied mutation event must include undoId');
+    const undoRes = await svc.handleAction('undo-edit', { undoId: appliedEv.undoId });
+    assert.equal(undoRes.ok, true);
+    assert.equal(fs.readFileSync(path.join(wsDir, 'src', 'math.js'), 'utf8'), 'export function add(a, b) {\n  return a - b;\n}\n');
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(homeTmp, { recursive: true, force: true });
+  }
 });

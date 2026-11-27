@@ -177,7 +177,7 @@ function getSrcInternalLayer(rel) {
 
 function isBrowserOnlyModule(rel) {
   if (!rel.includes('/') && rel.endsWith('.js') && !ROOT_NODE_SCRIPTS.has(rel)) return true;
-  if (/^vendor\/.*(?:-client|-settings-ui)\.js$/.test(rel)) return true;
+  if (/^vendor\/.*(?:-client|-settings-ui|-context-bridge)\.js$/.test(rel)) return true;
   if (/^vendor\/(?:host-i18n|clawd-mascot|periodic-picker)\/.*\.js$/.test(rel)) return true;
   if (rel === 'vendor/pulse-dashboard/inline-fallback.js') return true;
   return false;

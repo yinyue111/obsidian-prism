@@ -376,7 +376,11 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
   defineSpec({
     id: 'customModels', cacheFormat: 'clientAndUi', channelNumber: 17, order: 170, tier: 'addon', topLevelPack: true,
     label: 'Custom Third-Party Models', configKeys: ['language'],
-    files: ['vendor/custom-models/custom-models-client.js', 'vendor/custom-models/custom-models-settings-ui.js'],
+    files: [
+      'vendor/custom-models/custom-models-context-bridge.js',
+      'vendor/custom-models/custom-models-client.js',
+      'vendor/custom-models/custom-models-settings-ui.js',
+    ],
     mountGlobal: '__agPrismCustomModels', bindingConst: 'CUSTOM_MODELS_BINDING',
     probeHashKey: '', probeExtraKeys: ['hasCustomModelsUi'], tracksSkippedNonHost: true, budgetBytes: 112 * 1024,
     probeLines: [

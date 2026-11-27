@@ -83,8 +83,19 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
       };
       result = await svc.handleAction(action, actionPayload, {
         onChunk: (chunk) => {
-          latestFrame = { content: chunk.content || '', reasoning: chunk.reasoning || '' };
-          if (!throttledTimer) {
+          latestFrame = {
+            content: chunk.content || '',
+            reasoning: chunk.reasoning || '',
+            toolEvents: Array.isArray(chunk.toolEvents) ? chunk.toolEvents : undefined,
+          };
+          const hasPendingApproval = Array.isArray(chunk.toolEvents) && chunk.toolEvents.some((ev) => ev?.status === 'pending-approval');
+          if (hasPendingApproval) {
+            if (throttledTimer) {
+              clearTimeout(throttledTimer);
+              throttledTimer = null;
+            }
+            flushChunk();
+          } else if (!throttledTimer) {
             throttledTimer = setTimeout(flushChunk, 28);
             if (typeof throttledTimer.unref === 'function') throttledTimer.unref();
           }
