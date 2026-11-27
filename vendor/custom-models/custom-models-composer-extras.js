@@ -260,9 +260,50 @@
     return { call, resolve, onChunk, dispose, isOnline: () => typeof (win[bindingName] || G[bindingName]) === 'function' };
   }
 
+  function createDispatchedTaskTracker({ getMessages, openDrawer, renderAll, patchOne, saveVault }) {
+    const activeMap = new Map();
+    return function onDispatchedTaskEvent(ev) {
+      if (!ev || !ev.taskId) return;
+      const msgs = getMessages();
+      if (ev.type === 'start') {
+        if (ev.autoOpen !== false) openDrawer();
+        msgs.push({ role: 'user', content: ev.promptPreview || `[Dispatched] ${ev.title || ''}` });
+        const assistantMsg = {
+          role: 'assistant',
+          modelLabel: `${ev.modelLabel || 'Worker'} · 派单`,
+          effort: ev.effort || 'high',
+          content: '',
+          reasoning: '',
+          toolEvents: [],
+          streaming: true,
+        };
+        msgs.push(assistantMsg);
+        activeMap.set(ev.taskId, assistantMsg);
+        renderAll();
+        return;
+      }
+      const targetMsg = activeMap.get(ev.taskId);
+      if (!targetMsg) return;
+      if (typeof ev.content === 'string') targetMsg.content = ev.content;
+      if (typeof ev.reasoning === 'string') targetMsg.reasoning = ev.reasoning;
+      if (Array.isArray(ev.toolEvents)) targetMsg.toolEvents = ev.toolEvents;
+      if (ev.type === 'done') {
+        targetMsg.streaming = false;
+        if (ev.latencyMs) targetMsg.latencyMs = ev.latencyMs;
+        if (ev.error) targetMsg.error = true;
+        activeMap.delete(ev.taskId);
+        patchOne(targetMsg);
+        saveVault();
+      } else {
+        patchOne(targetMsg);
+      }
+    };
+  }
+
   const extrasApi = {
     createRpcBridge,
     createSessionVault,
+    createDispatchedTaskTracker,
     attachDrawerResizeAndDock,
     extractImagesFromFiles,
     handlePasteImages,

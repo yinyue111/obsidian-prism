@@ -16,6 +16,7 @@ const PURGE_DATA_FILES = Object.freeze([
   'obsidian-prism-wallpaper.json',
   'obsidian-prism-suggester.json',
   'obsidian-prism-custom-models.json',
+  'obsidian-prism-cm-bridge.json',
 ]);
 
 const REMOVE_EXPRESSION = `(() => {

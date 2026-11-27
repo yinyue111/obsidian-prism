@@ -1268,7 +1268,7 @@ function removeLinuxLosslessLauncher(opts = {}) {
   };
 }
 
-const DIRS_TO_SYNC = ["assets", "src", "vendor", "sidecars"];
+const DIRS_TO_SYNC = ["assets", "src", "vendor", "sidecars", "skills"];
 
 function copyDirRecursiveSync(srcDir, dstDir, relPrefix = "", prot = im.PROTECTED_USER_PATHS, opts = null) {
   const st = assertNotSymbolicLink(srcDir, "source directory");

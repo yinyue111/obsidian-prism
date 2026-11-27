@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Obsidian Prism — Official Stdio MCP Server for Custom Third-Party Model Delegation
-// Zero external dependencies; speaks standard MCP JSON-RPC 2.0 (line-delimited & Content-Length framing).
+// Obsidian Prism — Official Stdio MCP Server for Custom Third-Party Model Consultation & Task Dispatch
+// Zero external dependencies; bridges live to PrismDaemon (127.0.0.1) so right-hand Copilot Drawer streams tasks in real time.
 
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { CustomModelsService } from '../../vendor/custom-models/custom-models-service.mjs';
+import { tryForwardViaDaemonBridge } from '../../vendor/custom-models/task-dispatch-bridge.mjs';
 import { sanitizeSecretText } from '../daemon/redact.mjs';
 
 const SERVER_NAME = 'obsidian-prism-models';
@@ -17,47 +18,27 @@ const SERVER_VERSION = (() => {
   return '1.0.8-beta.4';
 })();
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+const EFFORT_ENUM = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_custom_models',
     description:
-      'List third-party custom LLM models (OpenAI, Claude, DeepSeek, Gemini, Ollama, Qwen, etc.) configured in Obsidian Prism, without exposing API keys.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      additionalProperties: false,
-    },
+      'List third-party custom LLM models (OpenAI, Claude, DeepSeek, Gemini, Ollama, etc.) configured in Obsidian Prism.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   }),
   Object.freeze({
     name: 'ask_custom_model',
     description:
-      'Delegate a prompt, code review, or reasoning question to a configured third-party custom model in Obsidian Prism (supports 5-level Thinking Effort and optional read-only workspace inspection).',
+      'Delegate a read-only question, architecture consultation, or Code Review to a configured third-party model.',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: {
-          type: 'string',
-          description: 'The prompt or question to send to the custom model.',
-        },
-        model: {
-          type: 'string',
-          description:
-            'Optional custom model ID, displayName, or upstream modelId. Defaults to the currently active enabled custom model.',
-        },
-        reasoningEffort: {
-          type: 'string',
-          enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
-          description: 'Optional thinking effort level override (off, low, medium, high, xhigh, max).',
-        },
-        workspaceRoot: {
-          type: 'string',
-          description: 'Optional workspace directory path to grant read-only file/search/skill inspection.',
-        },
-        systemPrompt: {
-          type: 'string',
-          description: 'Optional system instruction override.',
-        },
+        prompt: { type: 'string', description: 'The question or review prompt.' },
+        model: { type: 'string', description: 'Optional model ID or displayName (e.g. "claude-opus-5-5", "gpt-6.2-astra").' },
+        reasoningEffort: { type: 'string', enum: EFFORT_ENUM, description: 'Optional thinking effort override.' },
+        workspaceRoot: { type: 'string', description: 'Optional workspace directory for read-only file/search/skill lookup.' },
+        systemPrompt: { type: 'string', description: 'Optional system instruction override.' },
       },
       required: ['prompt'],
       additionalProperties: false,
@@ -66,36 +47,113 @@ export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'compare_custom_models',
     description:
-      'Send the same prompt in parallel to up to 4 enabled custom third-party models in Obsidian Prism and compare their answers.',
+      'Send the same prompt in parallel to up to 4 enabled custom third-party models and compare their responses.',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: {
-          type: 'string',
-          description: 'The prompt to evaluate across multiple custom models.',
-        },
-        models: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional list of custom model IDs or displayNames (defaults to up to 3 enabled models).',
-        },
-        reasoningEffort: {
-          type: 'string',
-          enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
-          description: 'Optional thinking effort override applied to all compared models.',
-        },
+        prompt: { type: 'string', description: 'Prompt to evaluate across multiple models.' },
+        models: { type: 'array', items: { type: 'string' }, description: 'Optional model IDs or displayNames (up to 4).' },
+        reasoningEffort: { type: 'string', enum: EFFORT_ENUM, description: 'Optional thinking effort override.' },
       },
       required: ['prompt'],
       additionalProperties: false,
     },
   }),
+  Object.freeze({
+    name: 'dispatch_coding_task',
+    description:
+      'Dispatch an actionable coding, refactoring, testing, or ops task to an external custom model with full workspace file read/edit/write, terminal, and Skill tools. Streams live in the right-hand Copilot drawer and returns changed files, Unified Diffs, and rollback undoIds.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short 3-8 word task title shown in the live Copilot drawer.' },
+        task: { type: 'string', description: 'Detailed actionable task instructions, target files, and verification criteria.' },
+        workspaceRoot: { type: 'string', description: 'Absolute path to the project workspace directory.' },
+        model: { type: 'string', description: 'Target custom model displayName or modelId (defaults to active enabled model).' },
+        reasoningEffort: { type: 'string', enum: EFFORT_ENUM, description: 'Thinking effort (off, low, medium, high, xhigh, max).' },
+        writeMode: {
+          type: 'string',
+          enum: ['auto', 'confirm'],
+          description: '"auto" (default) applies file edits & commands autonomously with Undo snapshots; "confirm" pauses for user approval in the right-hand drawer.',
+        },
+        allowedPaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional relative path/glob allowlist (e.g. ["src/ui/**", "test/ui.test.mjs"]) restricting file mutations.',
+        },
+        allowTerminal: { type: 'boolean', description: 'Allow running verification shell commands (default true).' },
+      },
+      required: ['task', 'workspaceRoot'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'dispatch_parallel_tasks',
+    description:
+      'Dispatch 1 to 4 independent coding subtasks in parallel across heterogeneous external models (e.g. frontend to Claude, backend/tests to GPT) with automatic per-file write locking.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceRoot: { type: 'string', description: 'Absolute path to the shared project workspace directory.' },
+        writeMode: { type: 'string', enum: ['auto', 'confirm'], description: 'Default write mode ("auto" or "confirm").' },
+        tasks: {
+          type: 'array',
+          description: 'List of 1 to 4 parallel subtasks.',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Short task title.' },
+              model: { type: 'string', description: 'Target model displayName or modelId.' },
+              task: { type: 'string', description: 'Detailed subtask instructions.' },
+              allowedPaths: { type: 'array', items: { type: 'string' }, description: 'Relative path/glob scope owned by this worker.' },
+              reasoningEffort: { type: 'string', enum: EFFORT_ENUM },
+              allowTerminal: { type: 'boolean' },
+            },
+            required: ['task'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['workspaceRoot', 'tasks'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'undo_dispatched_edits',
+    description: 'Revert file edits made by dispatch_coding_task or dispatch_parallel_tasks using their returned undoIds.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        undoIds: { type: 'array', items: { type: 'string' }, description: 'List of undoIds to revert in reverse order.' },
+      },
+      required: ['undoIds'],
+      additionalProperties: false,
+    },
+  }),
 ]);
+
+function formatTaskResultMarkdown(r) {
+  if (!r || !r.ok) {
+    return `### [FAILED] ${r?.title || 'Task'} (${r?.model || 'model'})\nError: ${r?.error || 'Execution failed'}`;
+  }
+  const lines = [
+    `### [DONE] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms`,
+  ];
+  if (r.changedFiles?.length) {
+    lines.push(
+      `\n**Changed Files (${r.changedFiles.length})** | Rollback undoIds: \`${JSON.stringify(r.undoIds)}\`:`,
+      ...r.changedFiles.map((f) => `- \`${f.path}\` (+${f.added}/-${f.removed}) [undoId: \`${f.undoId}\`]\n\`\`\`diff\n${f.diff}\n\`\`\``)
+    );
+  } else {
+    lines.push('\n*No workspace files modified.*');
+  }
+  lines.push(`\n**Worker Summary:**\n${r.content || '(no text summary)'}`);
+  return lines.join('\n');
+}
 
 function resolveTargetModelEntry(state, query) {
   const enabled = (state.models || []).filter((m) => m.enabled);
-  if (!query || !String(query).trim()) {
-    return enabled.find((m) => m.id === state.activeModelId) || enabled[0] || null;
-  }
+  if (!query || !String(query).trim()) return enabled.find((m) => m.id === state.activeModelId) || enabled[0] || null;
   const q = String(query).trim().toLowerCase();
   return (
     enabled.find((m) => m.id.toLowerCase() === q) ||
@@ -106,12 +164,21 @@ function resolveTargetModelEntry(state, query) {
   );
 }
 
-export function createMcpRequestHandler(service = new CustomModelsService()) {
+export function createMcpRequestHandler(service = new CustomModelsService(), opts = {}) {
+  const useBridge = opts.useDaemonBridge !== false;
+
+  const callWithDaemonPriority = async (action, payload) => {
+    if (useBridge) {
+      const viaDaemon = await tryForwardViaDaemonBridge(action, payload, { homeDir: opts.homeDir });
+      if (viaDaemon && typeof viaDaemon === 'object') return viaDaemon;
+    }
+    return service.handleAction(action, payload);
+  };
+
   return async function handleJsonRpcMessage(msg) {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return null;
-    const hasId = msg.id !== undefined && msg.id !== null;
+    if (msg.id === undefined || msg.id === null) return null;
     const method = String(msg.method || '');
-    if (!hasId) return null;
 
     try {
       if (method === 'initialize') {
@@ -126,14 +193,8 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
           },
         };
       }
-
-      if (method === 'ping') {
-        return { jsonrpc: '2.0', id: msg.id, result: {} };
-      }
-
-      if (method === 'tools/list') {
-        return { jsonrpc: '2.0', id: msg.id, result: { tools: MCP_TOOLS } };
-      }
+      if (method === 'ping') return { jsonrpc: '2.0', id: msg.id, result: {} };
+      if (method === 'tools/list') return { jsonrpc: '2.0', id: msg.id, result: { tools: MCP_TOOLS } };
 
       if (method === 'tools/call') {
         const toolName = String(msg.params?.name || '');
@@ -155,9 +216,7 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
           return {
             jsonrpc: '2.0',
             id: msg.id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify({ activeModelId: state.activeModelId, models: summary }, null, 2) }],
-            },
+            result: { content: [{ type: 'text', text: JSON.stringify({ activeModelId: state.activeModelId, models: summary }, null, 2) }] },
           };
         }
 
@@ -165,11 +224,7 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
           const prompt = String(args.prompt || '').trim();
           if (!prompt) throw new Error('prompt is required');
           const target = resolveTargetModelEntry(state, args.model);
-          if (!target) {
-            throw new Error(
-              'No matching enabled custom model found. Configure and enable a model in Obsidian Prism Custom Models Manager first.'
-            );
-          }
+          if (!target) throw new Error('No matching enabled custom model found in Obsidian Prism.');
           const hasWs = Boolean(typeof args.workspaceRoot === 'string' && args.workspaceRoot.trim());
           const res = await service.streamChat({
             id: target.id,
@@ -186,9 +241,7 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
           return {
             jsonrpc: '2.0',
             id: msg.id,
-            result: {
-              content: [{ type: 'text', text: `${header}${thinkBlock}\n${res.content || ''}`.trim() }],
-            },
+            result: { content: [{ type: 'text', text: `${header}${thinkBlock}\n${res.content || ''}`.trim() }] },
           };
         }
 
@@ -225,11 +278,29 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
             }
             return `### ${t.displayName} (${t.modelId}) — ERROR\n\n${sanitizeSecretText(item.reason?.message || item.reason)}`;
           });
-          return {
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: { content: [{ type: 'text', text: sections.join('\n\n---\n\n') }] },
-          };
+          return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: sections.join('\n\n---\n\n') }] } };
+        }
+
+        if (toolName === 'dispatch_coding_task') {
+          const res = await callWithDaemonPriority('dispatch-task', args);
+          if (!res || !res.ok) throw new Error(res?.error || 'Task dispatch failed');
+          return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
+        }
+
+        if (toolName === 'dispatch_parallel_tasks') {
+          const res = await callWithDaemonPriority('dispatch-parallel', args);
+          if (!res || !Array.isArray(res.results)) throw new Error(res?.error || 'Parallel dispatch failed');
+          const report = [
+            `## Parallel Multi-Model Dispatch Report (${res.results.filter((x) => x.ok).length}/${res.results.length} succeeded)`,
+            `All rollback undoIds: \`${JSON.stringify(res.allUndoIds || [])}\``,
+            ...res.results.map((r) => formatTaskResultMarkdown(r)),
+          ].join('\n\n---\n\n');
+          return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: report }] } };
+        }
+
+        if (toolName === 'undo_dispatched_edits') {
+          const res = await callWithDaemonPriority('undo-batch', args);
+          return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } };
         }
 
         return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${toolName}` } };
@@ -255,8 +326,7 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
     if (!obj) return;
     const json = JSON.stringify(obj);
     if (framingMode === 'header') {
-      const len = Buffer.byteLength(json, 'utf8');
-      process.stdout.write(`Content-Length: ${len}\r\n\r\n${json}`);
+      process.stdout.write(`Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}`);
     } else {
       process.stdout.write(`${json}\n`);
     }
@@ -278,8 +348,7 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
         const headerEnd = sepIdx >= 0 ? sepIdx : lfSepIdx;
         const sepLen = sepIdx >= 0 ? 4 : 2;
         if (headerEnd < 0) return;
-        const headerStr = rawBuf.subarray(0, headerEnd).toString('utf8');
-        const m = /Content-Length:\s*(\d+)/i.exec(headerStr);
+        const m = /Content-Length:\s*(\d+)/i.exec(rawBuf.subarray(0, headerEnd).toString('utf8'));
         if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
         const bodyLen = Number(m[1]);
         const totalNeeded = headerEnd + sepLen + bodyLen;

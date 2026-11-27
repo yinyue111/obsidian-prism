@@ -82,6 +82,36 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
   let svc = null;
   try {
     svc = await rpc.channelOrchestrator.ensureCustomModelsService();
+    if (svc && typeof svc.setLiveUiBroadcaster === 'function' && !svc._hasDaemonUiBroadcaster) {
+      svc._hasDaemonUiBroadcaster = true;
+      let dispatchTimer = null;
+      let pendingEv = null;
+      const pushEv = (evObj) => {
+        const evExpr = `try { window.__agPrismCustomModels?.onDispatchedTaskEvent?.(${serializeJsonForEval(evObj)}); } catch {}`;
+        for (const sess of rpc.sessionRegistry.sessions.values()) {
+          if (!sess || sess.customModelsSkipped) continue;
+          const target = resolveTrustedBroadcastContextId(sess);
+          if (target.ok) void sendEval(sess.session, evExpr, target.contextId, 2000);
+        }
+      };
+      svc.setLiveUiBroadcaster((ev) => {
+        const urgent = ev.type !== 'chunk' || (Array.isArray(ev.toolEvents) && ev.toolEvents.some((t) => t?.status === 'pending-approval'));
+        if (urgent) {
+          if (dispatchTimer) { clearTimeout(dispatchTimer); dispatchTimer = null; }
+          pendingEv = null;
+          pushEv(ev);
+        } else {
+          pendingEv = ev;
+          if (!dispatchTimer) {
+            dispatchTimer = setTimeout(() => {
+              dispatchTimer = null;
+              if (pendingEv) { const snap = pendingEv; pendingEv = null; pushEv(snap); }
+            }, 35);
+            if (typeof dispatchTimer.unref === 'function') dispatchTimer.unref();
+          }
+        }
+      });
+    }
     if (!svc || typeof svc.handleAction !== 'function') {
       result = { ok: false, error: 'custom_models_service_unavailable' };
     } else if (action === 'chat-stream') {

@@ -519,6 +519,52 @@ export function listQuickWorkspaceFileCandidates(workspaceRoot, query = '', limi
   return filtered.slice(0, Math.max(1, Math.min(120, limit)));
 }
 
+export function matchesAllowedWorkspacePaths(relPath, allowedPaths = null) {
+  if (!Array.isArray(allowedPaths) || allowedPaths.length === 0) return true;
+  const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  for (const rawPattern of allowedPaths) {
+    const pat = String(rawPattern || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!pat || pat === '*' || pat === '**') return true;
+    if (pat.endsWith('/**')) {
+      const prefix = pat.slice(0, -3).replace(/\/+$/, '');
+      if (cleanRel === prefix || cleanRel.startsWith(`${prefix}/`)) return true;
+    } else if (pat.endsWith('/*')) {
+      const prefix = pat.slice(0, -2).replace(/\/+$/, '');
+      if (cleanRel.startsWith(`${prefix}/`) && !cleanRel.slice(prefix.length + 1).includes('/')) return true;
+    } else if (pat.endsWith('/')) {
+      if (cleanRel.startsWith(pat)) return true;
+    } else if (pat.includes('*')) {
+      const regexSrc = '^' + pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$';
+      if (new RegExp(regexSrc).test(cleanRel)) return true;
+    } else if (cleanRel === pat || cleanRel.startsWith(`${pat}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export class WorkspacePathLockManager {
+  constructor() {
+    this._queues = new Map();
+  }
+
+  async withLock(absPath, fn) {
+    const key = normCmp(absPath);
+    const prev = this._queues.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const chained = prev.then(() => gate);
+    this._queues.set(key, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this._queues.get(key) === chained) this._queues.delete(key);
+    }
+  }
+}
+
 export class UndoSnapshotManager {
   constructor() {
     this._records = new Map();

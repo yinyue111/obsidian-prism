@@ -456,14 +456,15 @@
   }
 
   function extractMainConversationSnapshot(doc, win, maxTurns = 8) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') return { cascadeId: '', candidateWorkspace: '', turns: [] };
+    const windowTitle = String(doc?.title || '');
+    if (!doc || typeof doc.querySelectorAll !== 'function') return { cascadeId: '', candidateWorkspace: '', windowTitle, turns: [] };
     const views = doc.querySelectorAll('[data-testid="conversation-view"]');
     let activeView = null;
     for (let i = 0; i < views.length; i++) {
       if (!isExcluded(views[i]) && isVisible(views[i])) { activeView = views[i]; break; }
     }
     const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, activeView);
-    if (!activeView || maxTurns <= 0) return { cascadeId, candidateWorkspace, turns: [] };
+    if (!activeView || maxTurns <= 0) return { cascadeId, candidateWorkspace, windowTitle, turns: [] };
 
     const rawNodes = Array.from(
       activeView.querySelectorAll(
@@ -488,7 +489,7 @@
       if (prev && prev.role === role) prev.content = `${prev.content}\n\n${content}`.slice(-3200);
       else turns.push({ role, content: content.slice(0, 3200) });
     }
-    return { cascadeId, candidateWorkspace, turns: turns.slice(-Math.max(1, Math.min(20, maxTurns))) };
+    return { cascadeId, candidateWorkspace, windowTitle, turns: turns.slice(-Math.max(1, Math.min(20, maxTurns))) };
   }
 
   function readMainSelectionText(doc, win) {

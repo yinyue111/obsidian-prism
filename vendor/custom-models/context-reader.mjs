@@ -1,5 +1,5 @@
 // Obsidian Prism — Active Conversation Workspace & Transcript Tail Reader
-// Strictly read-only; validates UUID cascadeId to prevent path traversal.
+// Strictly read-only; resolves workspace via explicit path, DOM fiber, transcript, or Gemini project registry.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -40,15 +40,13 @@ export function extractWorkspaceFromTranscriptHead(cascadeId, homeDir = os.homed
     const buf = Buffer.alloc(Math.min(32768, fs.fstatSync(fd).size));
     const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
     const headText = buf.subarray(0, bytesRead).toString('utf8');
-    // Match "Active Workspaces:\n- /path/to/workspace" or "Command Working Directory: /path/to/workspace"
     const wsMatch =
       /Active Workspaces:\\n-\s*([^\n\\"]+)/.exec(headText) ||
       /Active Workspaces:\r?\n-\s*([^\r\n"]+)/.exec(headText) ||
       /Command Working Directory:\s*([^\r\n\\"]+)/.exec(headText);
     if (wsMatch && wsMatch[1]) {
-      const candidate = wsMatch[1].trim();
       try {
-        return validateWorkspaceRoot(candidate);
+        return validateWorkspaceRoot(wsMatch[1].trim());
       } catch {}
     }
   } catch {} finally {
@@ -59,7 +57,77 @@ export function extractWorkspaceFromTranscriptHead(cascadeId, homeDir = os.homed
   return '';
 }
 
-export function resolveEffectiveWorkspace({ explicitWorkspace = '', candidateWorkspace = '', cascadeId = '', homeDir = os.homedir() } = {}) {
+export function resolveWorkspaceFromWindowTitle(windowTitle = '', homeDir = os.homedir()) {
+  const title = String(windowTitle || '').trim();
+  if (!title) return '';
+  // Antigravity window titles follow "<Conv Title> - <Project Name> - Antigravity" or "<Project Name> - Antigravity"
+  const parts = title.split(/\s+-\s+/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length < 2) return '';
+  const agyIdx = parts.findLastIndex((p) => /^antigravity$/i.test(p));
+  const candNames = [];
+  if (agyIdx >= 1) candNames.push(parts[agyIdx - 1]);
+  if (parts.length >= 2) candNames.push(parts[parts.length - 2]);
+  const uniqueNames = [...new Set(candNames.filter(Boolean))];
+  if (uniqueNames.length === 0) return '';
+
+  // 1) Match against ~/.gemini/config/projects/*.json
+  const projDir = path.join(path.resolve(homeDir), '.gemini', 'config', 'projects');
+  try {
+    if (fs.existsSync(projDir)) {
+      for (const f of fs.readdirSync(projDir)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(projDir, f), 'utf8'));
+          const pName = String(parsed?.name || '').trim();
+          if (!pName || !uniqueNames.some((n) => n.toLowerCase() === pName.toLowerCase())) continue;
+          const resources = [
+            ...(Array.isArray(parsed?.projectResources?.resources) ? parsed.projectResources.resources : []),
+            parsed,
+          ];
+          for (const r of resources) {
+            const rawUri = r?.folderUri || r?.gitFolder?.folderUri || '';
+            if (rawUri && rawUri.startsWith('file://')) {
+              const decoded = decodeURIComponent(rawUri.replace(/^file:\/\//i, ''));
+              return validateWorkspaceRoot(decoded);
+            }
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+
+  // 2) Match against ~/.gemini/projects.json or common Desktop/Documents folders
+  try {
+    const pjPath = path.join(path.resolve(homeDir), '.gemini', 'projects.json');
+    if (fs.existsSync(pjPath)) {
+      const pj = JSON.parse(fs.readFileSync(pjPath, 'utf8'));
+      for (const folderPath of Object.keys(pj?.projects || {})) {
+        const base = path.basename(folderPath);
+        if (uniqueNames.some((n) => n.toLowerCase() === base.toLowerCase())) {
+          try { return validateWorkspaceRoot(folderPath); } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  for (const name of uniqueNames) {
+    for (const parent of ['Desktop', 'Documents', 'Projects', 'code', 'workspace']) {
+      const guess = path.join(path.resolve(homeDir), parent, name);
+      try {
+        if (fs.existsSync(guess)) return validateWorkspaceRoot(guess);
+      } catch {}
+    }
+  }
+  return '';
+}
+
+export function resolveEffectiveWorkspace({
+  explicitWorkspace = '',
+  candidateWorkspace = '',
+  cascadeId = '',
+  windowTitle = '',
+  homeDir = os.homedir(),
+} = {}) {
   for (const cand of [explicitWorkspace, candidateWorkspace]) {
     if (typeof cand === 'string' && cand.trim()) {
       try {
@@ -70,9 +138,9 @@ export function resolveEffectiveWorkspace({ explicitWorkspace = '', candidateWor
     }
   }
   const fromTranscript = extractWorkspaceFromTranscriptHead(cascadeId, homeDir);
-  if (fromTranscript) {
-    return { ok: true, workspaceRoot: fromTranscript, source: 'transcript' };
-  }
+  if (fromTranscript) return { ok: true, workspaceRoot: fromTranscript, source: 'transcript' };
+  const fromTitle = resolveWorkspaceFromWindowTitle(windowTitle, homeDir);
+  if (fromTitle) return { ok: true, workspaceRoot: fromTitle, source: 'window-title' };
   return { ok: false, workspaceRoot: '', source: 'none' };
 }
 
@@ -106,10 +174,7 @@ export function readTranscriptFallbackTurns(cascadeId, maxTurns = 6, homeDir = o
       if (reqMatch) body = reqMatch[1];
       body = body.trim();
       if (!body || body.startsWith('The following is a <SYSTEM_MESSAGE>')) continue;
-      turns.push({
-        role: roleRaw === 'user' ? 'user' : 'assistant',
-        content: body.slice(0, 3000),
-      });
+      turns.push({ role: roleRaw === 'user' ? 'user' : 'assistant', content: body.slice(0, 3000) });
     }
     return turns.slice(-Math.max(1, Math.min(16, maxTurns)));
   } catch {

@@ -242,6 +242,9 @@ test('CustomModels: service CRUD, 0600 store, sanitized export/import & MCP serv
       'list_custom_models',
       'ask_custom_model',
       'compare_custom_models',
+      'dispatch_coding_task',
+      'dispatch_parallel_tasks',
+      'undo_dispatched_edits',
     ]);
 
     const callRes = await mcpHandle({

@@ -360,7 +360,7 @@ function copyUpdatedRuntimeFromRepo(repoDir, pluginDir, syncFilesList, opts = nu
     });
   }
 
-  for (const sub of ['assets', 'src', 'vendor', 'sidecars']) {
+  for (const sub of ['assets', 'src', 'vendor', 'sidecars', 'skills']) {
     collectSafeSubDirIntoStage({
       sub,
       sourceRoot: repoRoot,

@@ -23,7 +23,11 @@ import {
   toPublicModelEntry,
 } from './providers-catalog.mjs';
 import { fetchProviderModels, streamProviderChat } from './protocol-adapters.mjs';
-import { UndoSnapshotManager, listQuickWorkspaceFileCandidates } from './workspace-tools.mjs';
+import {
+  UndoSnapshotManager,
+  WorkspacePathLockManager,
+  listQuickWorkspaceFileCandidates,
+} from './workspace-tools.mjs';
 import { resolveEffectiveWorkspace, readTranscriptFallbackTurns } from './context-reader.mjs';
 import {
   composeAntigravitySystemPrompt,
@@ -32,6 +36,7 @@ import {
   discoverLocalMcpServers,
 } from './agy-env.mjs';
 import { runCustomModelAgentLoop } from './agent-loop.mjs';
+import { executeServiceDispatchTask, executeServiceParallelTasks } from './task-dispatch-bridge.mjs';
 
 const MAX_CONCURRENT_STREAMS = 6;
 const MAX_IMPORT_JSON_BYTES = 256 * 1024;
@@ -78,7 +83,13 @@ export class CustomModelsService {
     this._activeStreams = new Map();
     this._pendingApprovals = new Map();
     this._undoManager = new UndoSnapshotManager();
+    this._pathLockManager = new WorkspacePathLockManager();
+    this._liveBroadcaster = typeof opts.onExternalTaskEvent === 'function' ? opts.onExternalTaskEvent : null;
     this._disposed = false;
+  }
+
+  setLiveUiBroadcaster(fn) {
+    this._liveBroadcaster = typeof fn === 'function' ? fn : null;
   }
 
   get configPath() {
@@ -470,9 +481,10 @@ export class CustomModelsService {
 
   resolveWorkspace(input = {}) {
     return resolveEffectiveWorkspace({
-      explicitWorkspace: input.explicitWorkspace || '',
+      explicitWorkspace: input.explicitWorkspace || input.workspaceRoot || '',
       candidateWorkspace: input.candidateWorkspace || '',
       cascadeId: input.cascadeId || '',
+      windowTitle: input.windowTitle || '',
       homeDir: this._homeDir,
     });
   }
@@ -503,6 +515,43 @@ export class CustomModelsService {
 
   undoFileEdit(input = {}) {
     return this._undoManager.undo(input.undoId);
+  }
+
+  undoBatchEdits(input = {}) {
+    const ids = Array.isArray(input.undoIds) ? [...input.undoIds].reverse() : [];
+    const reverted = [];
+    const errors = [];
+    for (const id of ids) {
+      try {
+        const r = this._undoManager.undo(id);
+        if (r?.relPath) reverted.push(r.relPath);
+      } catch (err) {
+        errors.push(`${id}: ${sanitizeSecretText(err?.message || err)}`);
+      }
+    }
+    return { ok: errors.length === 0, reverted, errors };
+  }
+
+  _findTargetModelFlexible(query = '') {
+    const store = this._loadStoreSync();
+    const enabled = flattenProvidersToRuntimeModels(store.providers).filter((m) => m.enabled);
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return enabled.find((m) => m.id === store.activeModelId) || enabled[0] || null;
+    return (
+      enabled.find((m) => m.id.toLowerCase() === q) ||
+      enabled.find((m) => m.displayName.toLowerCase() === q) ||
+      enabled.find((m) => m.modelId.toLowerCase() === q) ||
+      enabled.find((m) => m.displayName.toLowerCase().includes(q) || m.modelId.toLowerCase().includes(q)) ||
+      null
+    );
+  }
+
+  async dispatchCodingTask(input = {}) {
+    return await executeServiceDispatchTask(this, input);
+  }
+
+  async dispatchParallelTasks(input = {}) {
+    return await executeServiceParallelTasks(this, input);
   }
 
   _waitForToolApproval(approvalId, signal) {
@@ -638,6 +687,9 @@ export class CustomModelsService {
       case 'quick-files': return this.quickWorkspaceFiles(payload);
       case 'approve-tool': return this.resolveApproval(payload);
       case 'undo-edit': return this.undoFileEdit(payload);
+      case 'undo-batch': return this.undoBatchEdits(payload);
+      case 'dispatch-task': return await this.dispatchCodingTask(payload);
+      case 'dispatch-parallel': return await this.dispatchParallelTasks(payload);
       case 'chat-stream': return await this.streamChat(payload, hooks);
       case 'cancel-chat': return this.cancelStream(payload);
       case 'export-config': return this.exportSanitizedConfig();

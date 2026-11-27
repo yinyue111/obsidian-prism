@@ -18,6 +18,7 @@ import {
   executeWorkspaceTerminalCommand,
   fetchSafeWebUrl,
   validateWorkspaceRoot,
+  matchesAllowedWorkspacePaths,
 } from './workspace-tools.mjs';
 
 const MAX_AGENT_TOOL_STEPS = 16;
@@ -40,6 +41,9 @@ export async function runCustomModelAgentLoop({
   homeDir = os.homedir(),
   enableTools = true,
   readOnlyToolsOnly = false,
+  allowTerminal = true,
+  allowedPaths = null,
+  pathLockManager = null,
   writeMode = 'confirm',
   undoManager,
   waitForApproval,
@@ -63,6 +67,8 @@ export async function runCustomModelAgentLoop({
     : WORKSPACE_TOOL_DEFINITIONS.filter((t) => NON_WORKSPACE_TOOLS.has(t.name));
   if (readOnlyToolsOnly) {
     activeTools = activeTools.filter((t) => SAFE_MCP_READONLY_TOOLS.has(t.name));
+  } else if (allowTerminal === false) {
+    activeTools = activeTools.filter((t) => t.name !== 'run_terminal_command');
   }
 
   const workingMessages = Array.isArray(messages) ? [...messages] : [];
@@ -220,22 +226,33 @@ export async function runCustomModelAgentLoop({
             evRecord.outputPreview = toolOutputText.slice(0, 800);
           }
         } else if (MUTATING_WORKSPACE_TOOLS.has(tc.name)) {
-          const prepared = prepareWorkspaceMutation(tc.name, args, validWorkspace);
-          evRecord.relPath = prepared.relPath;
-          evRecord.diffText = prepared.diffText;
-          evRecord.addedLines = prepared.addedLines;
-          evRecord.removedLines = prepared.removedLines;
+          const runMutation = async () => {
+            const prepared = prepareWorkspaceMutation(tc.name, args, validWorkspace);
+            if (!matchesAllowedWorkspacePaths(prepared.relPath, allowedPaths)) {
+              throw new Error(
+                `File "${prepared.relPath}" is outside assigned allowedPaths (${allowedPaths.join(', ')}). Only modify files within your assigned scope.`
+              );
+            }
+            evRecord.relPath = prepared.relPath;
+            evRecord.diffText = prepared.diffText;
+            evRecord.addedLines = prepared.addedLines;
+            evRecord.removedLines = prepared.removedLines;
 
-          const approved = await requestUserApprovalIfNeeded(evRecord);
-          if (approved) {
-            const undoId = undoManager.applyAndRecord(prepared);
-            evRecord.status = 'applied';
-            evRecord.undoId = undoId;
-            toolOutputText = `Applied ${tc.name} to ${prepared.relPath} (+${prepared.addedLines}/-${prepared.removedLines} lines).`;
-          } else {
+            const approved = await requestUserApprovalIfNeeded(evRecord);
+            if (approved) {
+              const undoId = undoManager.applyAndRecord(prepared);
+              evRecord.status = 'applied';
+              evRecord.undoId = undoId;
+              return `Applied ${tc.name} to ${prepared.relPath} (+${prepared.addedLines}/-${prepared.removedLines} lines).`;
+            }
             evRecord.status = 'rejected';
-            toolOutputText = `User declined applying ${tc.name} to ${prepared.relPath}.`;
-          }
+            return `User declined applying ${tc.name} to ${prepared.relPath}.`;
+          };
+          const targetLockKey = validWorkspace && args.path ? `${validWorkspace}/${args.path}` : '';
+          toolOutputText =
+            pathLockManager && targetLockKey
+              ? await pathLockManager.withLock(targetLockKey, runMutation)
+              : await runMutation();
         } else {
           evRecord.status = 'error';
           toolOutputText = `Unsupported tool: ${tc.name}`;

@@ -1,0 +1,237 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+
+import { createCustomModelsService } from '../vendor/custom-models/custom-models-service.mjs';
+import {
+  CustomModelsTaskBridgeServer,
+  tryForwardViaDaemonBridge,
+} from '../vendor/custom-models/task-dispatch-bridge.mjs';
+import { resolveWorkspaceFromWindowTitle } from '../vendor/custom-models/context-reader.mjs';
+import {
+  matchesAllowedWorkspacePaths,
+  WorkspacePathLockManager,
+} from '../vendor/custom-models/workspace-tools.mjs';
+import { createMcpRequestHandler } from '../sidecars/mcp/custom-models-mcp.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+
+function makeSseResponse(lines, status = 200) {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const line of lines) controller.enqueue(encoder.encode(`${line}\n`));
+      controller.close();
+    },
+  });
+  return new Response(body, { status, headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowedPaths guard, parallel dispatch, loopback daemon bridge & rollback', async () => {
+  const wsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-dispatch-ws-')));
+  const homeTmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-dispatch-home-')));
+  const cfgPath = path.join(homeTmp, 'cm-dispatch-store.json');
+  const prevBridgeEnv = process.env.PRISM_CM_BRIDGE_STATE_PATH;
+  process.env.PRISM_CM_BRIDGE_STATE_PATH = path.join(homeTmp, '.gemini', 'config', 'obsidian-prism-cm-bridge.json');
+
+  let bridgeSrv = null;
+  try {
+    // 1) Deterministic workspace binding from Antigravity windowTitle + ~/.gemini/config/projects/*.json
+    const projMetaDir = path.join(homeTmp, '.gemini', 'config', 'projects');
+    fs.mkdirSync(projMetaDir, { recursive: true });
+    const encodedUri = `file://${wsDir.split(path.sep).map(encodeURIComponent).join('/')}`;
+    fs.writeFileSync(
+      path.join(projMetaDir, 'proj-1.json'),
+      JSON.stringify({ name: '反重力工作', folderUri: encodedUri }),
+      'utf8'
+    );
+    const bound = resolveWorkspaceFromWindowTitle('实现派单引擎 - 反重力工作 - Antigravity', homeTmp);
+    assert.equal(bound, wsDir, 'Must deterministically resolve workspace path from Antigravity window title');
+
+    // 2) allowedPaths glob & prefix matching + per-file mutex serialization
+    assert.equal(matchesAllowedWorkspacePaths('src/ui/button.js', ['src/ui/**', 'test/*.mjs']), true);
+    assert.equal(matchesAllowedWorkspacePaths('src/backend/db.js', ['src/ui/**', 'test/*.mjs']), false);
+
+    const lockMgr = new WorkspacePathLockManager();
+    const order = [];
+    await Promise.all([
+      lockMgr.withLock(path.join(wsDir, 'shared.js'), async () => {
+        order.push('A-start');
+        await new Promise((r) => setTimeout(r, 25));
+        order.push('A-end');
+      }),
+      lockMgr.withLock(path.join(wsDir, 'shared.js'), async () => {
+        order.push('B-start');
+        order.push('B-end');
+      }),
+    ]);
+    assert.deepEqual(order, ['A-start', 'A-end', 'B-start', 'B-end'], 'Mutex must serialize concurrent writes to same file');
+
+    // 3) Configure two heterogeneous custom models (claude-opus-5-5 + gpt-6.2-astra)
+    fs.mkdirSync(path.join(wsDir, 'src', 'ui'), { recursive: true });
+    fs.mkdirSync(path.join(wsDir, 'src', 'api'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'src', 'secret-core.js'), 'export const CORE = 1;\n', 'utf8');
+
+    const liveUiEvents = [];
+    let callSeq = 0;
+    const svc = createCustomModelsService({
+      configPath: cfgPath,
+      homeDir: homeTmp,
+      skipDnsLookup: true,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const step = ++callSeq;
+        if (body.model === 'claude-opus-5.5') {
+          const hasToolRes = body.messages.some((m) => m.role === 'tool');
+          if (!hasToolRes) {
+            // First try writing out-of-scope secret-core.js AND in-scope src/ui/card.js
+            return makeSseResponse([
+              'data: {"choices":[{"delta":{"reasoning_content":"Planning UI card component..."}}]}',
+              'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_blocked","function":{"name":"write_workspace_file","arguments":"{\\"path\\":\\"src/secret-core.js\\",\\"content\\":\\"HACKED\\"}"}},{"index":1,"id":"call_ui_ok","function":{"name":"write_workspace_file","arguments":"{\\"path\\":\\"src/ui/card.js\\",\\"content\\":\\"export const Card = () => true;\\\\n\\"}"}}]}}]}',
+              'data: [DONE]',
+            ]);
+          }
+          const blockedMsg = body.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'call_blocked');
+          assert.match(blockedMsg.content, /outside assigned allowedPaths/);
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"UI Card implemented within scope."}}]}',
+            'data: [DONE]',
+          ]);
+        }
+
+        // gpt-6.2-astra writes src/api/route.js
+        const hasApiRes = body.messages.some((m) => m.role === 'tool');
+        if (!hasApiRes) {
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_api_${step}","function":{"name":"write_workspace_file","arguments":"{\\"path\\":\\"src/api/route.js\\",\\"content\\":\\"export const route = 200;\\\\n\\"}"}}]}}]}`,
+            'data: [DONE]',
+          ]);
+        }
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"API route implemented."}}]}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+    svc.setLiveUiBroadcaster((ev) => liveUiEvents.push(ev));
+
+    await svc.handleAction('save-provider', {
+      name: 'yinyue.cloud',
+      preset: 'openai',
+      protocol: 'openai-completions',
+      baseUrl: 'https://yinyue.cloud/v1',
+      apiKey: 'sk-dispatch-secret-999',
+      models: [
+        { id: 'cm-opus', modelId: 'claude-opus-5.5', displayName: 'claude-opus-5-5', reasoningEffort: 'max', enabled: true },
+        { id: 'cm-gpt', modelId: 'gpt-6.2-astra', displayName: 'gpt-6.2-astra', reasoningEffort: 'xhigh', enabled: true },
+      ],
+    });
+
+    // 4) Start 127.0.0.1 authenticated loopback bridge & dispatch parallel tasks through MCP JSON-RPC!
+    bridgeSrv = new CustomModelsTaskBridgeServer({ getService: async () => svc, homeDir: homeTmp });
+    const started = await bridgeSrv.start();
+    assert.ok(started.port > 0);
+    assert.equal(started.host, '127.0.0.1');
+
+    // Verify MCP tools/list exposes all 6 tools
+    const mcpHandle = createMcpRequestHandler(svc, { homeDir: homeTmp });
+    const listTools = await mcpHandle({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
+    assert.equal(listTools.result.tools.length, 6);
+
+    // Call dispatch_parallel_tasks via MCP (routing through tryForwardViaDaemonBridge -> CustomModelsTaskBridgeServer -> svc)
+    const mcpParallel = await mcpHandle({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'dispatch_parallel_tasks',
+        arguments: {
+          workspaceRoot: wsDir,
+          tasks: [
+            {
+              title: 'Implement UI Card',
+              model: 'claude-opus-5-5',
+              task: 'Create src/ui/card.js',
+              allowedPaths: ['src/ui/**'],
+              reasoningEffort: 'high',
+            },
+            {
+              title: 'Implement API Route',
+              model: 'gpt-6.2-astra',
+              task: 'Create src/api/route.js',
+              allowedPaths: ['src/api/**'],
+              reasoningEffort: 'high',
+            },
+          ],
+        },
+      },
+    });
+
+    assert.equal(mcpParallel.result.isError, undefined);
+    const outText = mcpParallel.result.content[0].text;
+    assert.match(outText, /UI Card implemented within scope/);
+    assert.match(outText, /API route implemented/);
+    assert.equal(fs.readFileSync(path.join(wsDir, 'src', 'secret-core.js'), 'utf8'), 'export const CORE = 1;\n', 'Out-of-scope file must remain untouched');
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'ui', 'card.js')), true);
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'api', 'route.js')), true);
+
+    // Verify live UI broadcaster received start + chunk + done events for both tasks
+    assert.ok(liveUiEvents.some((e) => e.type === 'start' && e.modelLabel === 'claude-opus-5-5'));
+    assert.ok(liveUiEvents.some((e) => e.type === 'done' && e.content.includes('API route implemented')));
+
+    // Verify createDispatchedTaskTracker renders live dispatched cards in browser sandbox
+    const extrasSrc = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-composer-extras.js'), 'utf8');
+    const winObj = {};
+    const sb = { window: winObj, globalThis: winObj };
+    vm.runInNewContext(extrasSrc, sb);
+    const trackedMsgs = [];
+    let openedCount = 0;
+    const tracker = winObj.__agPrismCustomModelsComposerExtras.createDispatchedTaskTracker({
+      getMessages: () => trackedMsgs,
+      openDrawer: () => { openedCount += 1; },
+      renderAll: () => {},
+      patchOne: () => {},
+      saveVault: () => {},
+    });
+    for (const ev of liveUiEvents) tracker(ev);
+    assert.ok(openedCount >= 1, 'Dispatched task start event must auto-open right-hand Copilot drawer');
+    assert.equal(trackedMsgs.length, 4, 'Two parallel dispatched tasks must produce 2 user cards + 2 assistant cards');
+
+    // 5) Extract undoIds and roll back both parallel edits via undo_dispatched_edits MCP tool
+    const directBridgeRes = await tryForwardViaDaemonBridge(
+      'dispatch-task',
+      {
+        workspaceRoot: wsDir,
+        title: 'Temp extra file',
+        model: 'gpt-6.2-astra',
+        task: 'Create route again',
+        allowedPaths: ['src/api/**'],
+      },
+      { homeDir: homeTmp }
+    );
+    assert.equal(directBridgeRes.ok, true);
+
+    const undoMatches = [...outText.matchAll(/`(undo-[a-z0-9-]+)`/g)].map((m) => m[1]);
+    const allUndoIds = [...undoMatches, ...(directBridgeRes.undoIds || [])];
+    assert.ok(allUndoIds.length >= 2);
+
+    const undoMcp = await mcpHandle({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: { name: 'undo_dispatched_edits', arguments: { undoIds: allUndoIds } },
+    });
+    assert.equal(undoMcp.result.isError, undefined);
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'ui', 'card.js')), false, 'Undo must remove dispatched UI file');
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'api', 'route.js')), false, 'Undo must remove dispatched API file');
+  } finally {
+    if (bridgeSrv) await bridgeSrv.stop();
+    if (prevBridgeEnv === undefined) delete process.env.PRISM_CM_BRIDGE_STATE_PATH;
+    else process.env.PRISM_CM_BRIDGE_STATE_PATH = prevBridgeEnv;
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(homeTmp, { recursive: true, force: true });
+  }
+});

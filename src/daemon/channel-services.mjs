@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { OmniServer } from '../../vendor/omni-viewer/omni-server.mjs';
+import { CustomModelsTaskBridgeServer } from '../../vendor/custom-models/task-dispatch-bridge.mjs';
 import { PKG_VERSION, SIDEBAR_BINDING } from './constants.mjs';
+import { isAutomatedTestRuntime } from './pid-lock.mjs';
 
 export class ChannelServiceManager {
   constructor({
@@ -42,6 +44,7 @@ export class ChannelServiceManager {
     this._suggesterStopped = false;
     this._lazyCustomModelsService = customModelsService;
     this._customModelsServicePromise = null;
+    this._customModelsBridge = null;
     this._customModelsStopped = false;
   }
 
@@ -156,6 +159,15 @@ export class ChannelServiceManager {
         return null;
       }
       this._lazyCustomModelsService = svc;
+      if (!isAutomatedTestRuntime() && !this._customModelsBridge) {
+        const bridge = new CustomModelsTaskBridgeServer({
+          getService: async () => this._lazyCustomModelsService,
+          logger: (m) => this._log(m),
+        });
+        await bridge.start().catch((err) => this._log(`[cm-bridge] start skipped: ${err?.message || err}`));
+        if (this._customModelsStopped) await bridge.stop().catch(() => {});
+        else this._customModelsBridge = bridge;
+      }
       return svc;
     })();
     try {
@@ -266,6 +278,11 @@ export class ChannelServiceManager {
       try {
         if (typeof sg.dispose === 'function') await sg.dispose();
       } catch {}
+    }
+    if (this._customModelsBridge) {
+      const br = this._customModelsBridge;
+      this._customModelsBridge = null;
+      await br.stop().catch(() => {});
     }
     await this._customModelsServicePromise?.catch(() => null);
     if (this._lazyCustomModelsService) {

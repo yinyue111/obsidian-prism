@@ -104,6 +104,7 @@
         explicitWorkspace,
         candidateWorkspace: snap.candidateWorkspace,
         cascadeId: snap.cascadeId,
+        windowTitle: snap.windowTitle,
       });
       if (res && res.ok) {
         if (res.workspaceRoot) resolvedWorkspace = res.workspaceRoot;
@@ -148,6 +149,7 @@
           explicitWorkspace: explicitWorkspace || resolvedWorkspace,
           candidateWorkspace: snap.candidateWorkspace,
           cascadeId: snap.cascadeId,
+          windowTitle: snap.windowTitle,
           query: trigger.query,
         });
         const files = res?.files || [];
@@ -571,18 +573,14 @@
       const historyPayload = messages
         .slice(0, -1)
         .filter((m) => (m.content || m.images?.length) && !m.error)
-        .map((m) => ({
-          role: m.role,
-          content: m.content,
-          images: m.images?.map((im) => ({ mimeType: im.mimeType, data: im.data })),
-        }));
+        .map((m) => ({ role: m.role, content: m.content, images: m.images?.map((im) => ({ mimeType: im.mimeType, data: im.data })) }));
 
       const res = await bridge.call(
         'chat-stream',
         {
           id: active.id, streamId, messages: historyPayload, reasoningEffort: currentEffort, useAgyPrompt, pinnedSkills: skillsSnap,
           syncHostContext: limit > 0, hostContextLimit: limit, hostContextTurns: limit > 0 ? hostSnap.turns : [],
-          selectedSnippet: quoteSnap, cascadeId: hostSnap.cascadeId, workspaceRoot: explicitWorkspace || resolvedWorkspace,
+          selectedSnippet: quoteSnap, cascadeId: hostSnap.cascadeId, windowTitle: hostSnap.windowTitle, workspaceRoot: explicitWorkspace || resolvedWorkspace,
           candidateWorkspace: hostSnap.candidateWorkspace, enableTools: true, writeMode,
         },
         {
@@ -605,14 +603,10 @@
         assistantMsg.latencyMs = res.latencyMs;
         if (res.workspaceRoot && !explicitWorkspace) resolvedWorkspace = res.workspaceRoot;
       } else if (!assistantMsg.content) {
-        assistantMsg.error = true;
-        assistantMsg.content = `[Error] ${res?.error || 'Request failed'}`;
+        assistantMsg.error = true; assistantMsg.content = `[Error] ${res?.error || 'Request failed'}`;
       }
-      drawerSendBtn.textContent = '↑';
-      drawerSendBtn.removeAttribute('data-stop');
-      patchMessageInPlace(assistantMsg);
-      sessionVault?.save(activeThreadKey, messages);
-      syncComposerControls();
+      drawerSendBtn.textContent = '↑'; drawerSendBtn.removeAttribute('data-stop');
+      patchMessageInPlace(assistantMsg); sessionVault?.save(activeThreadKey, messages); syncComposerControls();
     }
 
     function openDrawerWithModel(modelId) {
@@ -622,12 +616,8 @@
         if (found?.reasoningEffort) currentEffort = found.reasoningEffort;
         void bridge.call('select-active', { id: modelId });
       }
-      ensureDrawer();
-      syncPillUI();
-      drawerEl.hidden = false;
-      dockCtl?.syncVisibility?.();
-      void refreshEnvAndWorkspace(false);
-      syncComposerControls();
+      ensureDrawer(); syncPillUI(); drawerEl.hidden = false; dockCtl?.syncVisibility?.();
+      void refreshEnvAndWorkspace(false); syncComposerControls();
       try { drawerTaEl?.focus?.(); } catch {}
     }
 
@@ -767,18 +757,18 @@
     void refreshFromDaemon();
     scheduleDomSync();
 
+    const onDispatchedTaskEvent = ex.createDispatchedTaskTracker
+      ? ex.createDispatchedTaskTracker({ getMessages: () => messages, openDrawer: () => openDrawerWithModel(''), renderAll: renderAllMessages, patchOne: patchMessageInPlace, saveVault: () => sessionVault?.save(activeThreadKey, messages) })
+      : () => {};
+
     return {
       sync: () => { ensureStyle(); void refreshFromDaemon(); scheduleDomSync(); },
-      applyState,
-      getState: () => state,
-      openDrawer: openDrawerWithModel,
-      openManager: openManagerModal,
+      applyState, getState: () => state, openDrawer: openDrawerWithModel, openManager: openManagerModal, onDispatchedTaskEvent,
       getDebugState: () => ({ destroyed, count: (state.models || []).length, activeModelId: state.activeModelId }),
       destroy: () => {
         destroyed = true;
         try { observer?.disconnect?.(); } catch {}
-        observer = null;
-        dockCtl?.cleanup?.();
+        observer = null; dockCtl?.cleanup?.();
         doc.removeEventListener?.('keydown', onGlobalKeyDown);
         doc.removeEventListener?.('selectionchange', onSelectionChange);
         bridge.dispose();
