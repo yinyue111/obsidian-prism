@@ -84,6 +84,7 @@ function createCustomModelsChannelBuilders({ rootDir, readConfig, bundleCache })
 
   function buildCustomModelsExpression(config = null, opts = null) {
     let resolvedOpts = opts;
+    let resolvedCfg = config;
     if (
       !resolvedOpts &&
       config &&
@@ -91,6 +92,10 @@ function createCustomModelsChannelBuilders({ rootDir, readConfig, bundleCache })
       ('cachePath' in config || 'noDiskCache' in config || 'deferCacheWrite' in config)
     ) {
       resolvedOpts = config;
+      resolvedCfg = null;
+    }
+    if (!shouldEnableCustomModels(resolvedCfg)) {
+      return '';
     }
     const { minClient, minSettingsUi, codeHash } = readCompiledCustomModelsAssets(resolvedOpts);
     if (!minClient || !minSettingsUi || !codeHash) {

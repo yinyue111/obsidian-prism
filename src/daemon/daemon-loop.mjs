@@ -332,7 +332,10 @@ export class DaemonLoop {
       if (!port) {
         reg.hostFsmState = HOST_FSM_STATES.MISSING_CDP;
         rg._hasActiveCdpPort = false;
-        rg.resetShortcutBackoff('no-port');
+        if (this._hadActivePortLastTick) {
+          this._hadActivePortLastTick = false;
+          rg.resetShortcutBackoff('no-port');
+        }
         if (reg.sessions.size === 0 && reg._prevAttachedCount > 0) {
           reg._disconnectedAllSessions = true;
           reg._prevAttachedCount = 0;
@@ -427,7 +430,9 @@ export class DaemonLoop {
       const portChanged = prevActivePort !== null && prevActivePort !== port;
       rg._lastActiveCdpPort = port;
       const prevSessionCount = reg.sessions.size;
+      this._hadActivePortLastTick = true;
       const canRunShortcutSync = Boolean(this.timer || typeof rg._relaunchHooks?.syncShortcuts === 'function');
+      const hadPriorShortcutCheck = rg._lastShortcutCheckAt > 0;
       let forcedShortcutSyncThisTick = false;
       if (portChanged) {
         rg.resetShortcutBackoff(`port-changed:${prevActivePort}->${port}`);
@@ -495,7 +500,7 @@ export class DaemonLoop {
         }
       } else {
         const recoveredFromAllDisconnected = reg._disconnectedAllSessions;
-        const recoveredFromZero = prevSessionCount === 0 && rg._lastShortcutCheckAt > 0;
+        const recoveredFromZero = prevSessionCount === 0 && hadPriorShortcutCheck;
         if (recoveredFromAllDisconnected) {
           reg._disconnectedAllSessions = false;
         }

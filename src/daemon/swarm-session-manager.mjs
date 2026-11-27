@@ -321,11 +321,16 @@ export class SwarmSessionManager {
         entry._reloadTimer = t;
         managedTimers?.add(t);
       };
-      child.on('Page.domContentLoadedEventFired', reapplyOnReload);
       child.on('Page.loadEventFired', reapplyOnReload);
 
       const evalRes = await child.evaluate(swarmExpr, false, 3500).catch(() => null);
-      this._log(`[✓] Attached Swarm board i18n: ${safeTitle} (${evalRes?.status || 'ok'})`);
+      if (!this._loggedSwarmOrigins) this._loggedSwarmOrigins = new Set();
+      const originKey = String(safeTitle || '').split('?')[0];
+      if (!this._loggedSwarmOrigins.has(originKey)) {
+        if (this._loggedSwarmOrigins.size > 32) this._loggedSwarmOrigins.clear();
+        this._loggedSwarmOrigins.add(originKey);
+        this._log(`[✓] Attached Swarm board i18n: ${safeTitle} (${evalRes?.status || 'ok'})`);
+      }
       return entry;
     } catch {
       if (child) {

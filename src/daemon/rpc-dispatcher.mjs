@@ -133,7 +133,15 @@ export function resolveTrustedBroadcastContextId(other) {
   return { ok: true, contextId: other.sidebarHostContextId };
 }
 
+function isVerifiedHostForLegacyBinding(entry) {
+  if (!entry || entry.session?.closed) return false;
+  if (entry.sidebarHostVerified === true) return true;
+  if (entry.sidebarHostVerified === false) return false;
+  return isAutomatedTestRuntime();
+}
+
 async function handleSettingBinding(rpc, entry, payload, executionContextId) {
+  if (!isVerifiedHostForLegacyBinding(entry)) return;
   if (typeof payload !== 'string' || payload.length > 8192) return;
   try {
     const parsed = JSON.parse(payload);
@@ -164,6 +172,7 @@ async function handleSettingBinding(rpc, entry, payload, executionContextId) {
 }
 
 async function handleRepoBinding(rpc, entry, payload, executionContextId) {
+  if (!isVerifiedHostForLegacyBinding(entry)) return;
   if (typeof payload !== 'string' || payload.length > 4096) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }
@@ -239,6 +248,7 @@ async function handleMetricsBinding(rpc, entry, payload, executionContextId) {
 }
 
 async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
+  if (!isVerifiedHostForLegacyBinding(entry)) return;
   if (typeof payload !== 'string' || payload.length > 131072) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }
@@ -420,6 +430,7 @@ async function handleInlineDiffBinding(_rpc, entry, payload, executionContextId)
 }
 
 async function handleOmniBinding(rpc, entry, payload, executionContextId) {
+  if (!isVerifiedHostForLegacyBinding(entry)) return;
   if (typeof payload !== 'string' || payload.length > 65536) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }

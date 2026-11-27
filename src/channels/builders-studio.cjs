@@ -587,66 +587,7 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
       return '';
     }
     const hashJson = serializeJsonForEval(codeHash);
-    return `(() => {
-  try {
-    try {
-      if (window.self !== window.top) return { ok: false, status: 'skipped-subframe' };
-    } catch {
-      return { ok: false, status: 'skipped-subframe' };
-    }
-    try {
-      const loc = typeof window !== 'undefined' && window.location;
-      const href = loc && typeof loc.href === 'string' ? loc.href : '';
-      if (href) {
-        const low = href.toLowerCase();
-        if (low.startsWith('devtools://') || low.startsWith('data:') || low.startsWith('chrome:') || low.startsWith('chrome-extension:') || low.startsWith('edge:') || low.startsWith('blob:') || low.startsWith('plugin:')) {
-          return { ok: false, status: 'skipped-non-host' };
-        }
-      }
-    } catch {}
-    try {
-      const liveCfg = (window.__agPrism || window.__agClaudeStyle)?.getState?.()?.cfg;
-      if (liveCfg && typeof liveCfg === 'object' && (liveCfg.homeLayout || liveCfg.homeMode || 'studio') !== 'studio') {
-        try { (window.__agPrism || window.__agClaudeStyle)?.detachHomeStudio?.(); } catch {}
-        try { document.getElementById?.('ag-prism-studio-v101-css')?.remove?.(); } catch {}
-        try { document.querySelectorAll?.('.ag-cs-home-panel-seat, .ag-cs-home-panel')?.forEach?.((n) => n.remove()); } catch {}
-        try { document.documentElement?.removeAttribute?.('data-ag-prism-scope'); } catch {}
-        try { delete window.__agPrismHomeStudioPanel; delete globalThis.__agPrismHomeStudioPanel; delete window.__agHomeStudioPanel; delete globalThis.__agHomeStudioPanel; } catch {}
-        return { ok: true, status: 'off', skippedByLiveCfg: true };
-      }
-    } catch {}
-    const targetHash = ${hashJson};
-    const existing = globalThis.__agPrismHomeStudioPanel || window.__agPrismHomeStudioPanel || globalThis.__agHomeStudioPanel || window.__agHomeStudioPanel;
-    if (existing && existing.__prismCodeHash === targetHash) {
-      try {
-        const api = window.__agPrism || window.__agClaudeStyle;
-        if (typeof api?.syncHomeStudio === 'function') api.syncHomeStudio();
-        else api?.sync?.();
-      } catch {}
-      return { ok: true, reused: true, codeHash: targetHash };
-    }
-    try { (window.__agPrism || window.__agClaudeStyle)?.detachHomeStudio?.(); } catch {}
-    ${minRuntime};
-    try {
-      const mod = globalThis.__agPrismHomeStudioPanel || window.__agPrismHomeStudioPanel || globalThis.__agHomeStudioPanel || window.__agHomeStudioPanel;
-      if (mod && typeof mod === 'object') {
-        mod.__prismCodeHash = targetHash;
-        window.__agPrismHomeStudioPanel = mod;
-        globalThis.__agPrismHomeStudioPanel = mod;
-        window.__agHomeStudioPanel = mod;
-        globalThis.__agHomeStudioPanel = mod;
-      }
-    } catch {}
-    try {
-      const api = window.__agPrism || window.__agClaudeStyle;
-      if (typeof api?.syncHomeStudio === 'function') api.syncHomeStudio();
-      else api?.sync?.();
-    } catch {}
-    return { ok: true, status: 'mounted', codeHash: targetHash };
-  } catch (err) {
-    return { ok: false, status: 'error', channel: 'homeStudio', error: String(err && err.message || err).slice(0, 300), stack: String(err && err.stack || '').slice(0, 600) };
-  }
-  })()`;
+    return `(()=>{try{try{if(window.self!==window.top)return{ok:!1,status:'skipped-subframe'}}catch{return{ok:!1,status:'skipped-subframe'}}try{const h=String(window.location?.href||'').toLowerCase();if(h&&/^(?:devtools|data|chrome|chrome-extension|edge|blob|plugin):/.test(h))return{ok:!1,status:'skipped-non-host'}}catch{}const A=()=>window.__agPrism||window.__agClaudeStyle;try{const c=A()?.getState?.()?.cfg;if(c&&typeof c==='object'&&(c.homeLayout||c.homeMode||'studio')!=='studio'){try{A()?.detachHomeStudio?.()}catch{}try{document.getElementById?.('ag-prism-studio-v101-css')?.remove?.()}catch{}try{document.querySelectorAll?.('.ag-cs-home-panel-seat,.ag-cs-home-panel')?.forEach?.(n=>n.remove())}catch{}try{document.documentElement?.removeAttribute?.('data-ag-prism-scope')}catch{}try{delete window.__agPrismHomeStudioPanel;delete globalThis.__agPrismHomeStudioPanel;delete window.__agHomeStudioPanel;delete globalThis.__agHomeStudioPanel}catch{}return{ok:!0,status:'off',skippedByLiveCfg:!0}}}catch{}const targetHash = ${hashJson},E=globalThis.__agPrismHomeStudioPanel||window.__agPrismHomeStudioPanel||globalThis.__agHomeStudioPanel||window.__agHomeStudioPanel;if(E&&E.__prismCodeHash===targetHash){try{const a=A();typeof a?.syncHomeStudio==='function'?a.syncHomeStudio():a?.sync?.()}catch{}return{ok:!0,reused:!0,codeHash:targetHash}}try{A()?.detachHomeStudio?.()}catch{}${minRuntime};try{const m=globalThis.__agPrismHomeStudioPanel||window.__agPrismHomeStudioPanel||globalThis.__agHomeStudioPanel||window.__agHomeStudioPanel;if(m&&typeof m==='object'){m.__prismCodeHash=targetHash;window.__agPrismHomeStudioPanel=globalThis.__agPrismHomeStudioPanel=window.__agHomeStudioPanel=globalThis.__agHomeStudioPanel=m}}catch{}try{const a=A();typeof a?.syncHomeStudio==='function'?a.syncHomeStudio():a?.sync?.()}catch{}return{ok:!0,status:'mounted',codeHash:targetHash}}catch(err){return{ok:!1,status:'error',channel:'homeStudio',error:String(err&&err.message||err).slice(0,300),stack:String(err&&err.stack||'').slice(0,600)}}})()`;
   }
 
   return {

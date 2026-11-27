@@ -153,8 +153,10 @@ export function inferBrandFromModel(providerId, modelId = '', displayName = '') 
   const text = `${modelId} ${displayName}`.toLowerCase();
   if (/(?:^|[\s/._-])(claude|anthropic|sonnet|opus|haiku)(?:$|[\s/._-\d])/.test(text)) return 'claude';
   if (/deepseek/.test(text)) return 'deepseek';
+  if (/grok|xai/.test(text)) return 'grok';
   if (/qwen|qwq|tongyi/.test(text)) return 'qwen';
   if (/gemini/.test(text)) return 'gemini';
+  if (/glm|zhipu|chatglm|kimi|moonshot|minimax/.test(text)) return 'glm';
   if (/(?:^|[\s/._-])(gpt|o1|o3|o4|codex|openai)(?:$|[\s/._-\d])/.test(text)) return 'openai';
   if (/mistral|codestral/.test(text)) return 'mistral';
   if (/ollama|llama/.test(text)) return 'ollama';

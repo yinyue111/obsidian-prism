@@ -14,7 +14,10 @@ import { resolveWorkspaceFromWindowTitle } from '../vendor/custom-models/context
 import {
   matchesAllowedWorkspacePaths,
   WorkspacePathLockManager,
+  executeReadOnlyWorkspaceTool,
 } from '../vendor/custom-models/workspace-tools.mjs';
+import { inferBrandFromModel } from '../vendor/custom-models/providers-catalog.mjs';
+import { composeAntigravitySystemPrompt } from '../vendor/custom-models/agy-env.mjs';
 import { createMcpRequestHandler } from '../sidecars/mcp/custom-models-mcp.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -54,6 +57,14 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
     // 2) allowedPaths glob & prefix matching + per-file mutex serialization
     assert.equal(matchesAllowedWorkspacePaths('src/ui/button.js', ['src/ui/**', 'test/*.mjs']), true);
     assert.equal(matchesAllowedWorkspacePaths('src/backend/db.js', ['src/ui/**', 'test/*.mjs']), false);
+    assert.equal(inferBrandFromModel('openai', 'grok-4.7', 'grok-4.7'), 'grok');
+    assert.equal(inferBrandFromModel('openai', 'glm-4-plus', 'GLM'), 'glm');
+    assert.throws(
+      () => executeReadOnlyWorkspaceTool('search_in_workspace', { query: '[unclosed', isRegex: true }, wsDir),
+      /Invalid regex pattern/
+    );
+    const slimSys = composeAntigravitySystemPrompt({ workspaceRoot: wsDir, homeDir: homeTmp, enableAgyPrompt: true, includeToolCatalogs: false });
+    assert.equal(slimSys.includes('<skills>'), false, 'Read-only non-tool prompt must omit bulky <skills> catalog');
 
     const lockMgr = new WorkspacePathLockManager();
     const order = [];

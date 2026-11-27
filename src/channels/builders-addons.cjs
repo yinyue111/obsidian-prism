@@ -12,7 +12,7 @@ const {
 const { VALIDATORS, reconcileConfigAliases } = require('../config/schema.cjs');
 const { resolveBundleCachePathOption } = require('../compiler/cache-validate.cjs');
 const { packTextJsExpr } = require('../compiler/js-serializer.cjs');
-const { minifyEmbeddedGlslTemplates } = require('../compiler/part-preprocess.cjs');
+const { minifyEmbeddedGlslTemplates, compactStaticStringArrayMap } = require('../compiler/part-preprocess.cjs');
 const { minifySingleSource } = require('../compiler/js-string-pool.cjs');
 const { CHANNEL_MAIN_FRAME_HOST_GUARD } = require('./host-guard.cjs');
 
@@ -244,7 +244,7 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
           const packedTr = packTextJsExpr(trJson, 5600);
           parts.push(`globalThis.__agPrismI18nTr=JSON.parse(${packedTr});if(typeof window!=="undefined")window.__agPrismI18nTr=globalThis.__agPrismI18nTr`);
         }
-        parts.push(minifySingleSource(fs.readFileSync(locPath, 'utf8'), { allowMemberProps: false }));
+        parts.push(minifySingleSource(compactStaticStringArrayMap(fs.readFileSync(locPath, 'utf8'), 'UI_TABLE'), { allowMemberProps: false }));
         if (hasBrand) parts.push(minifySingleSource(fs.readFileSync(brandPath, 'utf8'), { allowMemberProps: false }));
         if (hasAtlas) parts.push(fs.readFileSync(atlasPath, 'utf8').trim());
         if (hasStageGl) parts.push(minifySingleSource(minifyEmbeddedGlslTemplates(fs.readFileSync(stageGlPath, 'utf8')), { allowMemberProps: false }));

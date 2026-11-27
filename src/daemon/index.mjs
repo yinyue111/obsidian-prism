@@ -115,6 +115,8 @@ export class PrismDaemon extends PrismDaemonCompatBase {
       storageGuardIntervalMs = 300000,
       enableStorageGuardTimer = true,
       silent = false,
+      logFile = null,
+      logPath = null,
       quotaCooldownNow = null,
       pendingRunInBgMarkerPath = '',
     } = opts;
@@ -130,8 +132,9 @@ export class PrismDaemon extends PrismDaemonCompatBase {
     const getOwnMethod = (name) =>
       Object.prototype.hasOwnProperty.call(this, name) && typeof this[name] === 'function' ? this[name].bind(this) : null;
 
+    const resolvedLogFile = logFile || logPath ? path.resolve(logFile || logPath) : path.join(this._rootDir, 'daemon.log');
     this.logger = new DaemonLogger({
-      logFile: path.join(this._rootDir, 'daemon.log'),
+      logFile: resolvedLogFile,
       silent,
       getCdp,
     });
@@ -532,6 +535,9 @@ export function runDaemonCli(argv = process.argv) {
       });
   } else {
     daemon.start({ claimPid: true, watchFiles: true });
+    if (daemon._s().channelOrchestrator.isChannelEnabled('customModels')) {
+      void daemon._s().channelOrchestrator.ensureCustomModelsService().catch(() => {});
+    }
     registerDaemonShutdownSignals(daemon);
     process.on('uncaughtException', (err) => {
       daemon.log(`[!] uncaughtException: ${err?.stack || err}`);

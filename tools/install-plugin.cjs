@@ -1717,48 +1717,69 @@ async function installPlugin(opts = {}) {
   let liveCheck = { cdpPort: null, attachedPages: [] };
 
   if (startDaemon) {
-    const daemonScript = path.join(targetDir, "sidecars", "daemon", "main.mjs");
-    const daemonArgs = [daemonScript, "--root", targetDir, "--repo", sourceDir];
-    if (cdpPort) daemonArgs.push("--port", String(cdpPort));
-
-    const spawnRes = spawnBreakawayNodeProcess(daemonArgs, {
-      cwd: path.dirname(daemonScript),
-    });
-
     const pidFile = path.join(targetDir, ".daemon.pid");
-    let verifiedPid = spawnRes.pid;
-    let pidVerified = false;
-
-    for (let i = 0; i < 20; i++) {
-      if (fs.existsSync(pidFile)) {
+    let adoptedPid = null;
+    if (isDefaultTarget && !isAutomatedTestRuntime() && !cdpPort) {
+      for (let w = 0; w < 4; w++) {
+        await sleep(130);
         try {
-          const info = JSON.parse(fs.readFileSync(pidFile, "utf8"));
-          if (info && info.pid && isPidAlive(info.pid)) {
-            verifiedPid = info.pid;
-            pidVerified = true;
-            break;
+          if (fs.existsSync(pidFile)) {
+            const cur = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+            if (cur && cur.pid && cur.pid !== stoppedOldPid && isPidAlive(cur.pid)) {
+              adoptedPid = cur.pid;
+              break;
+            }
           }
         } catch {}
       }
-      await sleep(150);
+    }
+
+    let verifiedPid = adoptedPid;
+    let pidVerified = Boolean(adoptedPid);
+    let spawnMethod = adoptedPid ? "adopted-host-sidecar" : null;
+    let startedFlag = Boolean(adoptedPid);
+
+    if (!adoptedPid) {
+      const daemonScript = path.join(targetDir, "sidecars", "daemon", "main.mjs");
+      const daemonArgs = [daemonScript, "--root", targetDir, "--repo", sourceDir];
+      if (cdpPort) daemonArgs.push("--port", String(cdpPort));
+      const spawnRes = spawnBreakawayNodeProcess(daemonArgs, { cwd: path.dirname(daemonScript) });
+      verifiedPid = spawnRes.pid;
+      spawnMethod = spawnRes.method;
+      startedFlag = Boolean(spawnRes.spawned);
+
+      for (let i = 0; i < 20; i++) {
+        if (fs.existsSync(pidFile)) {
+          try {
+            const info = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+            if (info && info.pid && isPidAlive(info.pid)) {
+              verifiedPid = info.pid;
+              pidVerified = true;
+              break;
+            }
+          } catch {}
+        }
+        await sleep(150);
+      }
     }
 
     daemonInfo = {
-      started: Boolean(spawnRes.spawned),
+      started: startedFlag,
       pid: verifiedPid,
-      method: spawnRes.method,
+      method: spawnMethod,
       pidVerified,
       stoppedOldPid,
     };
 
     try {
+      await sleep(220);
       const targetCdp = require(path.join(targetDir, "cdp.js"));
-      for (let attempt = 0; attempt < 12; attempt++) {
+      for (let attempt = 0; attempt < 10; attempt++) {
         liveCheck = await verifyLiveWindowAttach(targetCdp, cdpPort);
         if (!liveCheck.cdpPort || liveCheck.unreachable || liveCheck.attachedPages.length > 0) {
           break;
         }
-        await sleep(250);
+        await sleep(320);
       }
     } catch {}
   }

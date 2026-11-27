@@ -319,16 +319,22 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
       allowMissingLeaf: false,
       allowDirectory: true,
     });
-    const matcher = args.isRegex ? new RegExp(query.slice(0, 180), 'i') : null;
+    let matcher = null;
+    if (args.isRegex) {
+      try { matcher = new RegExp(query.slice(0, 180), 'i'); }
+      catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
+    }
     const needle = query.toLowerCase();
     const hits = [];
+    let scannedFiles = 0;
     const searchFile = (filePath) => {
-      if (hits.length >= 60) return;
+      if (hits.length >= 60 || scannedFiles >= 800) return;
       const rel = path.relative(rootReal, filePath).replace(/\\/g, '/');
       if (isSensitiveInlineDiffPath(rel)) return;
       let st;
       try { st = fs.statSync(filePath); } catch { return; }
       if (!st.isFile() || st.size > MAX_READ_BYTES) return;
+      scannedFiles += 1;
       let buf;
       try { buf = fs.readFileSync(filePath); } catch { return; }
       if (buf.subarray(0, 512).includes(0)) return;
@@ -340,7 +346,7 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
       }
     };
     const walk = (target) => {
-      if (hits.length >= 60) return;
+      if (hits.length >= 60 || scannedFiles >= 800) return;
       let st;
       try { st = fs.lstatSync(target); } catch { return; }
       if (st.isSymbolicLink()) return;
@@ -349,13 +355,13 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
       let entries = [];
       try { entries = fs.readdirSync(target, { withFileTypes: true }); } catch { return; }
       for (const ent of entries) {
-        if (hits.length >= 60) break;
+        if (hits.length >= 60 || scannedFiles >= 800) break;
         if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
         walk(path.join(target, ent.name));
       }
     };
     walk(absPath);
-    return hits.length > 0 ? hits.join('\n') : `No matches found for "${query}".`;
+    return hits.length > 0 ? hits.join('\n') : `No matches found for "${query}" (scanned ${scannedFiles} files).`;
   }
 
   if (toolName === 'read_workspace_file') {
@@ -434,14 +440,31 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
   const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', cmdStr] : ['-lc', cmdStr];
 
   return new Promise((resolve) => {
+    const isPosix = process.platform !== 'win32';
     const child = spawn(shellBin, shellArgs, {
       cwd: cwdDir,
       env: { ...process.env, PAGER: 'cat', GIT_TERMINAL_PROMPT: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: isPosix,
       windowsHide: true,
     });
     let out = '';
     let timedOut = false;
+    let killEscalateTimer = null;
+    const killProcessGroup = () => {
+      try {
+        if (isPosix && child.pid) process.kill(-child.pid, 'SIGTERM');
+        else child.kill('SIGTERM');
+      } catch {
+        try { child.kill('SIGTERM'); } catch {}
+      }
+      if (!killEscalateTimer) {
+        killEscalateTimer = setTimeout(() => {
+          try { if (isPosix && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch {}
+        }, 1500);
+        if (typeof killEscalateTimer.unref === 'function') killEscalateTimer.unref();
+      }
+    };
     const append = (chunk) => {
       if (out.length < MAX_TERMINAL_OUTPUT_CHARS) out += chunk.toString('utf8');
     };
@@ -450,20 +473,22 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill('SIGTERM'); } catch {}
+      killProcessGroup();
     }, DEFAULT_TERMINAL_TIMEOUT_MS);
     if (typeof timer.unref === 'function') timer.unref();
 
-    const onAbort = () => { try { child.kill('SIGTERM'); } catch {} };
+    const onAbort = () => killProcessGroup();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
     child.on('error', (err) => {
       clearTimeout(timer);
+      if (killEscalateTimer) clearTimeout(killEscalateTimer);
       if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
       resolve(`Command failed to spawn: ${sanitizeSecretText(err.message)}`);
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (killEscalateTimer) clearTimeout(killEscalateTimer);
       if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
       const cleanOut = sanitizeSecretText(out.slice(0, MAX_TERMINAL_OUTPUT_CHARS)).trim();
       const statusHeader = timedOut ? `[Timed out after 45s]` : `[Exit code: ${code ?? 0}]`;
@@ -496,25 +521,36 @@ export async function fetchSafeWebUrl(rawUrl, { fetchImpl, dnsLookup, skipDnsLoo
   }
 }
 
+const _quickFilesCache = new Map();
+
 export function listQuickWorkspaceFileCandidates(workspaceRoot, query = '', limit = 80) {
   const rootReal = validateWorkspaceRoot(workspaceRoot);
   const q = String(query || '').trim().toLowerCase();
-  const out = [];
-  const walk = (dir, depth) => {
-    if (depth > 4 || out.length >= 600) return;
-    let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const ent of entries) {
-      if (out.length >= 600) break;
-      if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
-      const full = path.join(dir, ent.name);
-      const rel = path.relative(rootReal, full).replace(/\\/g, '/');
-      if (isSensitiveInlineDiffPath(rel)) continue;
-      if (ent.isDirectory()) walk(full, depth + 1);
-      else if (ent.isFile()) out.push(rel);
-    }
-  };
-  walk(rootReal, 1);
+  const now = Date.now();
+  let out = null;
+  const cached = _quickFilesCache.get(rootReal);
+  if (cached && now - cached.ts < 5000) {
+    out = cached.files;
+  } else {
+    out = [];
+    const walk = (dir, depth) => {
+      if (depth > 4 || out.length >= 600) return;
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const ent of entries) {
+        if (out.length >= 600) break;
+        if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
+        const full = path.join(dir, ent.name);
+        const rel = path.relative(rootReal, full).replace(/\\/g, '/');
+        if (isSensitiveInlineDiffPath(rel)) continue;
+        if (ent.isDirectory()) walk(full, depth + 1);
+        else if (ent.isFile()) out.push(rel);
+      }
+    };
+    walk(rootReal, 1);
+    if (_quickFilesCache.size > 12) _quickFilesCache.clear();
+    _quickFilesCache.set(rootReal, { ts: now, files: out });
+  }
   const filtered = q ? out.filter((rel) => rel.toLowerCase().includes(q)) : out;
   return filtered.slice(0, Math.max(1, Math.min(120, limit)));
 }

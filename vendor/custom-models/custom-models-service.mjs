@@ -616,6 +616,7 @@ export class CustomModelsService {
       workspaceRoot: wsResolved.workspaceRoot,
       homeDir: this._homeDir,
       enableAgyPrompt: input.useAgyPrompt !== false,
+      includeToolCatalogs: input.enableTools !== false,
       pinnedSkillNames: Array.isArray(input.pinnedSkills) ? input.pinnedSkills : [],
     });
     const effectiveSys = [agySystem, contextBlock].filter(Boolean).join('\n\n');

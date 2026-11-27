@@ -80,11 +80,22 @@ export class ChannelServiceManager {
   }
 
   async ensureThoughtService() {
+    if (this._thoughtStopped) return null;
     if (this._lazyThoughtService) return this._lazyThoughtService;
-    const modUrl = new URL('../../vendor/thought-translator/translator-service.mjs', import.meta.url);
-    const { ThoughtTranslatorService } = await import(modUrl.href);
-    this._lazyThoughtService = new ThoughtTranslatorService();
-    return this._lazyThoughtService;
+    if (this._thoughtServicePromise) return this._thoughtServicePromise;
+    this._thoughtServicePromise = (async () => {
+      const modUrl = new URL('../../vendor/thought-translator/translator-service.mjs', import.meta.url);
+      const { ThoughtTranslatorService } = await import(modUrl.href);
+      if (this._thoughtStopped) return null;
+      const svc = new ThoughtTranslatorService();
+      this._lazyThoughtService = svc;
+      return svc;
+    })();
+    try {
+      return await this._thoughtServicePromise;
+    } finally {
+      this._thoughtServicePromise = null;
+    }
   }
 
   async ensureWallpaperService() {

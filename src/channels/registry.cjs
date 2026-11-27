@@ -394,8 +394,8 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
       probeHashField: '', cdpShouldFn: '',
       cdpBuildFn: 'buildCustomModelsExpression', cdpRemoveConst: 'CUSTOM_MODELS_REMOVE_EXPRESSION',
     },
-    defaultShouldEnable: () => true,
-    cfgSig: () => 'on',
+    defaultShouldEnable: (cfg) => cfg?.customModelsModule !== false && cfg?.customModelsModule !== 'off',
+    cfgSig: (cfg) => (cfg?.customModelsModule === false || cfg?.customModelsModule === 'off' ? 'off' : 'on'),
   }),
 ]);
 
@@ -500,7 +500,7 @@ function createChannelRegistry({ builders, readConfig }) {
     bindEntry('effortSlider', builders.shouldEnableEffortSlider, builders.buildEffortSliderChannelExpression),
     bindEntry('workbenchEnhancer', builders.shouldEnableWorkbenchEnhancer, builders.buildWorkbenchEnhancerChannelExpression),
     bindEntry('contextMenu', builders.shouldEnableContextMenu, builders.buildContextMenuChannelExpression),
-    bindEntry('customModels', alwaysEnabled, builders.buildCustomModelsExpression),
+    bindEntry('customModels', builders.shouldEnableCustomModels, builders.buildCustomModelsExpression),
   ]);
 
   const registryById = new Map(CHANNEL_REGISTRY.map((ch) => [ch.id, ch]));

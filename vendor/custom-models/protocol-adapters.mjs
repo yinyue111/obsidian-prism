@@ -480,7 +480,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     });
 
     // Adaptive HTTP 400 fallback: handles max_tokens<->max_completion_tokens swap & max->xhigh->high->off downgrade
-    for (let retry = 0; !res.ok && res.status === 400 && retry < 3; retry++) {
+    for (let retry = 0; !res.ok && res.status === 400 && retry < 5; retry++) {
       const errTxt = await readErrorSnippet(res);
       let changed = false;
       if (protocol === 'openai-completions' && /max_tokens|max_completion_tokens/i.test(errTxt)) {

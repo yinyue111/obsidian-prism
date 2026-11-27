@@ -488,6 +488,7 @@ module.exports = {
   RUNTIME_PARTS,
   SYNC_ROOT_FILES,
   minifyEmbeddedGlslTemplates,
+  compactStaticStringArrayMap,
   stripJsFunctionsByName,
   stripUnusedUpstreamMenuObserver,
   preprocessPartToUnits,

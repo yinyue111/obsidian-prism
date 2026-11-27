@@ -60,24 +60,35 @@ export function normalizeHostPathKey(rawPath) {
   return process.platform === 'win32' ? s.toLowerCase() : s;
 }
 
-function resolveRealPathKey(rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+const _pathIdentityMemo = new Map();
+const PATH_MEMO_TTL_MS = 30000;
+
+function getMemoPathEntry(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const key = rawPath.trim();
+  const now = Date.now();
+  const hit = _pathIdentityMemo.get(key);
+  if (hit && now - hit.ts < PATH_MEMO_TTL_MS) return hit;
+  let realKey = '';
+  try { realKey = normalizeHostPathKey(fs.realpathSync(key)); }
+  catch { realKey = normalizeHostPathKey(key); }
+  let fileIdKey = '';
   try {
-    return normalizeHostPathKey(fs.realpathSync(rawPath));
-  } catch {
-    return normalizeHostPathKey(rawPath);
-  }
+    const st = fs.statSync(key, { bigint: true });
+    if (st && typeof st.ino === 'bigint' && st.ino > 0n) fileIdKey = `id:${String(st.dev)}:${String(st.ino)}`;
+  } catch {}
+  const entry = { ts: now, realKey, fileIdKey };
+  if (_pathIdentityMemo.size > 512) _pathIdentityMemo.clear();
+  _pathIdentityMemo.set(key, entry);
+  return entry;
+}
+
+function resolveRealPathKey(rawPath) {
+  return getMemoPathEntry(rawPath)?.realKey || '';
 }
 
 function resolveFileIdentityKey(rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
-  try {
-    const st = fs.statSync(rawPath, { bigint: true });
-    if (st && typeof st.ino === 'bigint' && st.ino > 0n) {
-      return `id:${String(st.dev)}:${String(st.ino)}`;
-    }
-  } catch {}
-  return '';
+  return getMemoPathEntry(rawPath)?.fileIdKey || '';
 }
 
 function isPathPrefixOf(parentKey, childKey) {

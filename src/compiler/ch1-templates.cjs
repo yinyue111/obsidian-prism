@@ -124,9 +124,10 @@ function createCh1Templates({
         T(() => (e?.telemetryModule === 'off' || e?.telemetryModule === false ? (api.detachTelemetry?.(), W.__agPrismTelemetry?.destroy?.()) : (W.__agPrismTelemetry?.sync?.(e), api.syncTelemetry?.())));
         T(() => (e?.effortSliderModule === 'off' || e?.effortSliderModule === false ? W.__agPrismEffortSlider?.destroy?.() : W.__agPrismEffortSlider?.sync?.(e)));
         if (e?.contextMenu === false || e?.contextMenu === 'off') T(() => W.__agPrismContextMenu?.destroy?.());
-        T(() => W.__agPrismThought?.sync?.(e));
-        T(() => W.__agPrismInlineDiff?.sync?.(e));
-        T(() => (e?.omniModule === 'off' ? W.__agPrismOmni?.destroy?.() : W.__agPrismOmni?.sync?.(e, W.__agPrismOmniServerMeta || null)));
+        T(() => {
+          W.__agPrismThought?.sync?.(e); W.__agPrismInlineDiff?.sync?.(e);
+          e?.omniModule === 'off' ? W.__agPrismOmni?.destroy?.() : W.__agPrismOmni?.sync?.(e, W.__agPrismOmniServerMeta || null);
+        });
         if (e?.sidebarStudio !== 'on') {
           T(() => { W.__agPrismSidebar?.sync?.(e, W.__agPrismSidebarMeta || null); W.__agPrismSidebar?.destroy?.(); delete W.__agPrismSidebar; });
           T(() => ra('data-ag-prism-mode,data-ag-prism-chat-kind,data-ag-prism-chat-telemetry,data-ag-cs-space,data-ag-cs-space-palette,data-ag-cs-space-accent'));
@@ -149,19 +150,20 @@ function createCh1Templates({
         }
         if (e?.homeLayout && e.homeLayout !== 'studio') {
           T(() => {
-            api.detachHomeStudio?.(); D.getElementById?.('ag-prism-studio-v101-css')?.remove?.();
-            rm('.ag-cs-home-panel-seat,.ag-cs-home-panel'); ra('data-ag-prism-scope');
-            dw('__agPrismHomeStudioPanel,__agHomeStudioPanel');
+            api.detachHomeStudio?.(); rm('#ag-prism-studio-v101-css,.ag-cs-home-panel-seat,.ag-cs-home-panel');
+            ra('data-ag-prism-scope'); dw('__agPrismHomeStudioPanel,__agHomeStudioPanel');
           });
         }
         if (e?.periodicModelPicker === 'off' || e?.periodicModelPicker === false) {
           T(() => {
-            W.__agPrismPeriodicStub?.destroy?.();
-            W.__agPrismPeriodicPicker?.destroy?.();
+            W.__agPrismPeriodicStub?.destroy?.(); W.__agPrismPeriodicPicker?.destroy?.();
             ra('data-ag-prism-periodic-picker,data-ag-pp-open,data-ag-pp-holding');
             rm('#ag-prism-periodic-stub-css,#ag-prism-periodic-picker-css,#ag-prism-periodic-picker-root,.ag-pp-hold-ring,.ag-pp-mini-keycap');
-            dw('__agPrismPeriodicStub,__agPrismPeriodicStubFactory,__agPeriodicPendingOpen,__agPeriodicFullLoaded,__agPeriodicStubHash,__agPrismPeriodicPicker,__agPrismPeriodicPickerFactory,__agPrismKeyboard3D,__agPrismPeriodicKeyboard3D,__agPrismOledScreen,__agPrismGrainAssets,__agPeriodicAudioFx,__agPeriodicModelCatalog,__agPeriodicHostBridge,__agPeriodicBentoUi,__agPeriodicPbrGrainAssets,__agPeriodicOledScreen,__agPeriodicKeyboard3D');
+            dw('__agPrismPeriodicStub,__agPrismPeriodicStubFactory,__agPeriodicPendingOpen,__agPeriodicFullLoaded,__agPeriodicStubHash,__agPrismPeriodicPicker,__agPrismPeriodicPickerFactory,__agPrismKeyboard3D,__agPrismPeriodicKeyboard3D,__agPrismOledScreen,__agPrismGrainAssets,__agPeriodicAudioFx,__agPeriodicModelCatalog,__agPeriodicHostBridge,__agPeriodicBentoUi,__agPeriodicPbrGrainAssets,__agPeriodicKeyboard3D');
           });
+        }
+        if (e?.customModelsModule === 'off' || e?.customModelsModule === false) {
+          T(() => { W.__agPrismCustomModels?.destroy?.(); W.__agPrismCustomModelsSettingsUi?.destroy?.(); });
         }
         if (de) {
           if (e?.thoughtTranslate && e.thoughtTranslate !== 'off') de.setAttribute('data-ag-prism-thought-view', e.thoughtView === 'bilingual' ? 'bilingual' : 'immersive');
@@ -188,8 +190,10 @@ function createCh1Templates({
     const codeHash = resolveCurrentBundleCodeHash();
     const hasExplicitLang = !customConfig || Object.prototype.hasOwnProperty.call(config, 'language') || Object.prototype.hasOwnProperty.call(config, 'lang');
     const uiSlice = hasExplicitLang ? buildRuntimeUiSlicePayload(config) : null;
+    const slimCfg = { ...config };
+    for (const aliasKey of ['lang', 'homeMode', 'promptStyle', 'ripple', 'composer', 'sidebar']) delete slimCfg[aliasKey];
     const bootCfg = {
-      ...config,
+      ...slimCfg,
       ...(uiSlice ? { __uiSlice: uiSlice } : {}),
       ...(extraMeta && typeof extraMeta === 'object' ? extraMeta : {}),
       binding: SETTING_BINDING,

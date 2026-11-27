@@ -159,6 +159,10 @@ export class RelaunchGuard {
     if (now - this._noPortSinceMs < this.noPortRelaunchThresholdMs) {
       return;
     }
+    if (this._lastHostProbeAt > 0 && now - this._lastHostProbeAt < 18000 && !this._relaunchHooks?.detectHost) {
+      return;
+    }
+    this._lastHostProbeAt = now;
 
     const rawCfg = this.readDiskRawConfig();
     if (rawCfg.autoPromptCdpRelaunch === false) {
@@ -177,7 +181,7 @@ export class RelaunchGuard {
     const host = await detectFn();
     if (!this._isRunning()) return;
     if (!host || !host.pid) {
-      this._noPortSinceMs = Date.now();
+      this._lastObservedHostPid = 0;
       return;
     }
 

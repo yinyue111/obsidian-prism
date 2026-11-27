@@ -110,52 +110,64 @@ export async function ensureBrowserDiscovery(reg, port) {
   const cdp = reg._deps.getCdp();
   if (!reg._deps.isRunning() || !port || typeof cdp?.getBrowserWsUrl !== 'function') return;
   if (reg.browserSession && !reg.browserSession.closed && reg.browserPort === port) return;
-  closeBrowserDiscovery(reg);
-  try {
-    const browserWs = await cdp.getBrowserWsUrl(port);
-    if (!browserWs || !reg._deps.isRunning()) return;
-    const bSession = await cdp.CdpSession.connect(browserWs, 1800);
-    if (!reg._deps.isRunning()) {
-      bSession.close();
-      return;
-    }
-    reg.browserSession = bSession;
-    reg.browserPort = port;
-    reg._browserDiscoverySubscribed = false;
-    bSession.onClose = () => {
-      if (reg.browserSession === bSession) {
-        reg.browserSession = null;
-        reg.browserPort = null;
-        reg._browserDiscoverySubscribed = false;
-        reg._lastListPagesAt = 0;
-        reg._deps.onSwarmCloseAllLocal?.();
-      }
-    };
-    const onTargetEvent = (params) => {
-      reg.handleBrowserTargetEvent(params);
-    };
-    bSession.on('Target.targetCreated', onTargetEvent);
-    bSession.on('Target.targetInfoChanged', onTargetEvent);
-    bSession.on('Target.targetDestroyed', (params) => {
-      const tid = String(params?.targetId || '').trim();
-      if (tid) reg._deps.onSwarmCleanupLocal?.(tid);
-    });
-    bSession.on('Target.detachedFromTarget', (params) => {
-      const tid = String(params?.targetId || '').trim();
-      if (tid && reg._deps.hasSwarmSession?.(tid)) {
-        reg._deps.onSwarmCleanupLocal?.(tid);
+  if (reg._browserDiscoveryInFlight && reg._browserDiscoveryTargetPort === port) {
+    return reg._browserDiscoveryInFlight;
+  }
+  reg._browserDiscoveryTargetPort = port;
+  const runPromise = (async () => {
+    closeBrowserDiscovery(reg);
+    try {
+      const browserWs = await cdp.getBrowserWsUrl(port);
+      if (!browserWs || !reg._deps.isRunning() || reg._browserDiscoveryTargetPort !== port) return;
+      const bSession = await cdp.CdpSession.connect(browserWs, 1800);
+      if (!reg._deps.isRunning() || reg._browserDiscoveryTargetPort !== port) {
+        bSession.close();
         return;
       }
-      const sid = String(params?.sessionId || '').trim();
-      if (sid) reg._deps.onSwarmCleanupBySessionId?.(sid);
-    });
-    const subOk = await bSession
-      .send('Target.setDiscoverTargets', { discover: true }, 1500)
-      .then(() => true)
-      .catch(() => false);
-    if (reg.browserSession === bSession && !bSession.closed && subOk) {
-      reg._browserDiscoverySubscribed = true;
-      void reg._deps.onScanExistingSwarmTargets?.(bSession)?.catch?.(() => {});
-    }
-  } catch {}
+      reg.browserSession = bSession;
+      reg.browserPort = port;
+      reg._browserDiscoverySubscribed = false;
+      bSession.onClose = () => {
+        if (reg.browserSession === bSession) {
+          reg.browserSession = null;
+          reg.browserPort = null;
+          reg._browserDiscoverySubscribed = false;
+          reg._lastListPagesAt = 0;
+          reg._deps.onSwarmCloseAllLocal?.();
+        }
+      };
+      const onTargetEvent = (params) => {
+        reg.handleBrowserTargetEvent(params);
+      };
+      bSession.on('Target.targetCreated', onTargetEvent);
+      bSession.on('Target.targetInfoChanged', onTargetEvent);
+      bSession.on('Target.targetDestroyed', (params) => {
+        const tid = String(params?.targetId || '').trim();
+        if (tid) reg._deps.onSwarmCleanupLocal?.(tid);
+      });
+      bSession.on('Target.detachedFromTarget', (params) => {
+        const tid = String(params?.targetId || '').trim();
+        if (tid && reg._deps.hasSwarmSession?.(tid)) {
+          reg._deps.onSwarmCleanupLocal?.(tid);
+          return;
+        }
+        const sid = String(params?.sessionId || '').trim();
+        if (sid) reg._deps.onSwarmCleanupBySessionId?.(sid);
+      });
+      const subOk = await bSession
+        .send('Target.setDiscoverTargets', { discover: true }, 1500)
+        .then(() => true)
+        .catch(() => false);
+      if (reg.browserSession === bSession && !bSession.closed && subOk) {
+        reg._browserDiscoverySubscribed = true;
+        void reg._deps.onScanExistingSwarmTargets?.(bSession)?.catch?.(() => {});
+      }
+    } catch {}
+  })();
+  reg._browserDiscoveryInFlight = runPromise;
+  try {
+    await runPromise;
+  } finally {
+    if (reg._browserDiscoveryInFlight === runPromise) reg._browserDiscoveryInFlight = null;
+  }
 }

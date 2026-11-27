@@ -262,7 +262,7 @@ export function detectConversationLang(turns = [], fallbackLang = 'en') {
         if (normFallback === scores[0][0] || normFallback === scores[1][0]) return normFallback;
         return scores[0][0];
       }
-      if (normFallback === 'es' || normFallback === 'fr' || normFallback === 'de') {
+      if (normFallback === 'es' || normFallback === 'fr' || normFallback === 'de' || normFallback === 'tr') {
         return normFallback;
       }
       return 'en';
@@ -783,17 +783,18 @@ export class PromptSuggesterService {
     return { ok: true, cleared, count: 0 };
   }
 
-  _getCache(key) {
+  _getCache(key, ttlMs = 0) {
     if (!this._memCache.has(key)) return null;
     const val = this._memCache.get(key);
     this._memCache.delete(key);
+    if (ttlMs > 0 && val?.createdAt && Date.now() - val.createdAt > ttlMs) return null;
     this._memCache.set(key, val);
     return val;
   }
 
   _setCache(key, val) {
     if (this._memCache.has(key)) this._memCache.delete(key);
-    this._memCache.set(key, val);
+    this._memCache.set(key, { ...val, createdAt: Date.now() });
     while (this._memCache.size > MAX_CACHE_ENTRIES) {
       const oldest = this._memCache.keys().next().value;
       this._memCache.delete(oldest);
@@ -827,16 +828,10 @@ export class PromptSuggesterService {
     const cacheKey = crypto.createHash('sha256').update(cacheSeed).digest('hex').slice(0, 24);
 
     if (!forceRefresh) {
-      const hit = this._getCache(cacheKey);
+      const ttlMs = Math.max(1, Number(cfg.ttlMinutes) || 30) * 60000;
+      const hit = this._getCache(cacheKey, ttlMs);
       if (hit && hit.suggestion) {
-        return {
-          ok: true,
-          suggestion: hit.suggestion,
-          engine: 'ai',
-          model: hit.model || ai.model,
-          lang: detectedLang,
-          cached: true,
-        };
+        return { ok: true, suggestion: hit.suggestion, engine: 'ai', model: hit.model || ai.model, lang: detectedLang, cached: true };
       }
     }
 

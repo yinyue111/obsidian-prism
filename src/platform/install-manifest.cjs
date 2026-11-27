@@ -333,6 +333,7 @@ function applyManifestAtomicUpgrade({
   const protectedPaths = mergeProtectedUserPaths(manifest.protectedUserPaths);
   const stagedMap = normalizeStagedFilesInput(stagedFiles);
   const preservedProtected = [];
+  const unchangedVerified = [];
   const deployPlan = [];
 
   for (const rawEntry of manifest.files) {
@@ -356,10 +357,20 @@ function applyManifestAtomicUpgrade({
       if (entry.required) throw new Error(`Missing required staged file for manifest entry: "${rel}"`);
       continue;
     }
+    if (!_testHooks && entry.sha256) {
+      try {
+        assertNoSymlinkRelative(absTarget, rel);
+        const st = fs.lstatSync(destAbs);
+        if (!st.isSymbolicLink() && st.isFile() && st.size === entry.size && computeFileSha256(destAbs) === entry.sha256) {
+          unchangedVerified.push(rel);
+          continue;
+        }
+      } catch {}
+    }
     deployPlan.push({ entry, destAbs, buf });
   }
 
-  const plannedSet = new Set(deployPlan.map((d) => d.entry.path));
+  const plannedSet = new Set([...unchangedVerified, ...deployPlan.map((d) => d.entry.path)]);
   for (const rel of stagedMap.keys()) {
     if (!plannedSet.has(rel) && isProtectedUserPath(rel, protectedPaths) && !preservedProtected.includes(rel)) {
       preservedProtected.push(rel);
@@ -521,11 +532,11 @@ function applyManifestAtomicUpgrade({
     cleanupTemps({ keepRollback: false });
     return {
       ok: true,
-      appliedFiles: deployPlan.map((d) => d.entry.path),
+      appliedFiles: [...unchangedVerified, ...deployPlan.map((d) => d.entry.path)],
       preservedProtected,
       removedObsolete,
       rejectedObsolete,
-      verifiedCount: deployPlan.length,
+      verifiedCount: unchangedVerified.length + deployPlan.length,
     };
   } catch (err) {
     const rollbackResult = rollbackCommitted();

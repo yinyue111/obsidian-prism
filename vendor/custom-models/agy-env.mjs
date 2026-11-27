@@ -387,6 +387,7 @@ export function composeAntigravitySystemPrompt({
   workspaceRoot = '',
   homeDir = os.homedir(),
   enableAgyPrompt = true,
+  includeToolCatalogs = true,
   pinnedSkillNames = [],
 } = {}) {
   const parts = [];
@@ -401,7 +402,9 @@ export function composeAntigravitySystemPrompt({
         '- Read relevant files before editing so target blocks match exact lines.',
         '- Prefer concise, high-signal markdown answers with exact file paths.',
         '- Never expose or modify sensitive credentials (.env, private keys, cloud tokens).',
-        '- If a listed skill matches the user task, call `load_skill` first to read its SKILL.md instructions before acting.',
+        ...(includeToolCatalogs
+          ? ['- If a listed skill matches the user task, call `load_skill` first to read its SKILL.md instructions before acting.']
+          : []),
         '</guidelines>',
       ].join('\n')
     );
@@ -413,20 +416,22 @@ export function composeAntigravitySystemPrompt({
       );
     }
 
-    const skills = discoverAntigravitySkills({ workspaceRoot, homeDir });
-    if (skills.length > 0) {
-      const idxLines = skills.slice(0, 60).map((s) => `- ${s.name}: ${s.description}`);
-      parts.push(
-        `<skills>\nAvailable Antigravity skills (call \`load_skill\` with {"name": "<skill>"} to load full SKILL.md instructions):\n${idxLines.join('\n')}\n</skills>`
-      );
-    }
+    if (includeToolCatalogs) {
+      const skills = discoverAntigravitySkills({ workspaceRoot, homeDir });
+      if (skills.length > 0) {
+        const idxLines = skills.slice(0, 60).map((s) => `- ${s.name}: ${String(s.description || '').slice(0, 160)}`);
+        parts.push(
+          `<skills>\nAvailable Antigravity skills (call \`load_skill\` with {"name": "<skill>"} to load full SKILL.md instructions):\n${idxLines.join('\n')}\n</skills>`
+        );
+      }
 
-    const mcpServers = discoverLocalMcpServers({ homeDir });
-    if (mcpServers.length > 0) {
-      const mcpLines = mcpServers.map((s) => `- ${s.name}: ${s.cachedTools.slice(0, 12).join(', ') || 'stdio MCP'}`);
-      parts.push(
-        `<mcp_servers>\nAvailable local MCP servers (use \`call_mcp_tool\` to list schemas or invoke tools):\n${mcpLines.join('\n')}\n</mcp_servers>`
-      );
+      const mcpServers = discoverLocalMcpServers({ homeDir });
+      if (mcpServers.length > 0) {
+        const mcpLines = mcpServers.map((s) => `- ${s.name}: ${s.cachedTools.slice(0, 12).join(', ') || 'stdio MCP'}`);
+        parts.push(
+          `<mcp_servers>\nAvailable local MCP servers (use \`call_mcp_tool\` to list schemas or invoke tools):\n${mcpLines.join('\n')}\n</mcp_servers>`
+        );
+      }
     }
   }
 

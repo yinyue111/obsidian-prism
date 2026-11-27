@@ -613,7 +613,7 @@ trackedWaitPanels.delete(panel);
       return c.han >= 8;
     }
 
-    if (tl === 'es' || tl === 'fr' || tl === 'de') return false;
+    if (tl === 'es' || tl === 'fr' || tl === 'de' || tl === 'tr') return false;
 
     if (c.lw >= 8 || c.kana >= 6 || c.han >= 6 || hasForeignProseParagraph(prose, tl)) {
       return false;
