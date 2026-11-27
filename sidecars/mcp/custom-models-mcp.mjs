@@ -47,8 +47,8 @@ export const MCP_TOOLS = Object.freeze([
         },
         reasoningEffort: {
           type: 'string',
-          enum: ['off', 'low', 'medium', 'high', 'xhigh'],
-          description: 'Optional thinking effort level override (off, low, medium, high, xhigh).',
+          enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+          description: 'Optional thinking effort level override (off, low, medium, high, xhigh, max).',
         },
         workspaceRoot: {
           type: 'string',
@@ -81,7 +81,7 @@ export const MCP_TOOLS = Object.freeze([
         },
         reasoningEffort: {
           type: 'string',
-          enum: ['off', 'low', 'medium', 'high', 'xhigh'],
+          enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
           description: 'Optional thinking effort override applied to all compared models.',
         },
       },

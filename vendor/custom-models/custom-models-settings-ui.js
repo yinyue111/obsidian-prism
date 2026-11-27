@@ -463,6 +463,7 @@
           ['medium', t.effMed],
           ['high', t.effHigh],
           ['xhigh', t.effXhigh],
+          ['max', 'Max'],
         ]) {
           const opt = mk(doc, 'option', '', txt);
           opt.value = val;

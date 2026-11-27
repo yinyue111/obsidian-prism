@@ -18,8 +18,8 @@ const MAX_IMAGES_PER_MESSAGE = 4;
 const MAX_IMAGE_BASE64_LEN = 3600000; // ~2.6 MB binary
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
-const ANTHROPIC_THINK_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 31999 };
-const GEMINI_THINK_BUDGETS = { off: 0, low: 2048, medium: 8192, high: 16384, xhigh: 24576 };
+const ANTHROPIC_THINK_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 31999, max: 56000 };
+const GEMINI_THINK_BUDGETS = { off: 0, low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 };
 
 function createTimeoutController(timeoutMs, externalSignal = null) {
   const ac = new AbortController();
@@ -244,7 +244,7 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
     if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
     // Anthropic rejects enabling thinking on a tool continuation if an earlier assistant tool_use lacked a signed thinking block
     const thinkBudget = !hasUnsignedToolTurn && normEffort && normEffort !== 'off' ? ANTHROPIC_THINK_BUDGETS[normEffort] : 0;
-    const effectiveMaxTokens = thinkBudget > 0 ? Math.max(maxTokens, thinkBudget + 4096) : maxTokens;
+    const effectiveMaxTokens = thinkBudget > 0 ? Math.max(maxTokens, thinkBudget + 8000) : maxTokens;
     const bodyObj = { model: modelId, max_tokens: effectiveMaxTokens, messages: chatMsgs, stream: true };
     if (thinkBudget > 0) bodyObj.thinking = { type: 'enabled', budget_tokens: thinkBudget };
     if (sysParts.length > 0) bodyObj.system = sysParts.join('\n\n');
@@ -356,8 +356,7 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
   else bodyObj.max_tokens = maxTokens;
 
   if (normEffort && normEffort !== 'off') {
-    const supportsXhigh = /\b(gpt-[56]|codex|o[34])\b/i.test(modelId);
-    bodyObj.reasoning_effort = normEffort === 'xhigh' && !supportsXhigh ? 'high' : normEffort;
+    bodyObj.reasoning_effort = normEffort;
   }
   if (hasTools) {
     bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
@@ -480,16 +479,16 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       signal: tc.signal,
     });
 
-    // Adaptive HTTP 400 fallback: handles max_tokens<->max_completion_tokens swap & xhigh->high->off downgrade
-    for (let retry = 0; !res.ok && res.status === 400 && retry < 2; retry++) {
+    // Adaptive HTTP 400 fallback: handles max_tokens<->max_completion_tokens swap & max->xhigh->high->off downgrade
+    for (let retry = 0; !res.ok && res.status === 400 && retry < 3; retry++) {
       const errTxt = await readErrorSnippet(res);
       let changed = false;
       if (protocol === 'openai-completions' && /max_tokens|max_completion_tokens/i.test(errTxt)) {
         useMaxComp = !useMaxComp;
         changed = true;
       }
-      if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) && curEffort && curEffort !== 'off') {
-        curEffort = activeBody.reasoning_effort === 'xhigh' ? 'high' : null;
+      if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|effort|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) && curEffort && curEffort !== 'off') {
+        curEffort = curEffort === 'max' ? 'xhigh' : curEffort === 'xhigh' ? 'high' : null;
         changed = true;
       }
       if (!changed) throw new Error(`HTTP ${res.status}: ${errTxt}`);

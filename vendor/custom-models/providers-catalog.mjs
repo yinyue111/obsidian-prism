@@ -21,7 +21,7 @@ export const PROTOCOLS = Object.freeze([
 ]);
 const PROTOCOL_SET = new Set(PROTOCOLS);
 
-export const REASONING_EFFORTS = Object.freeze(['off', 'low', 'medium', 'high', 'xhigh']);
+export const REASONING_EFFORTS = Object.freeze(['off', 'low', 'medium', 'high', 'xhigh', 'max']);
 const EFFORT_SET = new Set(REASONING_EFFORTS);
 
 export function normalizeReasoningEffort(raw, fallback = 'high') {

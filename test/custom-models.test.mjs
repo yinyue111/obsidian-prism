@@ -759,6 +759,26 @@ test('CustomModels Phase 3: V1->V2 multi-model Base URL grouping, Thinking Effor
 
     const bt = await svc.handleAction('batch-toggle-models', { providerId: st.providers[0].id, enabled: false });
     assert.equal(bt.providers[0].models.every((m) => m.enabled === false), true);
+
+    // Verify 'max' thinking effort sends reasoning_effort: 'max' and cascades max -> xhigh -> high on HTTP 400
+    const maxAttempts = [];
+    await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5', maxOutputTokens: 64000 },
+      [{ role: 'user', content: 'Solve hard problem' }],
+      {
+        reasoningEffort: 'max',
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          const parsedBody = JSON.parse(init.body);
+          maxAttempts.push(parsedBody.reasoning_effort);
+          if (parsedBody.reasoning_effort === 'max') {
+            return makeJsonResponse({ error: { message: 'Unsupported reasoning_effort: max' } }, 400);
+          }
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"Solved"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.deepEqual(maxAttempts, ['max', 'xhigh']);
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
     fs.rmSync(homeTmp, { recursive: true, force: true });

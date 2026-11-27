@@ -7,7 +7,7 @@
 
   const BINDING_NAME = '__agPrismCustomModelsCall';
   const CTX_LIMIT_STEPS = [8, 16, 4, 0];
-  const EFFORT_KEYS = ['off', 'low', 'medium', 'high', 'xhigh'];
+  const EFFORT_KEYS = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
 
   function createCustomModelsController(ctx = {}) {
     const win = ctx.window || G;
