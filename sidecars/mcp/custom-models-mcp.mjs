@@ -32,7 +32,7 @@ export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'ask_custom_model',
     description:
-      'Delegate a prompt, code review, or reasoning question to a configured third-party custom model in Obsidian Prism and return its response.',
+      'Delegate a prompt, code review, or reasoning question to a configured third-party custom model in Obsidian Prism (supports 5-level Thinking Effort and optional read-only workspace inspection).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -45,13 +45,18 @@ export const MCP_TOOLS = Object.freeze([
           description:
             'Optional custom model ID, displayName, or upstream modelId. Defaults to the currently active enabled custom model.',
         },
+        reasoningEffort: {
+          type: 'string',
+          enum: ['off', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional thinking effort level override (off, low, medium, high, xhigh).',
+        },
+        workspaceRoot: {
+          type: 'string',
+          description: 'Optional workspace directory path to grant read-only file/search/skill inspection.',
+        },
         systemPrompt: {
           type: 'string',
           description: 'Optional system instruction override.',
-        },
-        temperature: {
-          type: 'number',
-          description: 'Optional sampling temperature (0 to 2).',
         },
       },
       required: ['prompt'],
@@ -73,6 +78,11 @@ export const MCP_TOOLS = Object.freeze([
           type: 'array',
           items: { type: 'string' },
           description: 'Optional list of custom model IDs or displayNames (defaults to up to 3 enabled models).',
+        },
+        reasoningEffort: {
+          type: 'string',
+          enum: ['off', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional thinking effort override applied to all compared models.',
         },
       },
       required: ['prompt'],
@@ -98,16 +108,10 @@ function resolveTargetModelEntry(state, query) {
 
 export function createMcpRequestHandler(service = new CustomModelsService()) {
   return async function handleJsonRpcMessage(msg) {
-    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
-      return null;
-    }
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return null;
     const hasId = msg.id !== undefined && msg.id !== null;
     const method = String(msg.method || '');
-
-    // Notifications produce no response
-    if (!hasId) {
-      return null;
-    }
+    if (!hasId) return null;
 
     try {
       if (method === 'initialize') {
@@ -128,11 +132,7 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
       }
 
       if (method === 'tools/list') {
-        return {
-          jsonrpc: '2.0',
-          id: msg.id,
-          result: { tools: MCP_TOOLS },
-        };
+        return { jsonrpc: '2.0', id: msg.id, result: { tools: MCP_TOOLS } };
       }
 
       if (method === 'tools/call') {
@@ -144,9 +144,10 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
           const summary = (state.models || []).map((m) => ({
             id: m.id,
             displayName: m.displayName,
-            provider: m.provider,
+            providerName: m.providerName || m.provider,
             protocol: m.protocol,
             modelId: m.modelId,
+            reasoningEffort: m.reasoningEffort || 'high',
             enabled: m.enabled,
             active: m.id === state.activeModelId,
             ready: Boolean(m.hasApiKey || m.keylessAllowed),
@@ -169,13 +170,18 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
               'No matching enabled custom model found. Configure and enable a model in Obsidian Prism Custom Models Manager first.'
             );
           }
+          const hasWs = Boolean(typeof args.workspaceRoot === 'string' && args.workspaceRoot.trim());
           const res = await service.streamChat({
             id: target.id,
             messages: [{ role: 'user', content: prompt }],
+            reasoningEffort: args.reasoningEffort,
+            workspaceRoot: hasWs ? args.workspaceRoot.trim() : '',
+            enableTools: hasWs,
+            readOnlyToolsOnly: true,
+            useAgyPrompt: hasWs,
             systemPrompt: typeof args.systemPrompt === 'string' ? args.systemPrompt : undefined,
-            temperature: typeof args.temperature === 'number' ? args.temperature : undefined,
           });
-          const header = `[${res.displayName} (${res.modelId}) · ${res.latencyMs}ms]`;
+          const header = `[${res.displayName} (${res.modelId}) · effort=${res.reasoningEffort || 'high'} · ${res.latencyMs}ms]`;
           const thinkBlock = res.reasoning ? `\n<thinking>\n${res.reasoning.trim()}\n</thinking>\n` : '';
           return {
             jsonrpc: '2.0',
@@ -199,14 +205,15 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
           } else {
             targets = enabled.slice(0, 3);
           }
-          if (targets.length === 0) {
-            throw new Error('No ready enabled custom models available for comparison.');
-          }
+          if (targets.length === 0) throw new Error('No ready enabled custom models available for comparison.');
           const settled = await Promise.allSettled(
             targets.map((t) =>
               service.streamChat({
                 id: t.id,
                 messages: [{ role: 'user', content: prompt }],
+                reasoningEffort: args.reasoningEffort,
+                enableTools: false,
+                useAgyPrompt: false,
               })
             )
           );
@@ -221,32 +228,19 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
           return {
             jsonrpc: '2.0',
             id: msg.id,
-            result: {
-              content: [{ type: 'text', text: sections.join('\n\n---\n\n') }],
-            },
+            result: { content: [{ type: 'text', text: sections.join('\n\n---\n\n') }] },
           };
         }
 
-        return {
-          jsonrpc: '2.0',
-          id: msg.id,
-          error: { code: -32601, message: `Unknown tool: ${toolName}` },
-        };
+        return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${toolName}` } };
       }
 
-      return {
-        jsonrpc: '2.0',
-        id: msg.id,
-        error: { code: -32601, message: `Method not found: ${method}` },
-      };
+      return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${method}` } };
     } catch (err) {
       return {
         jsonrpc: '2.0',
         id: msg.id,
-        result: {
-          isError: true,
-          content: [{ type: 'text', text: sanitizeSecretText(err?.message || String(err)) }],
-        },
+        result: { isError: true, content: [{ type: 'text', text: sanitizeSecretText(err?.message || String(err)) }] },
       };
     }
   };
@@ -255,7 +249,7 @@ export function createMcpRequestHandler(service = new CustomModelsService()) {
 export function startStdioMcpServer(service = new CustomModelsService()) {
   const handle = createMcpRequestHandler(service);
   let rawBuf = Buffer.alloc(0);
-  let framingMode = null; // 'header' | 'ndjson'
+  let framingMode = null;
 
   const writeResponse = (obj) => {
     if (!obj) return;
@@ -270,16 +264,8 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
 
   const dispatchParsed = (str) => {
     let msg;
-    try {
-      msg = JSON.parse(str);
-    } catch {
-      return;
-    }
-    Promise.resolve(handle(msg))
-      .then((res) => {
-        if (res) writeResponse(res);
-      })
-      .catch(() => {});
+    try { msg = JSON.parse(str); } catch { return; }
+    Promise.resolve(handle(msg)).then((res) => { if (res) writeResponse(res); }).catch(() => {});
   };
 
   const drainBuffer = () => {
@@ -294,14 +280,12 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
         if (headerEnd < 0) return;
         const headerStr = rawBuf.subarray(0, headerEnd).toString('utf8');
         const m = /Content-Length:\s*(\d+)/i.exec(headerStr);
-        if (!m) {
-          rawBuf = rawBuf.subarray(headerEnd + sepLen);
-          continue;
-        }
+        if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
         const bodyLen = Number(m[1]);
-        if (rawBuf.length < headerEnd + sepLen + bodyLen) return;
-        const bodyStr = rawBuf.subarray(headerEnd + sepLen, headerEnd + sepLen + bodyLen).toString('utf8');
-        rawBuf = rawBuf.subarray(headerEnd + sepLen + bodyLen);
+        const totalNeeded = headerEnd + sepLen + bodyLen;
+        if (rawBuf.length < totalNeeded) return;
+        const bodyStr = rawBuf.subarray(headerEnd + sepLen, totalNeeded).toString('utf8');
+        rawBuf = rawBuf.subarray(totalNeeded);
         dispatchParsed(bodyStr);
       } else {
         if (!framingMode) framingMode = 'ndjson';
@@ -318,16 +302,17 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
     rawBuf = Buffer.concat([rawBuf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
     drainBuffer();
   });
+  process.stdin.on('end', () => process.exit(0));
 }
 
-const isMain = (() => {
+const isDirectEntry = (() => {
   try {
-    return Boolean(process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)));
+    return process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }
 })();
 
-if (isMain) {
+if (isDirectEntry) {
   startStdioMcpServer();
 }

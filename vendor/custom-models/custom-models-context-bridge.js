@@ -64,6 +64,12 @@
     'html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.26);}',
     '.ag-cm-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     '.ag-cm-drawer{position:fixed;top:40px;right:12px;bottom:12px;width:min(480px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:16px;border:1px solid rgba(148,163,184,.22);background:var(--ag-cs-tonal-2,#12141C);color:var(--foreground,#F2F2F5);box-shadow:0 24px 56px rgba(0,0,0,.5);overflow:hidden;}',
+    '.ag-cm-drawer[data-dock="1"]{top:36px;right:0;bottom:0;border-radius:12px 0 0 0;box-shadow:-8px 0 28px rgba(0,0,0,.28);}',
+    '.ag-cm-resize-grip{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;z-index:20;}',
+    '.ag-cm-resize-grip:hover{background:rgba(102,157,246,.35);}',
+    '.ag-cm-img-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}',
+    '.ag-cm-img-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 7px 2px 3px;border-radius:7px;border:1px solid rgba(102,157,246,.35);background:rgba(102,157,246,.1);font-size:11px;cursor:pointer;}',
+    '.ag-cm-img-thumb{width:20px;height:20px;border-radius:4px;object-fit:cover;}',
     'html[data-ag-cs-theme="light"] .ag-cm-drawer{background:#FAF9F6;color:#111827;border-color:rgba(15,23,42,.13);box-shadow:0 18px 48px rgba(15,23,42,.15);}',
     '.ag-cm-drawer[hidden]{display:none!important;}',
     '.ag-cm-dr-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 12px;border-bottom:1px solid rgba(148,163,184,.13);}',
@@ -136,7 +142,7 @@
       addPrompt: '+ 接入第三方服务商与模型...',
       newChat: '新对话',
       emptyHint: '支持 Claude / Codex 风格思考强度调节，自动复用 Antigravity 系统提示词、Skills、本地文件/终端/MCP 工具链，并可同步左侧主会话上下文。',
-      placeholder: '向模型提问、执行代码修改或调用 Skill (Enter 发送，Shift+Enter 换行)...',
+      placeholder: '输入问题，支持 Cmd+V 粘贴截图、输入 / 调 Skill、输入 @ 引用文件 (Enter 发送)...',
       thinking: '思考过程',
       copy: '复制',
       copied: '已复制',
@@ -177,7 +183,7 @@
       addPrompt: '+ Add Provider & Models...',
       newChat: 'New Chat',
       emptyHint: 'Claude/Codex-style Thinking Effort control, Antigravity System Prompt + Skills reuse, workspace file/terminal/MCP tools, and main chat sync.',
-      placeholder: 'Ask, edit files, run commands, or invoke Skills (Enter to send)...',
+      placeholder: 'Ask, paste screenshots (Cmd+V), type / for Skills or @ for files (Enter to send)...',
       thinking: 'Thinking',
       copy: 'Copy',
       copied: 'Copied',
@@ -538,11 +544,98 @@
     }
   }
 
+  function upsertMessageCard(doc, existingCard, msg, copy, callbacks = {}) {
+    const card = existingCard || mk(doc, 'div', 'ag-cm-msg');
+    card.setAttribute('data-role', msg.role);
+
+    if (msg.role === 'user') {
+      card.replaceChildren();
+      if (Array.isArray(msg.images) && msg.images.length > 0) {
+        const imgBar = mk(doc, 'div', 'ag-cm-img-bar');
+        for (const im of msg.images) {
+          const thumb = mk(doc, 'img', 'ag-cm-img-thumb');
+          thumb.src = im.dataUrl || `data:${im.mimeType};base64,${im.data}`;
+          imgBar.appendChild(thumb);
+        }
+        card.appendChild(imgBar);
+      }
+      const txt = mk(doc, 'div', 'ag-cm-text', msg.content || '');
+      card.appendChild(txt);
+      return card;
+    }
+
+    // Incremental in-place DOM patching for assistant messages (preserves <details> fold state!)
+    if (!card.__slots) {
+      const meta = mk(doc, 'div', 'ag-cm-msg-meta');
+      const thinkDet = mk(doc, 'details', 'ag-cm-think');
+      thinkDet.hidden = true;
+      thinkDet.addEventListener('toggle', () => { thinkDet.__userToggled = true; });
+      const thinkSum = mk(doc, 'summary', '', copy.thinking);
+      const thinkBody = mk(doc, 'div', 'ag-cm-think-body', '');
+      thinkDet.appendChild(thinkSum);
+      thinkDet.appendChild(thinkBody);
+
+      const toolsSlot = mk(doc, 'div', '');
+      const contentBox = mk(doc, 'div', 'ag-cm-msg-content');
+      const relaySlot = mk(doc, 'div', '');
+
+      card.appendChild(meta);
+      card.appendChild(thinkDet);
+      card.appendChild(toolsSlot);
+      card.appendChild(contentBox);
+      card.appendChild(relaySlot);
+      card.__slots = { meta, thinkDet, thinkSum, thinkBody, toolsSlot, contentBox, relaySlot };
+    }
+
+    const s = card.__slots;
+    const effTag = msg.effort ? ` · ${copy.effLabels[msg.effort] || msg.effort}` : '';
+    s.meta.replaceChildren();
+    s.meta.appendChild(mk(doc, 'span', '', `${msg.modelLabel || 'Assistant'}${effTag}`));
+    if (msg.latencyMs) s.meta.appendChild(mk(doc, 'span', '', `${msg.latencyMs}ms`));
+
+    if (msg.reasoning) {
+      s.thinkDet.hidden = false;
+      s.thinkSum.textContent = copy.thinking;
+      if (!s.thinkDet.__userToggled) s.thinkDet.open = Boolean(msg.streaming && !msg.content);
+      if (s.thinkBody.textContent !== msg.reasoning) s.thinkBody.textContent = msg.reasoning;
+    } else {
+      s.thinkDet.hidden = true;
+    }
+
+    const toolsSig = JSON.stringify(msg.toolEvents || []);
+    if (s.toolsSlot.__sig !== toolsSig) {
+      s.toolsSlot.__sig = toolsSig;
+      s.toolsSlot.replaceChildren();
+      if (msg.toolEvents?.length) renderToolEvents(doc, s.toolsSlot, msg.toolEvents, copy, callbacks);
+    }
+
+    const dispText = msg.content || (msg.streaming ? '...' : '');
+    if (s.contentBox.__raw !== dispText) {
+      s.contentBox.__raw = dispText;
+      renderFormattedContent(doc, s.contentBox, dispText, copy);
+    }
+
+    s.relaySlot.replaceChildren();
+    if (!msg.streaming && msg.content && !msg.error && typeof callbacks.onRelay === 'function') {
+      const relayBar = mk(doc, 'div', 'ag-cm-relay-bar');
+      const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert);
+      insBtn.type = 'button';
+      insBtn.addEventListener('click', () => callbacks.onRelay(msg.content, false));
+      const execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
+      execBtn.type = 'button';
+      execBtn.addEventListener('click', () => callbacks.onRelay(`${copy.relayPrefix}${msg.content}`, true));
+      relayBar.appendChild(insBtn);
+      relayBar.appendChild(execBtn);
+      s.relaySlot.appendChild(relayBar);
+    }
+    return card;
+  }
+
   const bridgeApi = {
     extractMainConversationSnapshot,
     readMainSelectionText,
     injectIntoHostComposer,
-    ui: { STYLE_ID, CLIENT_CSS, fmt, getCopy, mk, createBrandSvg, renderFormattedContent, renderToolEvents },
+    ui: { STYLE_ID, CLIENT_CSS, fmt, getCopy, mk, createBrandSvg, renderFormattedContent, renderToolEvents, upsertMessageCard },
   };
 
   G.__agPrismCustomModelsContextBridge = bridgeApi;

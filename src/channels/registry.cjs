@@ -378,6 +378,7 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
     label: 'Custom Third-Party Models', configKeys: ['language'],
     files: [
       'vendor/custom-models/custom-models-context-bridge.js',
+      'vendor/custom-models/custom-models-composer-extras.js',
       'vendor/custom-models/custom-models-client.js',
       'vendor/custom-models/custom-models-settings-ui.js',
     ],

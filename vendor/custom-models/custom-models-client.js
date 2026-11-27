@@ -1,4 +1,4 @@
-// Obsidian Prism — Channel 17 Custom Models Client (Claude/Codex Unified Composer, Thinking Effort & AGY Skills)
+// Obsidian Prism — Channel 17 Custom Models Client (Incremental Streaming, Resizable/Docked Split, Multimodal & / @ Mentions)
 // Strict 0 innerHTML / 0 outerHTML (Trusted Types safe).
 (function (root) {
   'use strict';
@@ -9,78 +9,40 @@
   const CTX_LIMIT_STEPS = [8, 16, 4, 0];
   const EFFORT_KEYS = ['off', 'low', 'medium', 'high', 'xhigh'];
 
-  function createRpcBridge(win) {
-    let seq = 1;
-    const pending = new Map();
-    const streamHandlers = new Map();
-
-    const resolve = (id, res) => {
-      const item = pending.get(id);
-      if (!item) return;
-      pending.delete(id); clearTimeout(item.timer); streamHandlers.delete(id);
-      item.resolve(res);
-    };
-    const onChunk = (id, chunk) => {
-      const fn = streamHandlers.get(id);
-      if (typeof fn === 'function') { try { fn(chunk); } catch {} }
-    };
-    const call = (action, payload = {}, opts = {}) =>
-      new Promise((resolvePromise) => {
-        const fn = win[BINDING_NAME] || G[BINDING_NAME];
-        if (typeof fn !== 'function') return resolvePromise({ ok: false, error: 'Custom Models daemon binding offline' });
-        const id = seq++;
-        const timeoutMs = opts.timeoutMs || (action === 'chat-stream' ? 600000 : 30000);
-        if (typeof opts.onChunk === 'function') streamHandlers.set(id, opts.onChunk);
-        const timer = setTimeout(() => {
-          pending.delete(id); streamHandlers.delete(id);
-          resolvePromise({ ok: false, error: 'RPC request timed out' });
-        }, timeoutMs);
-        pending.set(id, { resolve: resolvePromise, timer });
-        try { fn(JSON.stringify({ id, action, payload })); }
-        catch (err) {
-          clearTimeout(timer); pending.delete(id); streamHandlers.delete(id);
-          resolvePromise({ ok: false, error: String(err && err.message ? err.message : err) });
-        }
-      });
-    const dispose = () => {
-      for (const item of pending.values()) { clearTimeout(item.timer); item.resolve({ ok: false, error: 'disposed' }); }
-      pending.clear(); streamHandlers.clear();
-    };
-    win.__agPrismCustomModelsResolve = G.__agPrismCustomModelsResolve = resolve;
-    win.__agPrismCustomModelsOnChunk = G.__agPrismCustomModelsOnChunk = onChunk;
-    return { call, resolve, onChunk, dispose, isOnline: () => typeof (win[BINDING_NAME] || G[BINDING_NAME]) === 'function' };
-  }
-
   function createCustomModelsController(ctx = {}) {
     const win = ctx.window || G;
     const doc = ctx.document || win.document;
     const cb = win.__agPrismCustomModelsContextBridge || G.__agPrismCustomModelsContextBridge;
-    if (!doc || !cb || !cb.ui) return null;
-    const { STYLE_ID, CLIENT_CSS, fmt, getCopy, mk, createBrandSvg, renderFormattedContent, renderToolEvents } = cb.ui;
+    const ex = win.__agPrismCustomModelsComposerExtras || G.__agPrismCustomModelsComposerExtras || null;
+    if (!doc || !cb || !cb.ui || !ex?.createRpcBridge) return null;
+    const { STYLE_ID, CLIENT_CSS, fmt, getCopy, mk, createBrandSvg, upsertMessageCard } = cb.ui;
 
-    const bridge = createRpcBridge(win);
-    win.__agPrismCustomModelsBridge = bridge;
-    G.__agPrismCustomModelsBridge = bridge;
+    const bridge = ex.createRpcBridge(win, BINDING_NAME);
+    win.__agPrismCustomModelsBridge = G.__agPrismCustomModelsBridge = bridge;
+    const sessionVault = ex?.createSessionVault ? ex.createSessionVault(win) : null;
 
     let destroyed = false;
     let state = { activeModelId: '', providers: [], models: [], presets: [], protocols: [] };
-    let messages = [];
+    let activeThreadKey = 'global';
+    let messages = sessionVault ? sessionVault.load('global') : [];
     let activeStreamId = '';
     let hostSyncLimitIdx = 0;
     let useAgyPrompt = true;
-    let writeMode = 'confirm'; // 'confirm' | 'auto'
+    let writeMode = 'confirm';
     let currentEffort = 'high';
     let explicitWorkspace = '';
     let resolvedWorkspace = '';
     let lastProbedCascadeId = '';
     let availableSkills = [];
     let pinnedSkills = [];
+    let pendingImages = [];
     let liveSelection = '';
     let attachedQuote = '';
-    let openPopoverKind = ''; // '' | 'model' | 'effort' | 'skill'
+    let openPopoverKind = '';
+    let activeTrigger = null;
 
-    let drawerEl = null, drawerBodyEl = null, drawerTaEl = null, drawerSendBtn = null;
-    let wsBtnEl = null, agyChipEl = null, ctxChipEl = null, skillBtnEl = null, quoteChipEl = null;
+    let drawerEl = null, dockCtl = null, dockBtnEl = null, drawerBodyEl = null, drawerTaEl = null, drawerSendBtn = null;
+    let wsBtnEl = null, agyChipEl = null, ctxChipEl = null, skillBtnEl = null, quoteChipEl = null, imgBarEl = null;
     let pinnedSkillsWrap = null, modelPillBtn = null, effortPillBtn = null, modePillBtn = null, popoverEl = null;
     let observer = null, syncScheduled = false;
 
@@ -101,16 +63,17 @@
       return enabled.find((m) => m.id === state.activeModelId) || enabled[0] || null;
     };
 
+    const isScrolledNearBottom = () =>
+      !drawerBodyEl || drawerBodyEl.scrollHeight - drawerBodyEl.scrollTop - (drawerBodyEl.clientHeight || 400) < 68;
+
     function openManagerModal(editId) {
       closePopover();
-      const ui = win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi;
-      ui?.openModal?.({ state, editId: editId || '' });
+      (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.openModal?.({ state, editId: editId || '' });
     }
 
     function closeHostModelDropdown() {
       try {
-        const panel = doc.querySelector('[data-testid="model-selector-panel"]');
-        if (panel && typeof win.KeyboardEvent === 'function') {
+        if (doc.querySelector('[data-testid="model-selector-panel"]') && typeof win.KeyboardEvent === 'function') {
           doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         }
       } catch {}
@@ -121,12 +84,21 @@
       return cb.extractMainConversationSnapshot(doc, win, Math.max(limit, 1));
     }
 
+    function syncThreadForCascade(cascadeId) {
+      if (!sessionVault || activeStreamId) return;
+      const nextKey = cascadeId || 'global';
+      if (nextKey === activeThreadKey) return;
+      sessionVault.save(activeThreadKey, messages);
+      activeThreadKey = nextKey;
+      messages = sessionVault.load(activeThreadKey);
+      renderAllMessages();
+    }
+
     async function refreshEnvAndWorkspace(force = false) {
-      if (!bridge.isOnline()) return;
       const snap = getHostSnapshot();
-      if (!force && resolvedWorkspace && snap.cascadeId === lastProbedCascadeId && availableSkills.length > 0 && !explicitWorkspace) {
-        return;
-      }
+      syncThreadForCascade(snap.cascadeId);
+      if (!bridge.isOnline()) return;
+      if (!force && resolvedWorkspace && snap.cascadeId === lastProbedCascadeId && availableSkills.length > 0 && !explicitWorkspace) return;
       lastProbedCascadeId = snap.cascadeId;
       const res = await bridge.call('list-skills', {
         explicitWorkspace,
@@ -142,24 +114,69 @@
 
     function closePopover() {
       openPopoverKind = '';
+      activeTrigger = null;
       if (popoverEl) popoverEl.hidden = true;
+    }
+
+    async function openTriggerAutocomplete(trigger) {
+      if (!popoverEl || !trigger) return;
+      activeTrigger = trigger;
+      openPopoverKind = `trigger-${trigger.kind}`;
+      popoverEl.replaceChildren();
+
+      if (trigger.kind === 'skill') {
+        const q = trigger.query.toLowerCase();
+        const matches = availableSkills.filter((s) => !q || s.name.toLowerCase().includes(q)).slice(0, 12);
+        if (matches.length === 0) return closePopover();
+        for (const s of matches) {
+          const it = mk(doc, 'button', 'ag-cm-pop-item');
+          it.type = 'button';
+          it.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `/${s.name}`));
+          it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', s.source));
+          it.addEventListener('click', () => {
+            if (!pinnedSkills.includes(s.name) && pinnedSkills.length < 3) pinnedSkills = [...pinnedSkills, s.name];
+            ex?.replaceComposerTrigger?.(drawerTaEl, trigger, '');
+            closePopover();
+            syncComposerControls();
+          });
+          popoverEl.appendChild(it);
+        }
+        popoverEl.hidden = false;
+      } else if (trigger.kind === 'file') {
+        const snap = getHostSnapshot();
+        const res = await bridge.call('quick-files', {
+          explicitWorkspace: explicitWorkspace || resolvedWorkspace,
+          candidateWorkspace: snap.candidateWorkspace,
+          cascadeId: snap.cascadeId,
+          query: trigger.query,
+        });
+        const files = res?.files || [];
+        if (files.length === 0 || activeTrigger !== trigger) return closePopover();
+        for (const rel of files.slice(0, 14)) {
+          const it = mk(doc, 'button', 'ag-cm-pop-item', `@${rel}`);
+          it.type = 'button';
+          it.addEventListener('click', () => {
+            ex?.replaceComposerTrigger?.(drawerTaEl, trigger, `\`${rel}\` `);
+            closePopover();
+          });
+          popoverEl.appendChild(it);
+        }
+        popoverEl.hidden = false;
+      }
     }
 
     function openPopover(kind) {
       if (!popoverEl) return;
-      if (openPopoverKind === kind && !popoverEl.hidden) {
-        closePopover();
-        return;
-      }
+      if (openPopoverKind === kind && !popoverEl.hidden) return closePopover();
       openPopoverKind = kind;
+      activeTrigger = null;
       popoverEl.replaceChildren();
       const copy = getCopy(doc);
 
       if (kind === 'model') {
         const active = getActiveModel();
-        const enabled = getEnabledModels();
         const groups = new Map();
-        for (const m of enabled) {
+        for (const m of getEnabledModels()) {
           const gName = m.providerName || m.provider || 'Models';
           if (!groups.has(gName)) groups.set(gName, []);
           groups.get(gName).push(m);
@@ -214,7 +231,6 @@
         searchInp.placeholder = copy.skillSearchPh;
         searchInp.style.minHeight = '28px';
         searchInp.style.padding = '4px 8px';
-        searchInp.style.borderBottom = '1px solid rgba(148,163,184,.18)';
         const listWrap = mk(doc, 'div', '');
         const renderSkills = () => {
           listWrap.replaceChildren();
@@ -242,7 +258,6 @@
         popoverEl.appendChild(listWrap);
         renderSkills();
       }
-
       popoverEl.hidden = false;
     }
 
@@ -263,18 +278,19 @@
         agyChipEl.textContent = useAgyPrompt ? fmt(copy.agyOn, [availableSkills.length]) : copy.agyOff;
         agyChipEl.setAttribute('data-on', useAgyPrompt ? '1' : '0');
       }
+      if (dockBtnEl && dockCtl) {
+        dockBtnEl.setAttribute('data-on', dockCtl.isDocked() ? '1' : '0');
+      }
       if (ctxChipEl) {
         ctxChipEl.textContent = limit > 0 ? fmt(copy.ctxOn, [limit, snap.turns.length]) : copy.ctxOff;
         ctxChipEl.setAttribute('data-on', limit > 0 ? '1' : '0');
       }
       if (quoteChipEl) {
         if (attachedQuote) {
-          quoteChipEl.hidden = false;
-          quoteChipEl.setAttribute('data-on', '1');
+          quoteChipEl.hidden = false; quoteChipEl.setAttribute('data-on', '1');
           quoteChipEl.textContent = fmt(copy.quotedTag, [attachedQuote.length]);
         } else if (liveSelection) {
-          quoteChipEl.hidden = false;
-          quoteChipEl.setAttribute('data-on', '0');
+          quoteChipEl.hidden = false; quoteChipEl.setAttribute('data-on', '0');
           quoteChipEl.textContent = fmt(copy.quoteSel, [liveSelection.length]);
         } else {
           quoteChipEl.hidden = true;
@@ -284,14 +300,23 @@
         pinnedSkillsWrap.replaceChildren();
         for (const sName of pinnedSkills) {
           const c = mk(doc, 'button', 'ag-cm-chip', `/${sName} ×`);
-          c.type = 'button';
-          c.setAttribute('data-on', '1');
-          c.addEventListener('click', () => {
-            pinnedSkills = pinnedSkills.filter((x) => x !== sName);
-            syncComposerControls();
-          });
+          c.type = 'button'; c.setAttribute('data-on', '1');
+          c.addEventListener('click', () => { pinnedSkills = pinnedSkills.filter((x) => x !== sName); syncComposerControls(); });
           pinnedSkillsWrap.appendChild(c);
         }
+      }
+      if (imgBarEl) {
+        imgBarEl.replaceChildren();
+        imgBarEl.hidden = pendingImages.length === 0;
+        pendingImages.forEach((im, idx) => {
+          const chip = mk(doc, 'span', 'ag-cm-img-chip');
+          const thumb = mk(doc, 'img', 'ag-cm-img-thumb');
+          thumb.src = im.dataUrl;
+          chip.appendChild(thumb);
+          chip.appendChild(mk(doc, 'span', '', '×'));
+          chip.addEventListener('click', () => { pendingImages.splice(idx, 1); syncComposerControls(); });
+          imgBarEl.appendChild(chip);
+        });
       }
       if (modelPillBtn) {
         modelPillBtn.replaceChildren();
@@ -299,13 +324,50 @@
         modelPillBtn.appendChild(mk(doc, 'span', 'ag-cm-pill-txt', active ? active.displayName : copy.noModels));
         modelPillBtn.appendChild(mk(doc, 'span', '', '▾'));
       }
-      if (effortPillBtn) {
-        effortPillBtn.textContent = `${copy.effLabels[currentEffort] || currentEffort} ▾`;
-      }
+      if (effortPillBtn) effortPillBtn.textContent = `${copy.effLabels[currentEffort] || currentEffort} ▾`;
       if (modePillBtn) {
         modePillBtn.textContent = writeMode === 'auto' ? `⚡ ${copy.modeAuto}` : `🛡 ${copy.modeConfirm}`;
         modePillBtn.setAttribute('data-on', writeMode === 'auto' ? '1' : '0');
       }
+    }
+
+    const cardCallbacks = () => ({
+      onApprove: (ev, approved) => { void bridge.call('approve-tool', { approvalId: ev.approvalId, approved }); },
+      onUndo: async (ev) => {
+        const r = await bridge.call('undo-edit', { undoId: ev.undoId });
+        if (r && r.ok) { ev.undone = true; renderAllMessages(); sessionVault?.save(activeThreadKey, messages); }
+      },
+      onRelay: (txt) => { cb.injectIntoHostComposer(doc, win, txt); },
+    });
+
+    function renderAllMessages() {
+      if (!drawerBodyEl) return;
+      const copy = getCopy(doc);
+      drawerBodyEl.replaceChildren();
+      if (messages.length === 0) {
+        drawerBodyEl.appendChild(mk(doc, 'div', 'ag-cm-empty', copy.emptyHint));
+        return;
+      }
+      const cbs = cardCallbacks();
+      for (const msg of messages) {
+        const card = upsertMessageCard(doc, null, msg, copy, cbs);
+        msg.__domCard = card;
+        drawerBodyEl.appendChild(card);
+      }
+      drawerBodyEl.scrollTop = drawerBodyEl.scrollHeight;
+    }
+
+    function patchMessageInPlace(msg) {
+      if (!drawerBodyEl) return;
+      const stickBottom = isScrolledNearBottom();
+      const copy = getCopy(doc);
+      if (msg.__domCard && msg.__domCard.parentElement === drawerBodyEl) {
+        upsertMessageCard(doc, msg.__domCard, msg, copy, cardCallbacks());
+      } else {
+        renderAllMessages();
+        return;
+      }
+      if (stickBottom) drawerBodyEl.scrollTop = drawerBodyEl.scrollHeight;
     }
 
     function ensureDrawer() {
@@ -316,19 +378,12 @@
       drawerEl.setAttribute('data-testid', 'prism-custom-models-drawer');
       drawerEl.hidden = true;
 
-      // Minimalist Claude/Codex Header
+      if (ex?.attachDrawerResizeAndDock) dockCtl = ex.attachDrawerResizeAndDock(doc, win, drawerEl, mk);
+
       const hd = mk(doc, 'div', 'ag-cm-dr-hd');
       const hdLeft = mk(doc, 'div', 'ag-cm-hd-left');
       wsBtnEl = mk(doc, 'button', 'ag-cm-chip', copy.wsUnset);
       wsBtnEl.type = 'button';
-      wsBtnEl.addEventListener('click', () => {
-        if (typeof win.prompt !== 'function') return;
-        const val = win.prompt(copy.wsPrompt, explicitWorkspace || resolvedWorkspace || '');
-        if (val !== null) {
-          explicitWorkspace = val.trim();
-          void refreshEnvAndWorkspace(true);
-        }
-      });
       agyChipEl = mk(doc, 'button', 'ag-cm-chip', '');
       agyChipEl.type = 'button';
       agyChipEl.addEventListener('click', () => { useAgyPrompt = !useAgyPrompt; syncComposerControls(); });
@@ -336,15 +391,25 @@
       hdLeft.appendChild(agyChipEl);
 
       const hdRight = mk(doc, 'div', 'ag-cm-hd-right');
+      dockBtnEl = mk(doc, 'button', 'ag-cm-chip', '◫');
+      dockBtnEl.type = 'button';
+      dockBtnEl.title = 'Toggle Split / Floating Mode';
+      dockBtnEl.addEventListener('click', () => { dockCtl?.toggleDocked?.(); syncComposerControls(); });
+
       const clrBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.newChat);
       clrBtn.type = 'button';
-      clrBtn.addEventListener('click', () => { messages = []; renderDrawerMessages(); });
+      clrBtn.addEventListener('click', () => {
+        messages = [];
+        sessionVault?.clear(activeThreadKey);
+        renderAllMessages();
+      });
       const mgrBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.manage);
       mgrBtn.type = 'button';
       mgrBtn.addEventListener('click', () => openManagerModal(state.activeModelId));
       const closeBtn = mk(doc, 'button', 'ag-cm-icon-btn', '✕');
       closeBtn.type = 'button';
-      closeBtn.addEventListener('click', () => { closePopover(); drawerEl.hidden = true; });
+      closeBtn.addEventListener('click', () => { closePopover(); drawerEl.hidden = true; dockCtl?.syncVisibility?.(); });
+      hdRight.appendChild(dockBtnEl);
       hdRight.appendChild(clrBtn);
       hdRight.appendChild(mgrBtn);
       hdRight.appendChild(closeBtn);
@@ -354,7 +419,6 @@
       drawerBodyEl = mk(doc, 'div', 'ag-cm-dr-body');
       drawerBodyEl.addEventListener('click', () => closePopover());
 
-      // Unified Claude / Codex Bottom Composer Card
       const compWrap = mk(doc, 'div', 'ag-cm-comp-wrap');
       popoverEl = mk(doc, 'div', 'ag-cm-pop');
       popoverEl.hidden = true;
@@ -364,17 +428,28 @@
 
       ctxChipEl = mk(doc, 'button', 'ag-cm-chip', '');
       ctxChipEl.type = 'button';
-      ctxChipEl.addEventListener('click', () => {
-        hostSyncLimitIdx = (hostSyncLimitIdx + 1) % CTX_LIMIT_STEPS.length;
-        syncComposerControls();
-      });
+      ctxChipEl.addEventListener('click', () => { hostSyncLimitIdx = (hostSyncLimitIdx + 1) % CTX_LIMIT_STEPS.length; syncComposerControls(); });
 
       skillBtnEl = mk(doc, 'button', 'ag-cm-chip', copy.pickSkill);
       skillBtnEl.type = 'button';
       skillBtnEl.addEventListener('click', () => openPopover('skill'));
 
-      pinnedSkillsWrap = mk(doc, 'span', 'ag-cm-hd-left');
+      const fileInp = mk(doc, 'input');
+      fileInp.type = 'file';
+      fileInp.accept = 'image/png,image/jpeg,image/webp,image/gif';
+      fileInp.multiple = true;
+      fileInp.hidden = true;
+      fileInp.addEventListener('change', () => {
+        ex?.extractImagesFromFiles?.(fileInp.files, (im) => {
+          if (pendingImages.length < 4) { pendingImages.push(im); syncComposerControls(); }
+        });
+        fileInp.value = '';
+      });
+      const imgPickBtn = mk(doc, 'button', 'ag-cm-chip', '+Img');
+      imgPickBtn.type = 'button';
+      imgPickBtn.addEventListener('click', () => fileInp.click());
 
+      pinnedSkillsWrap = mk(doc, 'span', 'ag-cm-hd-left');
       quoteChipEl = mk(doc, 'button', 'ag-cm-chip', '');
       quoteChipEl.type = 'button';
       quoteChipEl.hidden = true;
@@ -386,12 +461,26 @@
 
       ctxBar.appendChild(ctxChipEl);
       ctxBar.appendChild(skillBtnEl);
+      ctxBar.appendChild(imgPickBtn);
+      ctxBar.appendChild(fileInp);
       ctxBar.appendChild(pinnedSkillsWrap);
       ctxBar.appendChild(quoteChipEl);
 
+      imgBarEl = mk(doc, 'div', 'ag-cm-img-bar');
+      imgBarEl.hidden = true;
+
       drawerTaEl = mk(doc, 'textarea', 'ag-cm-ta');
       drawerTaEl.placeholder = copy.placeholder;
-      drawerTaEl.addEventListener('focus', () => closePopover());
+      drawerTaEl.addEventListener('paste', (ev) => {
+        if (ex?.handlePasteImages?.(ev, (im) => { if (pendingImages.length < 4) { pendingImages.push(im); syncComposerControls(); } })) {
+          ev.preventDefault?.();
+        }
+      });
+      drawerTaEl.addEventListener('input', () => {
+        const trig = ex?.detectComposerTrigger?.(drawerTaEl);
+        if (trig) void openTriggerAutocomplete(trig);
+        else if (openPopoverKind.startsWith('trigger-')) closePopover();
+      });
       drawerTaEl.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
           ev.preventDefault();
@@ -414,10 +503,7 @@
 
       modePillBtn = mk(doc, 'button', 'ag-cm-chip');
       modePillBtn.type = 'button';
-      modePillBtn.addEventListener('click', () => {
-        writeMode = writeMode === 'confirm' ? 'auto' : 'confirm';
-        syncComposerControls();
-      });
+      modePillBtn.addEventListener('click', () => { writeMode = writeMode === 'confirm' ? 'auto' : 'confirm'; syncComposerControls(); });
 
       barLeft.appendChild(modelPillBtn);
       barLeft.appendChild(effortPillBtn);
@@ -431,6 +517,7 @@
       compBar.appendChild(drawerSendBtn);
 
       compBox.appendChild(ctxBar);
+      compBox.appendChild(imgBarEl);
       compBox.appendChild(drawerTaEl);
       compBox.appendChild(compBar);
       compWrap.appendChild(popoverEl);
@@ -442,67 +529,9 @@
       (doc.body || doc.documentElement).appendChild(drawerEl);
 
       syncComposerControls();
-      renderDrawerMessages();
+      renderAllMessages();
       void refreshEnvAndWorkspace(false);
       return drawerEl;
-    }
-
-    function renderDrawerMessages() {
-      if (!drawerBodyEl) return;
-      const copy = getCopy(doc);
-      drawerBodyEl.replaceChildren();
-      if (messages.length === 0) {
-        drawerBodyEl.appendChild(mk(doc, 'div', 'ag-cm-empty', copy.emptyHint));
-        return;
-      }
-      for (const msg of messages) {
-        const card = mk(doc, 'div', 'ag-cm-msg');
-        card.setAttribute('data-role', msg.role);
-        if (msg.role === 'assistant') {
-          const meta = mk(doc, 'div', 'ag-cm-msg-meta');
-          const effTag = msg.effort ? ` · ${copy.effLabels[msg.effort] || msg.effort}` : '';
-          meta.appendChild(mk(doc, 'span', '', `${msg.modelLabel || 'Assistant'}${effTag}`));
-          if (msg.latencyMs) meta.appendChild(mk(doc, 'span', '', `${msg.latencyMs}ms`));
-          card.appendChild(meta);
-        }
-
-        if (msg.reasoning) {
-          const det = mk(doc, 'details', 'ag-cm-think');
-          if (msg.streaming && !msg.content) det.open = true;
-          det.appendChild(mk(doc, 'summary', '', copy.thinking));
-          det.appendChild(mk(doc, 'div', 'ag-cm-think-body', msg.reasoning));
-          card.appendChild(det);
-        }
-
-        if (msg.toolEvents?.length) {
-          renderToolEvents(doc, card, msg.toolEvents, copy, {
-            onApprove: (ev, approved) => { void bridge.call('approve-tool', { approvalId: ev.approvalId, approved }); },
-            onUndo: async (ev) => {
-              const r = await bridge.call('undo-edit', { undoId: ev.undoId });
-              if (r && r.ok) { ev.undone = true; renderDrawerMessages(); }
-            },
-          });
-        }
-
-        const contentBox = mk(doc, 'div', 'ag-cm-msg-content');
-        renderFormattedContent(doc, contentBox, msg.content || (msg.streaming ? '...' : ''), copy);
-        card.appendChild(contentBox);
-
-        if (msg.role === 'assistant' && !msg.streaming && msg.content && !msg.error) {
-          const relayBar = mk(doc, 'div', 'ag-cm-relay-bar');
-          const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert);
-          insBtn.type = 'button';
-          insBtn.addEventListener('click', () => { cb.injectIntoHostComposer(doc, win, msg.content); });
-          const execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
-          execBtn.type = 'button';
-          execBtn.addEventListener('click', () => { cb.injectIntoHostComposer(doc, win, `${copy.relayPrefix}${msg.content}`); });
-          relayBar.appendChild(insBtn);
-          relayBar.appendChild(execBtn);
-          card.appendChild(relayBar);
-        }
-        drawerBodyEl.appendChild(card);
-      }
-      drawerBodyEl.scrollTop = drawerBodyEl.scrollHeight;
     }
 
     async function handleSendOrStop() {
@@ -516,29 +545,38 @@
         return;
       }
       const active = getActiveModel();
-      if (!active) { openManagerModal(''); return; }
+      if (!active) return openManagerModal('');
       const text = String(drawerTaEl?.value || '').trim();
-      if (!text) return;
+      if (!text && pendingImages.length === 0) return;
       drawerTaEl.value = '';
 
       const limit = CTX_LIMIT_STEPS[hostSyncLimitIdx];
       const hostSnap = getHostSnapshot();
       const quoteSnap = attachedQuote;
       const skillsSnap = [...pinnedSkills];
+      const imgsSnap = pendingImages.splice(0, pendingImages.length);
       attachedQuote = '';
       syncComposerControls();
 
-      messages.push({ role: 'user', content: text });
+      messages.push({ role: 'user', content: text || '(Attached image)', images: imgsSnap });
       const assistantMsg = { role: 'assistant', modelLabel: active.displayName, effort: currentEffort, content: '', reasoning: '', toolEvents: [], streaming: true };
       messages.push(assistantMsg);
-      renderDrawerMessages();
+      renderAllMessages();
 
       const streamId = `cm-${Date.now()}`;
       activeStreamId = streamId;
       drawerSendBtn.textContent = '■';
       drawerSendBtn.setAttribute('data-stop', 'true');
 
-      const historyPayload = messages.slice(0, -1).filter((m) => m.content && !m.error).map((m) => ({ role: m.role, content: m.content }));
+      const historyPayload = messages
+        .slice(0, -1)
+        .filter((m) => (m.content || m.images?.length) && !m.error)
+        .map((m) => ({
+          role: m.role,
+          content: m.content,
+          images: m.images?.map((im) => ({ mimeType: im.mimeType, data: im.data })),
+        }));
+
       const res = await bridge.call(
         'chat-stream',
         {
@@ -553,7 +591,7 @@
             if (typeof chunk.content === 'string') assistantMsg.content = chunk.content;
             if (typeof chunk.reasoning === 'string') assistantMsg.reasoning = chunk.reasoning;
             if (Array.isArray(chunk.toolEvents)) assistantMsg.toolEvents = chunk.toolEvents;
-            renderDrawerMessages();
+            patchMessageInPlace(assistantMsg);
           },
         }
       );
@@ -572,8 +610,9 @@
       }
       drawerSendBtn.textContent = '↑';
       drawerSendBtn.removeAttribute('data-stop');
+      patchMessageInPlace(assistantMsg);
+      sessionVault?.save(activeThreadKey, messages);
       syncComposerControls();
-      renderDrawerMessages();
     }
 
     function openDrawerWithModel(modelId) {
@@ -586,6 +625,7 @@
       ensureDrawer();
       syncPillUI();
       drawerEl.hidden = false;
+      dockCtl?.syncVisibility?.();
       void refreshEnvAndWorkspace(false);
       syncComposerControls();
       try { drawerTaEl?.focus?.(); } catch {}
@@ -593,9 +633,7 @@
 
     function syncDropdownPanel() {
       if (destroyed) return;
-      const panel =
-        doc.querySelector?.('[data-testid="model-selector-panel"]') ||
-        doc.querySelector?.('[role="listbox"][aria-label*="model" i], .agy-fastpick');
+      const panel = doc.querySelector?.('[data-testid="model-selector-panel"]') || doc.querySelector?.('[role="listbox"][aria-label*="model" i], .agy-fastpick');
       if (!panel) return;
       const copy = getCopy(doc);
       let sec = panel.querySelector?.('[data-testid="prism-custom-models-dropdown-sec"]');
@@ -615,10 +653,7 @@
       const mgrBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.manage);
       mgrBtn.type = 'button';
       mgrBtn.setAttribute('data-testid', 'prism-custom-models-manage-btn');
-      mgrBtn.addEventListener('click', (ev) => {
-        ev.preventDefault(); ev.stopPropagation();
-        closeHostModelDropdown(); openManagerModal(state.activeModelId);
-      });
+      mgrBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHostModelDropdown(); openManagerModal(state.activeModelId); });
       head.appendChild(mgrBtn);
       sec.appendChild(head);
 
@@ -628,10 +663,7 @@
         emptyBtn.setAttribute('data-testid', 'prism-custom-models-add-row');
         emptyBtn.appendChild(createBrandSvg(doc, 'custom', 14));
         emptyBtn.appendChild(mk(doc, 'span', 'ag-cm-dd-name', copy.addPrompt));
-        emptyBtn.addEventListener('click', (ev) => {
-          ev.preventDefault(); ev.stopPropagation();
-          closeHostModelDropdown(); openManagerModal('');
-        });
+        emptyBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHostModelDropdown(); openManagerModal(''); });
         sec.appendChild(emptyBtn);
         return;
       }
@@ -639,17 +671,12 @@
       const active = getActiveModel();
       for (const m of enabled) {
         const row = mk(doc, 'button', 'ag-cm-dd-row');
-        row.type = 'button';
-        row.setAttribute('role', 'menuitem');
-        row.setAttribute('data-custom-model-id', m.id);
+        row.type = 'button'; row.setAttribute('role', 'menuitem'); row.setAttribute('data-custom-model-id', m.id);
         if (active && active.id === m.id) row.setAttribute('data-active', 'true');
         row.appendChild(createBrandSvg(doc, m.brand || 'custom', 14));
         row.appendChild(mk(doc, 'span', 'ag-cm-dd-name', m.displayName));
         row.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', m.providerName || m.provider));
-        row.addEventListener('click', (ev) => {
-          ev.preventDefault(); ev.stopPropagation();
-          closeHostModelDropdown(); openDrawerWithModel(m.id);
-        });
+        row.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHostModelDropdown(); openDrawerWithModel(m.id); });
         sec.appendChild(row);
       }
     }
@@ -659,31 +686,19 @@
       const enabled = getEnabledModels();
       const existingPill = doc.querySelector?.('[data-testid="prism-custom-model-pill"]');
       if (enabled.length === 0) { existingPill?.remove?.(); return; }
-      const footer =
-        doc.querySelector?.('[data-testid="composer-footer"]') ||
-        doc.querySelector?.('[data-testid="agent-input-footer"]') ||
-        doc.querySelector?.('.agy-composer-footer');
+      const footer = doc.querySelector?.('[data-testid="composer-footer"]') || doc.querySelector?.('[data-testid="agent-input-footer"]') || doc.querySelector?.('.agy-composer-footer');
       if (!footer) return;
       const active = getActiveModel();
       let pill = existingPill;
       if (!pill) {
         pill = mk(doc, 'button', 'ag-cm-pill');
-        pill.type = 'button';
-        pill.setAttribute('data-testid', 'prism-custom-model-pill');
+        pill.type = 'button'; pill.setAttribute('data-testid', 'prism-custom-model-pill');
         pill.addEventListener('click', (ev) => {
           ev.preventDefault(); ev.stopPropagation();
-          ensureDrawer();
-          drawerEl.hidden = !drawerEl.hidden;
-          if (!drawerEl.hidden) {
-            void refreshEnvAndWorkspace(false);
-            syncComposerControls();
-            try { drawerTaEl?.focus?.(); } catch {}
-          }
+          ensureDrawer(); drawerEl.hidden = !drawerEl.hidden; dockCtl?.syncVisibility?.();
+          if (!drawerEl.hidden) { void refreshEnvAndWorkspace(false); syncComposerControls(); try { drawerTaEl?.focus?.(); } catch {} }
         });
-        pill.addEventListener('contextmenu', (ev) => {
-          ev.preventDefault(); ev.stopPropagation();
-          openManagerModal(state.activeModelId);
-        });
+        pill.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openManagerModal(state.activeModelId); });
         footer.appendChild(pill);
       }
       const sig = `${active?.id || ''}:${active?.displayName || ''}:${active?.brand || ''}`;
@@ -701,12 +716,8 @@
       const run = () => {
         syncScheduled = false;
         if (destroyed) return;
-        syncDropdownPanel();
-        syncPillUI();
-        if (drawerEl && !drawerEl.hidden) {
-          syncComposerControls();
-          void refreshEnvAndWorkspace(false);
-        }
+        syncDropdownPanel(); syncPillUI();
+        if (drawerEl && !drawerEl.hidden) { syncComposerControls(); void refreshEnvAndWorkspace(false); }
         const sec = doc.getElementById?.('ag-cs-settings-sec') || doc.getElementById?.('ag-prism-settings-sec');
         if (sec) (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.mountInSettingsSection?.(sec, { state });
       };
@@ -723,8 +734,7 @@
       if (Array.isArray(nextState.protocols) && nextState.protocols.length > 0) state.protocols = nextState.protocols;
       const active = getActiveModel();
       if (active?.reasoningEffort) currentEffort = active.reasoningEffort;
-      syncComposerControls();
-      scheduleDomSync();
+      syncComposerControls(); scheduleDomSync();
       (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.onStateUpdated?.(state);
     }
 
@@ -738,7 +748,7 @@
     const onGlobalKeyDown = (ev) => {
       if (ev.key === 'Escape') {
         if (openPopoverKind) closePopover();
-        else if (drawerEl && !drawerEl.hidden) drawerEl.hidden = true;
+        else if (drawerEl && !drawerEl.hidden) { drawerEl.hidden = true; dockCtl?.syncVisibility?.(); }
       }
     };
     const onSelectionChange = () => {
@@ -768,6 +778,7 @@
         destroyed = true;
         try { observer?.disconnect?.(); } catch {}
         observer = null;
+        dockCtl?.cleanup?.();
         doc.removeEventListener?.('keydown', onGlobalKeyDown);
         doc.removeEventListener?.('selectionchange', onSelectionChange);
         bridge.dispose();

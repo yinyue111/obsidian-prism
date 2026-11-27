@@ -432,7 +432,7 @@ const CUSTOM_MODELS_REMOVE_EXPRESSION = `(() => {
   try { document.getElementById?.('ag-prism-custom-models-css')?.remove?.(); } catch {}
   try { document.getElementById?.('ag-prism-custom-models-ui-css')?.remove?.(); } catch {}
   try { document.querySelectorAll?.('[data-ag-prism-cm-owned="1"]')?.forEach?.((n) => n.remove()); } catch {}
-  for (const k of ['__agPrismCustomModels', '__agPrismCustomModelsFactory', '__agPrismCustomModelsContextBridge', '__agPrismCustomModelsSettingsUi', '__prismMountCustomModelsUi', '__agPrismCustomModelsBridge', '__agPrismCustomModelsResolve', '__agPrismCustomModelsOnChunk']) {
+  for (const k of ['__agPrismCustomModels', '__agPrismCustomModelsFactory', '__agPrismCustomModelsContextBridge', '__agPrismCustomModelsComposerExtras', '__agPrismCustomModelsSettingsUi', '__prismMountCustomModelsUi', '__agPrismCustomModelsBridge', '__agPrismCustomModelsResolve', '__agPrismCustomModelsOnChunk']) {
     try { delete window[k]; } catch {}
     try { delete globalThis[k]; } catch {}
   }

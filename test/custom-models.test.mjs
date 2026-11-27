@@ -385,10 +385,12 @@ test('CustomModels: Channel 17 registration, 9-locale hygiene, and dropdown/draw
   };
 
   const ctxBridgeCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-context-bridge.js'), 'utf8');
+  const extrasCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-composer-extras.js'), 'utf8');
   const uiCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-settings-ui.js'), 'utf8');
   const clientCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-client.js'), 'utf8');
   const sandbox = { window: win, globalThis: win, document: doc, setTimeout, clearTimeout };
   vm.runInNewContext(ctxBridgeCode, sandbox);
+  vm.runInNewContext(extrasCode, sandbox);
   vm.runInNewContext(uiCode, sandbox);
   vm.runInNewContext(clientCode, sandbox);
 
@@ -696,6 +698,67 @@ test('CustomModels Phase 3: V1->V2 multi-model Base URL grouping, Thinking Effor
     assert.match(reqBodies[1].messages[0].content, /ops-runbook: Check cluster health/);
     const termEv = chatRes.toolEvents.find((e) => e.name === 'run_terminal_command');
     assert.ok(termEv && termEv.outputPreview.includes('OK_FROM_TERM'));
+
+    // Verify P0/P1/P2 extras: Anthropic signature_delta replay, OpenAI max_completion_tokens + vision image_url, & quick-files
+    let capturedAnt2 = null;
+    const antTurn1 = await streamProviderChat(
+      { protocol: 'anthropic-messages', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant', modelId: 'claude-opus-4-6' },
+      [{ role: 'user', content: 'Inspect', images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }] }],
+      {
+        reasoningEffort: 'medium',
+        skipDnsLookup: true,
+        fetchImpl: async () =>
+          makeSseResponse([
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}',
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"deep thought"}}',
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_xyz_123"}}',
+            'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_1","name":"list_workspace_files","input":{}}}',
+          ]),
+      }
+    );
+    assert.equal(antTurn1.thinkingBlocks.length, 1);
+    assert.equal(antTurn1.thinkingBlocks[0].signature, 'sig_xyz_123');
+    await streamProviderChat(
+      { protocol: 'anthropic-messages', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant', modelId: 'claude-opus-4-6' },
+      [
+        { role: 'user', content: 'Inspect' },
+        { role: 'assistant', content: '', toolCalls: antTurn1.toolCalls, thinkingBlocks: antTurn1.thinkingBlocks },
+        { role: 'tool', toolCallId: 'tu_1', content: 'GEMINI.md' },
+      ],
+      {
+        reasoningEffort: 'medium',
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          capturedAnt2 = JSON.parse(init.body);
+          return makeSseResponse(['data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Done"}}']);
+        },
+      }
+    );
+    assert.equal(capturedAnt2.messages[1].content[0].type, 'thinking');
+    assert.equal(capturedAnt2.messages[1].content[0].signature, 'sig_xyz_123');
+
+    let oaiVisionBody = null;
+    await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-oai', modelId: 'o3-mini', maxOutputTokens: 4096 },
+      [{ role: 'user', content: 'Describe UI', images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }] }],
+      {
+        reasoningEffort: 'high',
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          oaiVisionBody = JSON.parse(init.body);
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"UI ok"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.equal(oaiVisionBody.max_completion_tokens, 4096);
+    assert.equal(oaiVisionBody.max_tokens, undefined);
+    assert.equal(oaiVisionBody.messages[0].content[1].type, 'image_url');
+
+    const qf = await svc.handleAction('quick-files', { explicitWorkspace: wsDir, query: 'gemini' });
+    assert.deepEqual(qf.files, ['GEMINI.md']);
+
+    const bt = await svc.handleAction('batch-toggle-models', { providerId: st.providers[0].id, enabled: false });
+    assert.equal(bt.providers[0].models.every((m) => m.enabled === false), true);
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
     fs.rmSync(homeTmp, { recursive: true, force: true });

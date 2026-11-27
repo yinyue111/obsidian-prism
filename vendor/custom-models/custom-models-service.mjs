@@ -23,7 +23,7 @@ import {
   toPublicModelEntry,
 } from './providers-catalog.mjs';
 import { fetchProviderModels, streamProviderChat } from './protocol-adapters.mjs';
-import { UndoSnapshotManager } from './workspace-tools.mjs';
+import { UndoSnapshotManager, listQuickWorkspaceFileCandidates } from './workspace-tools.mjs';
 import { resolveEffectiveWorkspace, readTranscriptFallbackTurns } from './context-reader.mjs';
 import {
   composeAntigravitySystemPrompt,
@@ -238,6 +238,27 @@ export class CustomModelsService {
       return { ...this.getPublicState(), savedProvider: toPublicProviderEntry(prov) };
     }
     throw new Error('Model not found');
+  }
+
+  batchToggleProviderModels(input = {}) {
+    const store = this._loadStoreSync();
+    const prov = store.providers.find((p) => p.id === String(input.providerId || '').trim());
+    if (!prov) throw new Error('Provider not found');
+    const flag = Boolean(input.enabled);
+    for (const m of prov.models) {
+      m.enabled = flag;
+      m.updatedAt = Date.now();
+    }
+    prov.updatedAt = Date.now();
+    this._persistStoreSync();
+    return { ...this.getPublicState(), savedProvider: toPublicProviderEntry(prov) };
+  }
+
+  quickWorkspaceFiles(input = {}) {
+    const ws = this.resolveWorkspace(input);
+    if (!ws.ok || !ws.workspaceRoot) return { ok: true, files: [], workspaceRoot: '' };
+    const files = listQuickWorkspaceFileCandidates(ws.workspaceRoot, input.query || '', 60);
+    return { ok: true, workspaceRoot: ws.workspaceRoot, files };
   }
 
   deleteProviderModel(input = {}) {
@@ -561,6 +582,7 @@ export class CustomModelsService {
         workspaceRoot: wsResolved.workspaceRoot,
         homeDir: this._homeDir,
         enableTools: input.enableTools !== false,
+        readOnlyToolsOnly: Boolean(input.readOnlyToolsOnly),
         writeMode: input.writeMode === 'auto' ? 'auto' : 'confirm',
         undoManager: this._undoManager,
         waitForApproval: (approvalId, sig) => this._waitForToolApproval(approvalId, sig),
@@ -603,6 +625,7 @@ export class CustomModelsService {
       case 'delete-provider': return this.deleteProvider(payload);
       case 'add-provider-models': return this.addProviderModels(payload);
       case 'update-provider-model': return this.updateProviderModel(payload);
+      case 'batch-toggle-models': return this.batchToggleProviderModels(payload);
       case 'delete-provider-model': return this.deleteProviderModel(payload);
       case 'save-model': return this.saveModel(payload);
       case 'delete-model': return this.deleteModel(payload);
@@ -612,6 +635,7 @@ export class CustomModelsService {
       case 'test-model': return await this.testConnection(payload);
       case 'resolve-workspace': return this.resolveWorkspace(payload);
       case 'list-skills': return this.listAntigravityEnvironment(payload);
+      case 'quick-files': return this.quickWorkspaceFiles(payload);
       case 'approve-tool': return this.resolveApproval(payload);
       case 'undo-edit': return this.undoFileEdit(payload);
       case 'chat-stream': return await this.streamChat(payload, hooks);

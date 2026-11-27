@@ -6,6 +6,20 @@ import {
 } from './constants.mjs';
 import { serializeJsonForEval } from './fs-atomic.mjs';
 
+const STATE_BROADCAST_ACTIONS = new Set([
+  'save-provider',
+  'delete-provider',
+  'add-provider-models',
+  'update-provider-model',
+  'batch-toggle-models',
+  'delete-provider-model',
+  'save-model',
+  'delete-model',
+  'toggle-model',
+  'select-active',
+  'import-config',
+]);
+
 function sendEval(session, expr, executionContextId = null, timeoutMs = 0) {
   if (!session || session.closed || !expr) return Promise.resolve();
   const trimmed = String(expr).trim().replace(/;+\s*$/, '');
@@ -119,11 +133,7 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
     await sendEval(entry.session, resolveExpr, executionContextId);
   }
 
-  if (
-    result &&
-    result.ok &&
-    (action === 'save-model' || action === 'delete-model' || action === 'toggle-model' || action === 'select-active' || action === 'import-config')
-  ) {
+  if (result && result.ok && STATE_BROADCAST_ACTIONS.has(action)) {
     const syncExpr = `try { window.__agPrismCustomModels?.applyState?.(${serializeJsonForEval(result)}); } catch {}`;
     for (const other of rpc.sessionRegistry.sessions.values()) {
       if (!other || other === entry || other.customModelsSkipped) continue;

@@ -22,6 +22,13 @@ import {
 
 const MAX_AGENT_TOOL_STEPS = 16;
 const NON_WORKSPACE_TOOLS = new Set(['load_skill', 'fetch_web_url', 'call_mcp_tool']);
+const SAFE_MCP_READONLY_TOOLS = new Set([
+  'list_workspace_files',
+  'search_in_workspace',
+  'read_workspace_file',
+  'load_skill',
+  'fetch_web_url',
+]);
 
 export async function runCustomModelAgentLoop({
   entry,
@@ -32,6 +39,7 @@ export async function runCustomModelAgentLoop({
   workspaceRoot = '',
   homeDir = os.homedir(),
   enableTools = true,
+  readOnlyToolsOnly = false,
   writeMode = 'confirm',
   undoManager,
   waitForApproval,
@@ -48,11 +56,14 @@ export async function runCustomModelAgentLoop({
     } catch {}
   }
 
-  const activeTools = !enableTools
+  let activeTools = !enableTools
     ? []
     : validWorkspace
     ? WORKSPACE_TOOL_DEFINITIONS
     : WORKSPACE_TOOL_DEFINITIONS.filter((t) => NON_WORKSPACE_TOOLS.has(t.name));
+  if (readOnlyToolsOnly) {
+    activeTools = activeTools.filter((t) => SAFE_MCP_READONLY_TOOLS.has(t.name));
+  }
 
   const workingMessages = Array.isArray(messages) ? [...messages] : [];
   const toolEvents = [];
@@ -120,11 +131,15 @@ export async function runCustomModelAgentLoop({
       };
     }
 
-    workingMessages.push({
+    const assistantTurnMsg = {
       role: 'assistant',
       content: turnRes.content || '',
       toolCalls: calls,
-    });
+    };
+    if (Array.isArray(turnRes.thinkingBlocks) && turnRes.thinkingBlocks.length > 0) {
+      assistantTurnMsg.thinkingBlocks = turnRes.thinkingBlocks;
+    }
+    workingMessages.push(assistantTurnMsg);
 
     for (const tc of calls) {
       const args = tc.args && typeof tc.args === 'object' ? tc.args : {};

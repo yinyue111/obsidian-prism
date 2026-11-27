@@ -1,5 +1,6 @@
 // Obsidian Prism — Multi-Provider Protocol Adapters (OpenAI, Anthropic, Google Gemini, Ollama)
-// Supports Thinking Effort levels (off/low/medium/high/xhigh), streaming, and multi-turn tool calling.
+// Supports 5-level Thinking Effort, Anthropic/Gemini thinking signatures, OpenAI max_completion_tokens,
+// multimodal vision attachments (images), and multi-turn tool calling with SSRF protection.
 
 import crypto from 'node:crypto';
 import { verifyOutboundUrlSafety } from '../../src/security/net-guard.mjs';
@@ -13,6 +14,9 @@ import {
 
 const DEFAULT_FETCH_TIMEOUT_MS = 20000;
 const DEFAULT_CHAT_TIMEOUT_MS = 180000;
+const MAX_IMAGES_PER_MESSAGE = 4;
+const MAX_IMAGE_BASE64_LEN = 3600000; // ~2.6 MB binary
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 const ANTHROPIC_THINK_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 31999 };
 const GEMINI_THINK_BUDGETS = { off: 0, low: 2048, medium: 8192, high: 16384, xhigh: 24576 };
@@ -88,6 +92,24 @@ function safeParseJsonArgs(raw) {
   }
 }
 
+function normalizeImagesArray(rawImages) {
+  if (!Array.isArray(rawImages) || rawImages.length === 0) return null;
+  const out = [];
+  for (const img of rawImages.slice(0, MAX_IMAGES_PER_MESSAGE)) {
+    if (!img || typeof img !== 'object') continue;
+    let mimeType = String(img.mimeType || 'image/png').trim().toLowerCase();
+    let data = String(img.data || img.base64 || '').trim();
+    const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(data);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1].toLowerCase();
+      data = dataUrlMatch[2].trim();
+    }
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType) || !data || data.length > MAX_IMAGE_BASE64_LEN) continue;
+    out.push({ mimeType, data });
+  }
+  return out.length > 0 ? out : null;
+}
+
 export function sanitizeMessages(messages, systemPrompt = '') {
   const sys = typeof systemPrompt === 'string' ? systemPrompt.trim() : '';
   const list = Array.isArray(messages) ? messages.slice(-MAX_CHAT_MESSAGES) : [];
@@ -107,14 +129,16 @@ export function sanitizeMessages(messages, systemPrompt = '') {
     if (roleRaw !== 'user' && roleRaw !== 'assistant' && roleRaw !== 'system') continue;
     const content = String(item.content ?? '').slice(0, MAX_CHAT_CONTENT_LEN);
     const toolCalls = Array.isArray(item.toolCalls) ? item.toolCalls : null;
-    if (!content.trim() && (!toolCalls || toolCalls.length === 0)) continue;
+    const thinkingBlocks = Array.isArray(item.thinkingBlocks) ? item.thinkingBlocks : null;
+    const images = roleRaw === 'user' ? normalizeImagesArray(item.images) : null;
+    if (!content.trim() && (!toolCalls || toolCalls.length === 0) && !images) continue;
     const entry = { role: roleRaw, content };
     if (toolCalls && toolCalls.length > 0) entry.toolCalls = toolCalls;
+    if (thinkingBlocks && thinkingBlocks.length > 0) entry.thinkingBlocks = thinkingBlocks;
+    if (images) entry.images = images;
     normalized.push(entry);
   }
-  if (normalized.length === 0) {
-    throw new Error('At least one non-empty message is required');
-  }
+  if (normalized.length === 0) throw new Error('At least one non-empty message is required');
   return { system: sys, messages: normalized };
 }
 
@@ -140,10 +164,7 @@ export function createThinkTagStreamSplitter(onDelta) {
       }
       let keep = 0;
       for (let len = Math.min(buffer.length, tag.length - 1); len >= 1; len--) {
-        if (tag.startsWith(buffer.slice(-len))) {
-          keep = len;
-          break;
-        }
+        if (tag.startsWith(buffer.slice(-len))) { keep = len; break; }
       }
       const emitPart = keep > 0 ? buffer.slice(0, buffer.length - keep) : buffer;
       if (emitPart) onDelta(inThink ? { reasoningDelta: emitPart } : { contentDelta: emitPart });
@@ -153,14 +174,8 @@ export function createThinkTagStreamSplitter(onDelta) {
   };
 
   return {
-    push(chunk) {
-      if (!chunk) return;
-      buffer += chunk;
-      flushSafePrefix(false);
-    },
-    end() {
-      flushSafePrefix(true);
-    },
+    push(chunk) { if (chunk) { buffer += chunk; flushSafePrefix(false); } },
+    end() { flushSafePrefix(true); },
   };
 }
 
@@ -189,34 +204,46 @@ async function consumeLineStream(body, onLine) {
   }
 }
 
-function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, tools, effort) {
+function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, tools, effort, opts = {}) {
   const hasTools = Array.isArray(tools) && tools.length > 0;
   const normEffort = effort ? normalizeReasoningEffort(effort, 'off') : null;
 
   if (protocol === 'anthropic-messages') {
     const chatMsgs = [];
     const sysParts = system ? [system] : [];
+    let hasUnsignedToolTurn = false;
     for (const m of messages) {
       if (m.role === 'system') {
         sysParts.push(m.content);
       } else if (m.role === 'assistant' && m.toolCalls?.length) {
         const blocks = [];
+        const signedThinking = (m.thinkingBlocks || []).filter(
+          (b) => (b.type === 'thinking' && b.thinking && b.signature) || (b.type === 'redacted_thinking' && b.data)
+        );
+        if (signedThinking.length > 0) blocks.push(...signedThinking);
+        else hasUnsignedToolTurn = true;
         if (m.content) blocks.push({ type: 'text', text: m.content });
-        for (const tc of m.toolCalls) {
-          blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args || {} });
-        }
+        for (const tc of m.toolCalls) blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args || {} });
         chatMsgs.push({ role: 'assistant', content: blocks });
       } else if (m.role === 'tool') {
         const trBlock = { type: 'tool_result', tool_use_id: m.toolCallId, content: m.content || '' };
         const prev = chatMsgs[chatMsgs.length - 1];
         if (prev && prev.role === 'user' && Array.isArray(prev.content)) prev.content.push(trBlock);
         else chatMsgs.push({ role: 'user', content: [trBlock] });
+      } else if (m.role === 'user' && m.images?.length) {
+        const blocks = m.images.map((img) => ({
+          type: 'image',
+          source: { type: 'base64', media_type: img.mimeType, data: img.data },
+        }));
+        if (m.content) blocks.push({ type: 'text', text: m.content });
+        chatMsgs.push({ role: 'user', content: blocks });
       } else {
         chatMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
       }
     }
     if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
-    const thinkBudget = normEffort && normEffort !== 'off' ? ANTHROPIC_THINK_BUDGETS[normEffort] : 0;
+    // Anthropic rejects enabling thinking on a tool continuation if an earlier assistant tool_use lacked a signed thinking block
+    const thinkBudget = !hasUnsignedToolTurn && normEffort && normEffort !== 'off' ? ANTHROPIC_THINK_BUDGETS[normEffort] : 0;
     const effectiveMaxTokens = thinkBudget > 0 ? Math.max(maxTokens, thinkBudget + 4096) : maxTokens;
     const bodyObj = { model: modelId, max_tokens: effectiveMaxTokens, messages: chatMsgs, stream: true };
     if (thinkBudget > 0) bodyObj.thinking = { type: 'enabled', budget_tokens: thinkBudget };
@@ -236,16 +263,21 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
       else if (m.role === 'assistant' && m.toolCalls?.length) {
         const parts = [];
         if (m.content) parts.push({ text: m.content });
-        for (const tc of m.toolCalls) parts.push({ functionCall: { name: tc.name, args: tc.args || {} } });
+        for (const tc of m.toolCalls) {
+          const fcPart = { functionCall: { name: tc.name, args: tc.args || {} } };
+          if (tc.thoughtSignature) fcPart.thoughtSignature = tc.thoughtSignature;
+          parts.push(fcPart);
+        }
         contents.push({ role: 'model', parts });
       } else if (m.role === 'tool') {
         const frPart = { functionResponse: { name: m.toolName || 'tool', response: { result: m.content || '' } } };
         const prev = contents[contents.length - 1];
-        if (prev && prev.role === 'user' && Array.isArray(prev.parts) && prev.parts[0]?.functionResponse) {
-          prev.parts.push(frPart);
-        } else {
-          contents.push({ role: 'user', parts: [frPart] });
-        }
+        if (prev && prev.role === 'user' && Array.isArray(prev.parts) && prev.parts[0]?.functionResponse) prev.parts.push(frPart);
+        else contents.push({ role: 'user', parts: [frPart] });
+      } else if (m.role === 'user' && m.images?.length) {
+        const parts = m.images.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.data } }));
+        if (m.content) parts.push({ text: m.content });
+        contents.push({ role: 'user', parts });
       } else {
         contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
       }
@@ -275,7 +307,9 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
       } else if (m.role === 'tool') {
         ollamaMsgs.push({ role: 'tool', content: m.content || '', name: m.toolName || '' });
       } else {
-        ollamaMsgs.push({ role: m.role, content: m.content });
+        const msgObj = { role: m.role, content: m.content || '' };
+        if (m.images?.length) msgObj.images = m.images.map((img) => img.data);
+        ollamaMsgs.push(msgObj);
       }
     }
     const bodyObj = { model: modelId, messages: ollamaMsgs, stream: true, options: { num_predict: maxTokens } };
@@ -286,7 +320,7 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
     return { endpoint: `${baseUrl}/api/chat`, bodyObj };
   }
 
-  // Default: openai-completions (OpenAI, Codex, DeepSeek, NewAPI/OneAPI Claude/Gemini relays)
+  // Default: openai-completions
   const oaiMsgs = [];
   if (system) oaiMsgs.push({ role: 'system', content: system });
   for (const m of messages) {
@@ -302,11 +336,25 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
       });
     } else if (m.role === 'tool') {
       oaiMsgs.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content || '' });
+    } else if (m.role === 'user' && m.images?.length) {
+      const parts = [];
+      if (m.content) parts.push({ type: 'text', text: m.content });
+      for (const img of m.images) {
+        parts.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.data}` } });
+      }
+      oaiMsgs.push({ role: 'user', content: parts });
     } else {
       oaiMsgs.push({ role: m.role, content: m.content });
     }
   }
-  const bodyObj = { model: modelId, messages: oaiMsgs, max_tokens: maxTokens, stream: true };
+  const isOfficialOpenAiReasoning =
+    opts.useMaxCompletionTokens !== undefined
+      ? opts.useMaxCompletionTokens
+      : /api\.openai\.com/i.test(baseUrl) && /^(?:o[134]|gpt-[56]|codex)/i.test(modelId);
+  const bodyObj = { model: modelId, messages: oaiMsgs, stream: true };
+  if (isOfficialOpenAiReasoning) bodyObj.max_completion_tokens = maxTokens;
+  else bodyObj.max_tokens = maxTokens;
+
   if (normEffort && normEffort !== 'off') {
     const supportsXhigh = /\b(gpt-[56]|codex|o[34])\b/i.test(modelId);
     bodyObj.reasoning_effort = normEffort === 'xhigh' && !supportsXhigh ? 'high' : normEffort;
@@ -337,10 +385,7 @@ export async function fetchProviderModels(entry, opts = {}) {
     const json = await res.json();
     const rawIds = [];
     if (protocol === 'ollama' && Array.isArray(json?.models)) {
-      for (const m of json.models) {
-        const id = String(m?.model || m?.name || '').trim();
-        if (id) rawIds.push(id);
-      }
+      for (const m of json.models) { const id = String(m?.model || m?.name || '').trim(); if (id) rawIds.push(id); }
     } else if (protocol === 'google-gemini' && Array.isArray(json?.models)) {
       for (const m of json.models) {
         const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : null;
@@ -387,17 +432,30 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   let fullContent = '';
   let fullReasoning = '';
   const toolCallAccum = new Map();
+  const thinkingBlockAccum = new Map();
 
-  const pushToolCallPart = (idxKey, { id = '', name = '', argsChunk = '', argsObj = null }) => {
+  const pushToolCallPart = (idxKey, { id = '', name = '', argsChunk = '', argsObj = null, thoughtSignature = '' }) => {
     let slot = toolCallAccum.get(idxKey);
     if (!slot) {
-      slot = { id: '', name: '', rawArgs: '', argsObj: null };
+      slot = { id: '', name: '', rawArgs: '', argsObj: null, thoughtSignature: '' };
       toolCallAccum.set(idxKey, slot);
     }
     if (id) slot.id = String(id);
     if (name) slot.name += String(name);
     if (argsChunk) slot.rawArgs += String(argsChunk);
     if (argsObj && typeof argsObj === 'object') slot.argsObj = argsObj;
+    if (thoughtSignature) slot.thoughtSignature = String(thoughtSignature);
+  };
+
+  const pushThinkingBlockPart = (idxKey, { type = 'thinking', thinking = '', signature = '', data = '' }) => {
+    let blk = thinkingBlockAccum.get(idxKey);
+    if (!blk) {
+      blk = { type, thinking: '', signature: '', data: '' };
+      thinkingBlockAccum.set(idxKey, blk);
+    }
+    if (thinking) blk.thinking += String(thinking);
+    if (signature) blk.signature += String(signature);
+    if (data) blk.data += String(data);
   };
 
   const emitDelta = ({ contentDelta = '', reasoningDelta = '' }) => {
@@ -411,6 +469,8 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   const splitter = createThinkTagStreamSplitter(emitDelta);
 
   try {
+    let curEffort = requestedEffort;
+    let useMaxComp = firstBuild.bodyObj.max_completion_tokens !== undefined;
     let activeBody = firstBuild.bodyObj;
     let res = await fetchImpl(firstBuild.endpoint, {
       method: 'POST',
@@ -420,32 +480,30 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       signal: tc.signal,
     });
 
-    // Transparent downgrade fallback if upstream model/gateway rejects thinking/reasoning_effort parameter
-    if (!res.ok && res.status === 400 && requestedEffort && requestedEffort !== 'off') {
+    // Adaptive HTTP 400 fallback: handles max_tokens<->max_completion_tokens swap & xhigh->high->off downgrade
+    for (let retry = 0; !res.ok && res.status === 400 && retry < 2; retry++) {
       const errTxt = await readErrorSnippet(res);
-      if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt)) {
-        const retryEffort = activeBody.reasoning_effort === 'xhigh' ? 'high' : null;
-        const retryBuild = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, retryEffort);
-        res = await fetchImpl(retryBuild.endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(retryBuild.bodyObj),
-          redirect: 'error',
-          signal: tc.signal,
-        });
-        if (!res.ok && retryEffort === 'high' && res.status === 400) {
-          const fallbackPlain = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, null);
-          res = await fetchImpl(fallbackPlain.endpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(fallbackPlain.bodyObj),
-            redirect: 'error',
-            signal: tc.signal,
-          });
-        }
-      } else {
-        throw new Error(`HTTP ${res.status}: ${errTxt}`);
+      let changed = false;
+      if (protocol === 'openai-completions' && /max_tokens|max_completion_tokens/i.test(errTxt)) {
+        useMaxComp = !useMaxComp;
+        changed = true;
       }
+      if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) && curEffort && curEffort !== 'off') {
+        curEffort = activeBody.reasoning_effort === 'xhigh' ? 'high' : null;
+        changed = true;
+      }
+      if (!changed) throw new Error(`HTTP ${res.status}: ${errTxt}`);
+      const rebuilt = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, curEffort, {
+        useMaxCompletionTokens: useMaxComp,
+      });
+      activeBody = rebuilt.bodyObj;
+      res = await fetchImpl(rebuilt.endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(activeBody),
+        redirect: 'error',
+        signal: tc.signal,
+      });
     }
 
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${await readErrorSnippet(res)}`);
@@ -457,9 +515,14 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       const json = await res.json();
       if (protocol === 'anthropic-messages' && Array.isArray(json?.content)) {
         json.content.forEach((blk, idx) => {
-          if (blk?.type === 'thinking' && blk.thinking) emitDelta({ reasoningDelta: String(blk.thinking) });
-          else if (blk?.type === 'text' && blk.text) emitDelta({ contentDelta: String(blk.text) });
-          else if (blk?.type === 'tool_use' && blk.name) {
+          if (blk?.type === 'thinking' && blk.thinking) {
+            emitDelta({ reasoningDelta: String(blk.thinking) });
+            pushThinkingBlockPart(`ant-th-${idx}`, { type: 'thinking', thinking: blk.thinking, signature: blk.signature || '' });
+          } else if (blk?.type === 'redacted_thinking' && blk.data) {
+            pushThinkingBlockPart(`ant-th-${idx}`, { type: 'redacted_thinking', data: blk.data });
+          } else if (blk?.type === 'text' && blk.text) {
+            emitDelta({ contentDelta: String(blk.text) });
+          } else if (blk?.type === 'tool_use' && blk.name) {
             pushToolCallPart(`ant-${idx}`, { id: blk.id, name: blk.name, argsObj: blk.input || {} });
           }
         });
@@ -469,7 +532,11 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           if (p?.thought && p.text) emitDelta({ reasoningDelta: String(p.text) });
           else if (p?.text) emitDelta({ contentDelta: String(p.text) });
           if (p?.functionCall?.name) {
-            pushToolCallPart(`gem-${idx}`, { name: p.functionCall.name, argsObj: p.functionCall.args || {} });
+            pushToolCallPart(`gem-${idx}`, {
+              name: p.functionCall.name,
+              argsObj: p.functionCall.args || {},
+              thoughtSignature: p.thoughtSignature || '',
+            });
           }
         });
       } else {
@@ -524,22 +591,28 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           throw new Error(sanitizeSecretText(String(msg)));
         }
         if (protocol === 'anthropic-messages') {
-          if (obj?.type === 'content_block_start' && obj.content_block?.type === 'tool_use') {
+          const bIdx = obj?.index ?? 0;
+          if (obj?.type === 'content_block_start') {
             const cb = obj.content_block;
-            const hasInitInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0;
-            pushToolCallPart(`ant-${obj.index ?? 0}`, {
-              id: cb.id,
-              name: cb.name,
-              argsObj: hasInitInput ? cb.input : null,
-            });
+            if (cb?.type === 'tool_use') {
+              const hasInitInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0;
+              pushToolCallPart(`ant-${bIdx}`, { id: cb.id, name: cb.name, argsObj: hasInitInput ? cb.input : null });
+            } else if (cb?.type === 'thinking') {
+              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', thinking: cb.thinking || '', signature: cb.signature || '' });
+            } else if (cb?.type === 'redacted_thinking') {
+              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'redacted_thinking', data: cb.data || '' });
+            }
           } else if (obj?.type === 'content_block_delta') {
             const delta = obj.delta;
             if (delta?.type === 'thinking_delta' && delta.thinking) {
               emitDelta({ reasoningDelta: String(delta.thinking) });
+              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', thinking: delta.thinking });
+            } else if (delta?.type === 'signature_delta' && delta.signature) {
+              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', signature: delta.signature });
             } else if (delta?.type === 'text_delta' && delta.text) {
               emitDelta({ contentDelta: String(delta.text) });
             } else if (delta?.type === 'input_json_delta' && delta.partial_json) {
-              pushToolCallPart(`ant-${obj.index ?? 0}`, { argsChunk: delta.partial_json });
+              pushToolCallPart(`ant-${bIdx}`, { argsChunk: delta.partial_json });
             }
           }
         } else if (protocol === 'google-gemini') {
@@ -551,6 +624,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
               pushToolCallPart(`gem-${gemCallCounter++}`, {
                 name: p.functionCall.name,
                 argsObj: p.functionCall.args || {},
+                thoughtSignature: p.thoughtSignature || '',
               });
             }
           }
@@ -561,8 +635,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           if (typeof delta.content === 'string' && delta.content) splitter.push(delta.content);
           if (Array.isArray(delta.tool_calls)) {
             for (const tcItem of delta.tool_calls) {
-              const key = `oai-${tcItem.index ?? 0}`;
-              pushToolCallPart(key, {
+              pushToolCallPart(`oai-${tcItem.index ?? 0}`, {
                 id: tcItem.id || '',
                 name: tcItem.function?.name || '',
                 argsChunk: tcItem.function?.arguments || '',
@@ -578,11 +651,22 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     for (const slot of toolCallAccum.values()) {
       const name = slot.name.trim();
       if (!name) continue;
-      toolCalls.push({
+      const callObj = {
         id: slot.id || `call_${crypto.randomBytes(6).toString('hex')}`,
         name,
         args: slot.argsObj || safeParseJsonArgs(slot.rawArgs),
-      });
+      };
+      if (slot.thoughtSignature) callObj.thoughtSignature = slot.thoughtSignature;
+      toolCalls.push(callObj);
+    }
+
+    const thinkingBlocks = [];
+    for (const blk of thinkingBlockAccum.values()) {
+      if (blk.type === 'redacted_thinking' && blk.data) {
+        thinkingBlocks.push({ type: 'redacted_thinking', data: blk.data });
+      } else if (blk.type === 'thinking' && blk.thinking && blk.signature) {
+        thinkingBlocks.push({ type: 'thinking', thinking: blk.thinking, signature: blk.signature });
+      }
     }
 
     return {
@@ -590,6 +674,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       content: fullContent,
       reasoning: fullReasoning,
       toolCalls,
+      thinkingBlocks,
       latencyMs: Math.max(1, Date.now() - t0),
       modelId,
       protocol,

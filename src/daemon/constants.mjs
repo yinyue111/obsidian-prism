@@ -52,7 +52,7 @@ export const SUGGESTER_ALLOWED_ACTIONS = new Set([
   'clear-cache',
 ]);
 
-export const CUSTOM_MODELS_MAX_PAYLOAD_BYTES = 524288;
+export const CUSTOM_MODELS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
   'get-state',
   'reload',
@@ -60,6 +60,7 @@ export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
   'delete-provider',
   'add-provider-models',
   'update-provider-model',
+  'batch-toggle-models',
   'delete-provider-model',
   'save-model',
   'delete-model',
@@ -69,6 +70,7 @@ export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
   'test-model',
   'resolve-workspace',
   'list-skills',
+  'quick-files',
   'approve-tool',
   'undo-edit',
   'chat-stream',

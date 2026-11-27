@@ -496,6 +496,29 @@ export async function fetchSafeWebUrl(rawUrl, { fetchImpl, dnsLookup, skipDnsLoo
   }
 }
 
+export function listQuickWorkspaceFileCandidates(workspaceRoot, query = '', limit = 80) {
+  const rootReal = validateWorkspaceRoot(workspaceRoot);
+  const q = String(query || '').trim().toLowerCase();
+  const out = [];
+  const walk = (dir, depth) => {
+    if (depth > 4 || out.length >= 600) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (out.length >= 600) break;
+      if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(rootReal, full).replace(/\\/g, '/');
+      if (isSensitiveInlineDiffPath(rel)) continue;
+      if (ent.isDirectory()) walk(full, depth + 1);
+      else if (ent.isFile()) out.push(rel);
+    }
+  };
+  walk(rootReal, 1);
+  const filtered = q ? out.filter((rel) => rel.toLowerCase().includes(q)) : out;
+  return filtered.slice(0, Math.max(1, Math.min(120, limit)));
+}
+
 export class UndoSnapshotManager {
   constructor() {
     this._records = new Map();
