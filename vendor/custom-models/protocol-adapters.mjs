@@ -617,9 +617,17 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           if (typeof delta.content === 'string' && delta.content) splitter.push(delta.content);
           if (Array.isArray(delta.tool_calls)) {
             for (const tcItem of delta.tool_calls) {
-              pushToolCallPart(`oai-${tcItem.index ?? 0}`, {
-                id: tcItem.call_id || tcItem.id || '',
-                name: tcItem.function?.name || '',
+              const rawIdx = tcItem.index ?? 0;
+              const rawId = String(tcItem.call_id || tcItem.id || '');
+              const fnName = tcItem.function?.name || '';
+              let slotKey = `oai-${rawIdx}`;
+              const existing = toolCallAccum.get(slotKey);
+              if (existing && existing.name && fnName && existing.id && rawId && existing.id !== rawId && !(existing.id.startsWith('fc_') && rawId.startsWith('call_')) && !(existing.id.startsWith('call_') && rawId.startsWith('fc_'))) {
+                slotKey = `oai-${rawIdx}-${rawId}`;
+              }
+              pushToolCallPart(slotKey, {
+                id: rawId,
+                name: fnName,
                 argsChunk: tcItem.function?.arguments || '',
               });
             }
@@ -648,8 +656,9 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           }
         }
       }
+      const rawCallId = slot.id || `call_${crypto.randomBytes(6).toString('hex')}`;
       const callObj = {
-        id: slot.id || `call_${crypto.randomBytes(6).toString('hex')}`,
+        id: protocol === 'openai-completions' && rawCallId.startsWith('fc_') ? `call_${rawCallId.slice(3)}` : rawCallId,
         name,
         args: parsedArgs || {},
       };

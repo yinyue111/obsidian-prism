@@ -1086,6 +1086,43 @@ test('CustomModels Round-4 (GPT-6.2-Astra + Carbon audit): turn-safe sanitizeMes
   assert.equal(halfOpenRes.toolCalls[0].id, 'call_real_123', 'fc_... item id must never overwrite call_... id');
   assert.equal(Boolean(halfOpenRes.toolCalls[0].argsParseError), false);
 
+  // 2b) fc_-only Responses proxy IDs canonicalize to call_... & hardcoded index:0 parallel calls never collide
+  const { buildProtocolPayload } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const fcOnlyRes = await streamProviderChat(
+    { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'gpt-6.2-astra' },
+    [{ role: 'user', content: 'Parallel tools' }],
+    {
+      skipDnsLookup: true,
+      fetchImpl: async () =>
+        makeSseResponse([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"fc_a48945e1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"a.js\\"}"}}]}}]}',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"fc_b99999e2","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"b.js\\"}"}}]}}]}',
+          'data: [DONE]',
+        ]),
+    }
+  );
+  assert.deepEqual(
+    fcOnlyRes.toolCalls.map((tc) => tc.id),
+    ['call_a48945e1', 'call_b99999e2'],
+    'fc_-only IDs must canonicalize to call_... and distinct parallel calls at index:0 must not overwrite each other'
+  );
+  const oaiBuilt = buildProtocolPayload(
+    'openai-completions',
+    'https://yinyue.cloud/v1',
+    'gpt-6.2-astra',
+    '',
+    [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'fc_legacy_1', name: 'read_workspace_file', args: { path: 'x.js' } }] },
+      { role: 'tool', toolCallId: 'fc_legacy_1', content: 'ok' },
+    ],
+    4096,
+    [],
+    'low'
+  );
+  assert.equal(oaiBuilt.bodyObj.messages[1].tool_calls[0].id, 'call_legacy_1');
+  assert.equal(oaiBuilt.bodyObj.messages[2].tool_call_id, 'call_legacy_1');
+
   // 3) TaskBridge security: Origin header blocked, privileged actions blocked, and split multi-byte UTF-8 CJK preserved
   const { resolveTaskBridgeStatePath } = await import('../vendor/custom-models/task-dispatch-bridge.mjs');
   const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-bridge-sec-'));

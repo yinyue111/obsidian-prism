@@ -187,6 +187,10 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
   }
 
   // Default: openai-completions
+  const normOaiCallId = (id) => {
+    const s = String(id || '');
+    return s.startsWith('fc_') ? `call_${s.slice(3)}` : s;
+  };
   const oaiMsgs = [];
   let hasHistoryToolCalls = false;
   if (system) oaiMsgs.push({ role: 'system', content: system });
@@ -197,14 +201,14 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
         role: 'assistant',
         content: m.content || null,
         tool_calls: m.toolCalls.map((tc) => ({
-          id: tc.id,
+          id: normOaiCallId(tc.id),
           type: 'function',
           function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
         })),
       });
     } else if (m.role === 'tool') {
       hasHistoryToolCalls = true;
-      oaiMsgs.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content || '' });
+      oaiMsgs.push({ role: 'tool', tool_call_id: normOaiCallId(m.toolCallId), content: m.content || '' });
     } else if (m.role === 'user' && m.images?.length) {
       const parts = [];
       if (m.content) parts.push({ type: 'text', text: m.content });
