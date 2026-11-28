@@ -20,7 +20,7 @@ Always call this first if you do not yet know the exact `id`, `displayName`, or 
 ### 2. `dispatch_coding_task` — Assign a Real Coding / Testing / Refactoring Subtask to One External Model
 Runs a multi-step Agent loop (`<= 12` tool rounds) with Antigravity System Prompt + Skills + Rules + workspace tools (`read_workspace_file`, `edit_workspace_file`, `write_workspace_file`, `search_in_workspace`, `run_terminal_command`).
 - **Arguments**:
-  - `workspaceRoot` *(required string)*: Absolute path to the active project workspace (e.g. `"/Users/drum/Desktop/反重力工作/my-project"`).
+  - `workspaceRoot` *(required string)*: Absolute path to the active project workspace (e.g. `"/path/to/my-project"`).
   - `task` *(required string)*: Self-contained engineering specification (goal, target files, interfaces, acceptance criteria). External models do NOT automatically see your full main-session history unless you summarize relevant context in `task`.
   - `model` *(optional string)*: Target model `id`, `displayName`, or `modelId` (e.g. `"claude-opus-5-5"` or `"gpt-6.2-astra"`). Defaults to the active enabled model.
   - `title` *(optional string)*: Short task card title displayed in the right-hand Copilot drawer.
