@@ -107,15 +107,23 @@ function extractEmbeddedIpv4FromIpv6(h) {
 }
 
 export function isExplicitLoopbackHost(rawHost) {
-  const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!host) return false;
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
-  const v4 = parseIpv4Octets(host);
+  const host = String(rawHost || '').trim().toLowerCase().replace(/\.$/, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+function isLoopbackIpAddress(rawIp) {
+  const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const v4 = parseIpv4Octets(ip);
   if (v4) return v4[0] === 127;
-  if (host.includes(':')) {
-    const h = parseIpv6Hextets(host);
+  if (ip.includes(':')) {
+    const h = parseIpv6Hextets(ip);
     if (!h) return false;
-    return h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0 && h[7] === 1;
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0 && h[7] === 1) {
+      return true;
+    }
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+      return (h[6] >> 8) === 127;
+    }
   }
   return false;
 }
@@ -229,6 +237,7 @@ export async function verifyOutboundUrlSafety(urlStr, opts = {}) {
     return { ok: true, host, dnsSkipped: true };
   }
 
+  const isLocalhostSubdomain = host.endsWith('.localhost');
   const lookupFn =
     typeof opts.dnsLookup === 'function'
       ? opts.dnsLookup
@@ -238,7 +247,7 @@ export async function verifyOutboundUrlSafety(urlStr, opts = {}) {
   try {
     records = await lookupFn(host, { all: true });
   } catch (err) {
-    if (opts.allowUnresolvedForProxy) {
+    if (opts.allowUnresolvedForProxy && !isLocalhostSubdomain) {
       return { ok: true, host, unresolvedForProxy: true };
     }
     throw err;
@@ -250,10 +259,19 @@ export async function verifyOutboundUrlSafety(urlStr, opts = {}) {
     .filter(Boolean);
 
   if (addresses.length === 0) {
-    if (opts.allowUnresolvedForProxy) {
+    if (opts.allowUnresolvedForProxy && !isLocalhostSubdomain) {
       return { ok: true, host, unresolvedForProxy: true };
     }
     throw new Error(`DNS resolution returned no addresses for ${host}`);
+  }
+
+  if (isLocalhostSubdomain) {
+    for (const ip of addresses) {
+      if (!isLoopbackIpAddress(ip)) {
+        throw new Error(`Blocked non-loopback DNS resolution for ${host} (SSRF protection)`);
+      }
+    }
+    return { ok: true, host, loopback: true, resolvedAddresses: addresses };
   }
 
   for (const ip of addresses) {
@@ -264,8 +282,28 @@ export async function verifyOutboundUrlSafety(urlStr, opts = {}) {
   return { ok: true, host, resolvedAddresses: addresses };
 }
 
+const DARWIN_SYSTEM_ROOT_LINKS = new Map([
+  ['/var', ['private/var', '/private/var']],
+  ['/tmp', ['private/tmp', '/private/tmp']],
+  ['/etc', ['private/etc', '/private/etc']],
+]);
+
+function resolveDarwinSystemRootPrefix(resolved) {
+  if (process.platform !== 'darwin') return resolved;
+  for (const [prefix, allowedTargets] of DARWIN_SYSTEM_ROOT_LINKS.entries()) {
+    if (resolved === prefix || resolved.startsWith(`${prefix}/`)) {
+      try {
+        if (fs.lstatSync(prefix).isSymbolicLink() && allowedTargets.includes(fs.readlinkSync(prefix))) {
+          return `/private${prefix}${resolved.slice(prefix.length)}`;
+        }
+      } catch {}
+    }
+  }
+  return resolved;
+}
+
 export function assertNoSymlink(filePath, { expectDir = false } = {}) {
-  const resolved = path.resolve(String(filePath || ''));
+  const resolved = resolveDarwinSystemRootPrefix(path.resolve(String(filePath || '')));
   const root = path.parse(resolved).root;
   const rel = path.relative(root, resolved);
   const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
@@ -290,6 +328,43 @@ export function assertNoSymlink(filePath, { expectDir = false } = {}) {
     }
   }
   return resolved;
+}
+
+export async function readResponseTextBounded(res, maxBytes = 2 * 1024 * 1024) {
+  const clRaw = res?.headers?.get?.('content-length') ?? res?.headers?.['content-length'];
+  const clBytes = clRaw !== null && clRaw !== undefined && clRaw !== '' ? Number(clRaw) : NaN;
+  if (Number.isFinite(clBytes) && clBytes > maxBytes) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+  }
+  if (typeof res?.body?.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let out = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const chunk = value instanceof Uint8Array ? value : Buffer.from(value);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+        }
+        out += decoder.decode(chunk, { stream: true });
+      }
+      out += decoder.decode();
+      return out;
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+  }
+  const text = typeof res?.text === 'function' ? await res.text() : '';
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+  }
+  return text;
 }
 
 export function atomicWriteFileExclusiveSync(filePath, content, mode = 0o600) {

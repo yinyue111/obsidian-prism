@@ -182,10 +182,25 @@
       if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
     }
   };
+  const findScrollParent = (el) => {
+    for (let cur = parEl(el); cur && cur.nodeType === 1; cur = parEl(cur)) {
+      if (ga(cur, 'data-testid') === 'autoscroll-viewport' || (cur.scrollHeight > cur.clientHeight + 4 && cur.scrollTop > 0)) return cur;
+    }
+    return null;
+  };
   const unlockHeight = (p) => {
     if (!p) return;
+    const prevH = lockedHeights.get(p) || 0;
     lockedHeights.delete(p);
-    if (p[K_ST] && p[K_ST].minHeight) p[K_ST].removeProperty('min-height');
+    if (!p[K_ST] || !p[K_ST].minHeight) return;
+    const sc = prevH > 0 && isConn(p) ? findScrollParent(p) : null;
+    const preRc = sc && sc.scrollTop > 0 && typeof p.getBoundingClientRect === 'function' ? p.getBoundingClientRect() : null;
+    const scTop = preRc && typeof sc.getBoundingClientRect === 'function' ? sc.getBoundingClientRect().top : 0;
+    p[K_ST].removeProperty('min-height');
+    if (preRc && preRc.top < scTop) {
+      const drift = preRc.bottom - p.getBoundingClientRect().bottom;
+      if (drift > 1) sc.scrollTop = Math.max(0, sc.scrollTop - drift);
+    }
   };
 
   function queryTriggers() {
@@ -1021,8 +1036,18 @@ trackedWaitPanels.delete(panel);
 
   let hasOffscreenLazyPanels = false;
   let hasOffscreenTitles = false;
-  const onScrollCapture = () => {
+  const SCROLL_IGNORE_TAGS = new Set(['PRE', 'CODE', 'TEXTAREA']);
+  const onScrollCapture = (ev) => {
     if (currentMode === 'off' || scrollTimer || (!hasOffscreenLazyPanels && !hasOffscreenTitles)) return;
+    const tgt = ev && ev.target;
+    if (tgt && tgt.nodeType === 1) {
+      const tag = String(tgt.tagName || '').toUpperCase();
+      if (
+        (SCROLL_IGNORE_TAGS.has(tag) || (typeof tgt.closest === 'function' && tgt.closest('pre, code, textarea'))) &&
+        ga(tgt, 'data-testid') !== 'autoscroll-viewport' &&
+        ga(tgt, 'data-testid') !== 'conversation-view'
+      ) return;
+    }
     scrollTimer = setTimeout(() => {
       scrollTimer = null;
       if (currentMode !== 'off' && (hasOffscreenLazyPanels || hasOffscreenTitles)) scheduleScan(20);
@@ -1032,20 +1057,12 @@ trackedWaitPanels.delete(panel);
 
   const onVisibilityChange = () => {
     if (isDocHiddenOrSleep()) {
-      if (streamingWatchTimer) {
-        clearTimeout(streamingWatchTimer);
-        streamingWatchTimer = null;
-      }
+      if (streamingWatchTimer) { clearTimeout(streamingWatchTimer); streamingWatchTimer = null; }
       clearTitleScanTimer();
       return;
     }
-    if (currentMode !== 'off' && trackedStreamingTriggers.size > 0) {
-      checkTrackedStreamingTriggers();
-    }
-    if (currentMode !== 'off' && translateTitles) {
-      syncTitleObserverTargets();
-      scheduleTitleScan(80);
-    }
+    if (currentMode !== 'off' && trackedStreamingTriggers.size > 0) checkTrackedStreamingTriggers();
+    if (currentMode !== 'off' && translateTitles) { syncTitleObserverTargets(); scheduleTitleScan(80); }
   };
 
   function restoreAllToolSummaries() {
@@ -1181,27 +1198,16 @@ trackedWaitPanels.delete(panel);
 
   function cancelFlushHandle(entry) {
     if (!entry) return;
-    if (entry.pRaf) {
-      getCafFn()?.(entry.pRaf);
-      entry.pRaf = null;
-    }
-    if (entry.pTm) {
-      clearTimeout(entry.pTm);
-      entry.pTm = null;
-    }
-    if (entry.fTm) {
-      clearTimeout(entry.fTm);
-      entry.fTm = null;
-    }
+    if (entry.pRaf) { getCafFn()?.(entry.pRaf); entry.pRaf = null; }
+    if (entry.pTm) { clearTimeout(entry.pTm); entry.pTm = null; }
+    if (entry.fTm) { clearTimeout(entry.fTm); entry.fTm = null; }
   }
 
   function cancelTranslateRequest(entry) {
     if (!entry || entry.x) return;
     entry.x = true;
     cancelFlushHandle(entry);
-    if (entry.id) {
-      void callDaemonRpc({ action: 'cancel-translate', requestId: entry.id }).catch(() => {});
-    }
+    if (entry.id) void callDaemonRpc({ action: 'cancel-translate', requestId: entry.id }).catch(() => {});
   }
 
   function applyPanelViewMode(panel) {
@@ -1301,10 +1307,7 @@ trackedWaitPanels.delete(panel);
   }
 
   function releasePrismOverlays() {
-    if (scrollTimer) {
-      clearTimeout(scrollTimer);
-      scrollTimer = null;
-    }
+    if (scrollTimer) { clearTimeout(scrollTimer); scrollTimer = null; }
     if (scrollBound && typeof document !== 'undefined' && document.removeEventListener) {
       document.removeEventListener('scroll', onScrollCapture, { capture: true });
       scrollBound = false;
@@ -1313,24 +1316,12 @@ trackedWaitPanels.delete(panel);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       visBound = false;
     }
-    clearAllStreamingWatchers();
-    stopTitleObserver();
-    restoreAllToolSummaries();
-    restoreAllTitles();
-    clearHydrateQueue();
-    clearPanelHlItems(null);
-    clearAllWaitTimers(false);
+    clearAllStreamingWatchers(); stopTitleObserver(); restoreAllToolSummaries(); restoreAllTitles();
+    clearHydrateQueue(); clearPanelHlItems(null); clearAllWaitTimers(false);
     for (const entry of inflightBySig.values()) cancelTranslateRequest(entry);
     inflightBySig.clear();
-    qsa(SEL_OVERLAY).forEach((ov) => {
-      const panel = parEl(ov);
-      ov.remove();
-      if (panel) cleanSinglePanelAttributes(panel);
-    });
-    qsa(SEL_TRIGGER).forEach((btn) => {
-      clearTriggerStatusBadge(btn);
-      cleanSinglePanelAttributes(nextSib(btn));
-    });
+    qsa(SEL_OVERLAY).forEach((ov) => { const p = parEl(ov); ov.remove(); if (p) cleanSinglePanelAttributes(p); });
+    qsa(SEL_TRIGGER).forEach((btn) => { clearTriggerStatusBadge(btn); cleanSinglePanelAttributes(nextSib(btn)); });
     qsa(`.${C_TRG}, [data-testid="prism-thought-general-config"]`).forEach((n) => n.remove());
     const rootEl = docRoot();
     ra(rootEl, 'data-ag-prism-thought-owner');
@@ -1341,12 +1332,7 @@ trackedWaitPanels.delete(panel);
     if (!btn) return false;
     if (ga(btn, 'data-op-thought-state') === 'streaming' || ga(btn, 'data-ag-cs-spark-streaming') === '1') return true;
     try {
-      if (
-        btn.querySelector &&
-        btn.querySelector(
-          '.animate-shimmer-text, .animate-spin, .animate-pulse, [class*="animate-shimmer"], .ag-cs-thinking-spark[data-state="streaming"]'
-        )
-      ) return true;
+      if (btn.querySelector?.('.animate-shimmer-text, .animate-spin, .animate-pulse, [class*="animate-shimmer"], .ag-cs-thinking-spark[data-state="streaming"]')) return true;
     } catch (_) {}
     const txt = (tc(btn) || '').trim();
     if (!txt || /已思考|Thought\s+for|Thought\s+process/i.test(txt)) return false;
@@ -1360,18 +1346,12 @@ trackedWaitPanels.delete(panel);
     return cls.includes('ag-prism-thought-overlay') || cls.includes('-zh-overlay');
   }
 
-  // Strict security whitelist: ONLY allow `file://` URIs; reject `javascript:`, `data:`, `vbscript:`, `http(s):`, etc.
   function sanitizeFileHref(rawHref) {
     const trimmed = trm(rawHref).replace(/^<|>$/g, '');
     if (!trimmed || /[\u0000-\u001f\u007f"'<>`]/.test(trimmed) || !/^file:\/\//i.test(trimmed)) return '';
     try {
-      if (typeof URL === 'function') {
-        const parsed = new URL(trimmed);
-        return parsed.protocol === 'file:' ? parsed.href : '';
-      }
-    } catch {
-      return '';
-    }
+      if (typeof URL === 'function') { const parsed = new URL(trimmed); return parsed.protocol === 'file:' ? parsed.href : ''; }
+    } catch { return ''; }
     return /^file:\/\/[^\s"'<>`]+$/i.test(trimmed) ? trimmed : '';
   }
 
@@ -2915,18 +2895,12 @@ trackedWaitPanels.delete(panel);
     const step = () => {
       hydrateHandle = null;
       if (currentMode === 'off') return clearHydrateQueue();
-      // 两阶段读写分离：先批量读取可见性/视口位置，再统一写入 DOM，消除多帧 Layout Thrashing
       const ready = [];
       while (hydrateQueue.length && ready.length < 3) {
         const it = hydrateQueue.shift();
-        if (isConn(it.p) && isPanelCurrentlyExpanded(it.p) && !isHiddenByAncestor(null, it.p) && probeViewportBand(it.p) > 0) {
-          ready.push(it);
-        }
+        if (isConn(it.p) && isPanelCurrentlyExpanded(it.p) && !isHiddenByAncestor(null, it.p) && probeViewportBand(it.p) > 0) ready.push(it);
       }
-      for (let i = 0; i < ready.length; i++) {
-        const it = ready[i];
-        renderTranslatedText(it.p, it.z, false, it.s, it.e);
-      }
+      for (let i = 0; i < ready.length; i++) renderTranslatedText(ready[i].p, ready[i].z, false, ready[i].s, ready[i].e);
       if (hydrateQueue.length) (hydrateHandle = setTimeout(step, 16))?.unref?.();
     };
     (hydrateHandle = setTimeout(step, 16))?.unref?.();
@@ -2936,25 +2910,19 @@ trackedWaitPanels.delete(panel);
     if (!btn) return;
     const expanded = ga(btn, A_EXP) === 'true';
     if (!expanded && !allowPreloadCollapsed) return;
-
     const panel = nextSib(btn);
     if (!panel || String(panel.tagName || '').toUpperCase() !== 'DIV') return;
 
     const streaming = isTriggerStreaming(btn);
     if (streaming) {
-      const now = nowMs();
-      const prevMeta = panelMeta.get(panel);
+      const now = nowMs(), prevMeta = panelMeta.get(panel);
       const alreadyStreamingPending = Boolean(prevMeta && prevMeta.s && ga(panel, A_PND) === '1');
       const meta = prevMeta || { h: '', c: now, s: true, m: true, f: 0, ds: '', ps: '', rs: '' };
-      meta.s = true;
-      meta.m = true;
-      meta.f = 0;
-      meta.c = now;
+      meta.s = true; meta.m = true; meta.f = 0; meta.c = now;
       panelMeta.set(panel, meta);
       clearPanelWaitTimer(panel);
       trackStreamingTrigger(btn, panel);
-      if (alreadyStreamingPending) return;
-      if (expanded && !isHiddenByAncestor(btn, panel)) renderPendingState(panel, getClientPack()[9], 'streaming');
+      if (!alreadyStreamingPending && expanded && !isHiddenByAncestor(btn, panel)) renderPendingState(panel, getClientPack()[9], 'streaming');
       return;
     }
     untrackStreamingTrigger(btn);
@@ -2971,56 +2939,31 @@ trackedWaitPanels.delete(panel);
     const inf = extractPanelInfo(panel);
     if (!inf.t || inf.z) {
       const prevMeta = panelMeta.get(panel);
-      // 防止 React 重绘期间短暂空文本把正在收束的思考块静默清掉并污染缓存签名
-      if (!inf.t && prevMeta && prevMeta.h && prevMeta.m && nowMs() - prevMeta.c < 2500) {
-        scheduleScan(180);
-        return;
-      }
+      if (!inf.t && prevMeta && prevMeta.h && prevMeta.m && nowMs() - prevMeta.c < 2500) { scheduleScan(180); return; }
       if (ga(panel, A_PND) === '1') clearPendingKeepRaw(panel);
-      if (ga(panel, A_RDY) === '1' || findDirectOverlay(panel)) {
-        cleanOverlayKeepRaw(panel);
-      }
+      if (ga(panel, A_RDY) === '1' || findDirectOverlay(panel)) cleanOverlayKeepRaw(panel);
       const m0 = prevMeta || {};
-      m0.ps = sigFromBody(inf.k, currentMode);
-      m0.rs = inf.s;
-      delete m0.skippedSig;
+      m0.ps = sigFromBody(inf.k, currentMode); m0.rs = inf.s; delete m0.skippedSig;
       panelMeta.set(panel, m0);
       return;
     }
 
-    const srcSkelHash = `sig${inf.k}`;
-    const sig = sigFromBody(inf.k, currentMode);
-
+    const srcSkelHash = `sig${inf.k}`, sig = sigFromBody(inf.k, currentMode);
     if (visExpanded && ga(panel, A_RDY) === '1' && ga(panel, A_SIG) === sig) {
       const meta = panelMeta.get(panel) || {};
-      meta.ds = sig;
-      meta.rs = inf.s;
-      delete meta.skippedSig;
+      meta.ds = sig; meta.rs = inf.s; delete meta.skippedSig;
       panelMeta.set(panel, meta);
       return;
     }
-
     const curMeta = panelMeta.get(panel);
-    if (curMeta && curMeta.skippedSig === sig && curMeta.rs === inf.s) {
-      return;
-    }
+    if (curMeta && curMeta.skippedSig === sig && curMeta.rs === inf.s) return;
 
     const now = nowMs();
     let meta = panelMeta.get(panel);
-    if (!meta) {
-      meta = { h: srcSkelHash, c: now, s: false, m: false, f: now - FINISH_GATE_MS, ds: '', ps: '', rs: '' };
-    } else if (meta.h !== srcSkelHash) {
-      meta.h = srcSkelHash;
-      meta.c = now;
-      meta.m = true;
-    }
-
-    if (meta.s && !meta.f) {
-      meta.s = false;
-      meta.f = now;
-    } else if (!meta.f) {
-      meta.f = now - FINISH_GATE_MS;
-    }
+    if (!meta) meta = { h: srcSkelHash, c: now, s: false, m: false, f: now - FINISH_GATE_MS, ds: '', ps: '', rs: '' };
+    else if (meta.h !== srcSkelHash) { meta.h = srcSkelHash; meta.c = now; meta.m = true; }
+    if (meta.s && !meta.f) { meta.s = false; meta.f = now; }
+    else if (!meta.f) meta.f = now - FINISH_GATE_MS;
     panelMeta.set(panel, meta);
 
     const cached = findCachedByBody(inf.k, currentMode);
@@ -3030,17 +2973,11 @@ trackedWaitPanels.delete(panel);
       const sendPlan = sliceThoughtForSafeSend(inf.t);
       const truncInfo = sendPlan.truncated ? sendPlan : null;
       if (visExpanded) {
-        if (syncHydrateBudget > 0) {
-          syncHydrateBudget--;
-          renderTranslatedText(panel, cached, false, sig, eng, { truncInfo });
-        } else {
-          enqueueHydrate(panel, cached, sig, eng);
-        }
+        if (syncHydrateBudget > 0) { syncHydrateBudget--; renderTranslatedText(panel, cached, false, sig, eng, { truncInfo }); }
+        else enqueueHydrate(panel, cached, sig, eng);
       } else {
         clearTriggerStatusBadge(panel);
-        meta.ps = sig;
-        meta.rs = inf.s;
-        panelMeta.set(panel, meta);
+        meta.ps = sig; meta.rs = inf.s; panelMeta.set(panel, meta);
       }
       return;
     }
@@ -3050,14 +2987,10 @@ trackedWaitPanels.delete(panel);
       bindPanelToInflight(activeFlight, panel, visExpanded);
       return;
     }
-
     if (isSigInCooldown(sig)) {
       const failMeta = getSigFailureMeta(sig);
-      if (visExpanded && ga(panel, A_FLD) !== '1') {
-        renderFailedState(panel, inf.t, currentMode, sig, failMeta ? { reason: failMeta.r, detail: failMeta.d } : null);
-      } else if (failMeta) {
-        syncTriggerStatusBadge(panel, failMeta.r, failMeta.d, sig, inf.t, currentMode);
-      }
+      if (visExpanded && ga(panel, A_FLD) !== '1') renderFailedState(panel, inf.t, currentMode, sig, failMeta ? { reason: failMeta.r, detail: failMeta.d } : null);
+      else if (failMeta) syncTriggerStatusBadge(panel, failMeta.r, failMeta.d, sig, inf.t, currentMode);
       return;
     }
 
@@ -3067,11 +3000,7 @@ trackedWaitPanels.delete(panel);
       const startedExpanded = expanded;
       const runWaitCallback = (graceAttempt) => {
         if (currentMode === 'off') return;
-        if (!isConn(btn)) {
-          // React 可能在静默等待窗口内重建了触发按钮节点，主动补扫而非静默放弃
-          scheduleScan(75);
-          return;
-        }
+        if (!isConn(btn)) { scheduleScan(75); return; }
         const liveExpanded = ga(btn, A_EXP) === 'true' || isPanelCurrentlyExpanded(panel);
         let liveAllowPreload = false;
         if (!liveExpanded && triggerTiming === 'preload') {
@@ -3079,11 +3008,7 @@ trackedWaitPanels.delete(panel);
           liveAllowPreload = Boolean(allBtns.length > 0 && allBtns[allBtns.length - 1] === btn);
         }
         if (!liveExpanded && !liveAllowPreload) {
-          // 展开态若在 QUIET_GATE 期间短暂抖动为未展开，给 1 次短宽限复核，避免误清 pending 静默丢翻
-          if (startedExpanded && graceAttempt === 0 && isConn(panel)) {
-            setPanelWaitTimer(panel, btn, () => runWaitCallback(1), 160);
-            return;
-          }
+          if (startedExpanded && graceAttempt === 0 && isConn(panel)) { setPanelWaitTimer(panel, btn, () => runWaitCallback(1), 160); return; }
           return clearPendingKeepRaw(panel);
         }
         processSingleTrigger(btn, liveAllowPreload, priority);
@@ -3091,7 +3016,6 @@ trackedWaitPanels.delete(panel);
       setPanelWaitTimer(panel, btn, () => runWaitCallback(0), waitMs + 25);
       return;
     }
-
     startOrJoinTranslation(panel, inf.t, currentMode, sig, srcSkelHash, visExpanded, { priority });
   }
 
@@ -3651,12 +3575,9 @@ const { containers, thoughtPanelSet } = preRead || collectToolSummaryTargets(rea
         else if (isSafeTitleObserverRoot(parEl(el))) desired.add(parEl(el));
         else if (isSafeTitleObserverRoot(el)) desired.add(el);
       } else {
-        // 如果已在 conversation-list-sidebar 内就无需重复挂到行级
         let covered = false;
         for (const root of desired) {
-          try {
-            if (root === el || (typeof root.contains === 'function' && root.contains(el))) { covered = true; break; }
-          } catch (_) {}
+          try { if (root === el || (typeof root.contains === 'function' && root.contains(el))) { covered = true; break; } } catch (_) {}
         }
         if (!covered) {
           const p = parEl(el);
@@ -3665,34 +3586,21 @@ const { containers, thoughtPanelSet } = preRead || collectToolSummaryTargets(rea
         }
       }
     }
-
-    if (!desired.size) {
-      stopTitleObserver();
-      return;
-    }
-
+    if (!desired.size) { stopTitleObserver(); return; }
     let needRebuild = !titleObserver;
     if (!needRebuild) {
       for (const cur of observedTitleRoots) {
-        if (!isConn(cur) || !desired.has(cur)) {
-          needRebuild = true;
-          break;
-        }
+        if (!isConn(cur) || !desired.has(cur)) { needRebuild = true; break; }
       }
     }
     if (needRebuild) {
-      if (titleObserver) {
-        try { titleObserver.disconnect(); } catch (_) {}
-      }
+      if (titleObserver) { try { titleObserver.disconnect(); } catch (_) {} }
       observedTitleRoots.clear();
       titleObserver = new MO((records) => {
         if (!translateTitles || currentMode === 'off' || titleInternalMutDepth > 0 || isDocHiddenOrSleep()) return;
         if (!Array.isArray(records) || !records.length) return;
         for (let i = 0; i < records.length; i++) {
-          if (isTitleMutationRelevant(records[i])) {
-            scheduleTitleScan(140);
-            return;
-          }
+          if (isTitleMutationRelevant(records[i])) { scheduleTitleScan(140); return; }
         }
       });
     }
@@ -3714,60 +3622,35 @@ const { containers, thoughtPanelSet } = preRead || collectToolSummaryTargets(rea
       titleFailedUntil.delete(oldest);
     }
   }
-
   function pruneDetachedTitleRecords() {
     if (!titleRecords.size) return;
     for (const rec of Array.from(titleRecords)) {
-      if (!rec || !rec.tn || !isConn(rec.tn)) {
-        if (rec && rec.tn) titleNodeMap.delete(rec.tn);
-        titleRecords.delete(rec);
-      }
+      if (!rec || !rec.tn || !isConn(rec.tn)) { if (rec?.tn) titleNodeMap.delete(rec.tn); titleRecords.delete(rec); }
     }
   }
-
   function scanConversationTitles() {
     pruneDetachedTitleRecords();
-    if (!translateTitles || currentMode === 'off' || typeof document === 'undefined') {
-      stopTitleObserver();
-      return;
-    }
+    if (!translateTitles || currentMode === 'off' || typeof document === 'undefined') { stopTitleObserver(); return; }
     syncTitleObserverTargets();
     const br = getBridge();
     if (!br || typeof br.translateStream !== 'function') return;
-
     const nodes = qsa(SEL_TITLE_CONTAINERS);
-    if (!nodes || !nodes.length) {
-      hasOffscreenTitles = false;
-      return;
-    }
-
-    const sidebarOn = isSidebarStudioActive();
-    const activeLang = resolveActiveLang();
-    const activeMode = currentMode;
-    const modePrefix = `${activeMode}:${activeLang}:`;
-    const visitedNodes = new Set();
-    const candidates = [];
-    const bcGroups = new Map();
+    if (!nodes || !nodes.length) { hasOffscreenTitles = false; return; }
+    const sidebarOn = isSidebarStudioActive(), activeLang = resolveActiveLang(), activeMode = currentMode;
+    const modePrefix = `${activeMode}:${activeLang}:`, visitedNodes = new Set(), candidates = [], bcGroups = new Map();
     let sawOffscreen = false;
-
     for (let i = 0; i < nodes.length && candidates.length < 40; i++) {
       const c = nodes[i];
-      if (!c || !isConn(c) || isHiddenByAncestor(null, c)) continue;
-      if (isTitleContainerExcluded(c, sidebarOn)) continue;
-      const tid = ga(c, 'data-testid') || '';
-      if (tid === 'breadcrumb-segment') {
+      if (!c || !isConn(c) || isHiddenByAncestor(null, c) || isTitleContainerExcluded(c, sidebarOn)) continue;
+      if ((ga(c, 'data-testid') || '') === 'breadcrumb-segment') {
         const gRoot = findBreadcrumbGroupRoot(c);
         let segs = bcGroups.get(gRoot);
-        if (!segs) {
-          segs = [];
-          bcGroups.set(gRoot, segs);
-        }
+        if (!segs) bcGroups.set(gRoot, (segs = []));
         segs.push(c);
         continue;
       }
       if (probeViewportBand(c) === 0) { sawOffscreen = true; watchOff(c); continue; }
-      const explicitTitleEl = findExplicitPrimaryTitleEl(c, c, sidebarOn);
-      collectTitleTextNodes(explicitTitleEl || c, c, candidates, visitedNodes, sidebarOn, activeLang, true);
+      collectTitleTextNodes(findExplicitPrimaryTitleEl(c, c, sidebarOn) || c, c, candidates, visitedNodes, sidebarOn, activeLang, true);
     }
     for (const segs of bcGroups.values()) {
       if (candidates.length >= 40) break;
@@ -3778,30 +3661,15 @@ const { containers, thoughtPanelSet } = preRead || collectToolSummaryTargets(rea
     }
     hasOffscreenTitles = sawOffscreen;
     if (!candidates.length) return;
-
-    const now = nowMs();
-    const uncached = [];
-    const uniqueTrimmed = [];
-    const uniqueIdxMap = new Map();
-
+    const now = nowMs(), uncached = [], uniqueTrimmed = [], uniqueIdxMap = new Map();
     for (let i = 0; i < candidates.length; i++) {
-      const cand = candidates[i];
-      const cacheKey = `${modePrefix}${cand.trimmed}`;
+      const cand = candidates[i], cacheKey = `${modePrefix}${cand.trimmed}`;
       const hit = titleCache.get(cacheKey) || toolSummaryCache.get(cacheKey);
-      if (hit) {
-        applyTitleText(cand, hit, activeLang, activeMode);
-        continue;
-      }
+      if (hit) { applyTitleText(cand, hit, activeLang, activeMode); continue; }
       const failUntil = titleFailedUntil.get(cacheKey);
-      if (failUntil) {
-        if (now < failUntil) continue;
-        titleFailedUntil.delete(cacheKey);
-      }
+      if (failUntil) { if (now < failUntil) continue; titleFailedUntil.delete(cacheKey); }
       uncached.push(cand);
-      if (!uniqueIdxMap.has(cand.trimmed)) {
-        uniqueIdxMap.set(cand.trimmed, uniqueTrimmed.length);
-        uniqueTrimmed.push(cand.trimmed);
-      }
+      if (!uniqueIdxMap.has(cand.trimmed)) { uniqueIdxMap.set(cand.trimmed, uniqueTrimmed.length); uniqueTrimmed.push(cand.trimmed); }
     }
 
     if (!uniqueTrimmed.length) return;

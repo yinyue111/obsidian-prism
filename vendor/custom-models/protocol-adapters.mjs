@@ -349,6 +349,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     let curEffort = requestedEffort;
     let useMaxComp = firstBuild.bodyObj.max_completion_tokens !== undefined;
     let omitToolChoice = false;
+    let omitStreamOptions = false;
     let activeBody = firstBuild.bodyObj;
     let res = await fetchImpl(firstBuild.endpoint, {
       method: 'POST',
@@ -358,10 +359,14 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       signal: tc.signal,
     });
 
-    // Adaptive HTTP 400 fallback: handles max_tokens<->max_completion_tokens swap, tool_choice fallback & max->xhigh->high->off downgrade
+    // Adaptive HTTP 400 fallback: handles stream_options, max_tokens<->max_completion_tokens swap, tool_choice fallback & max->xhigh->high->off downgrade
     for (let retry = 0; !res.ok && res.status === 400 && retry < 5; retry++) {
       const errTxt = await readErrorSnippet(res);
       let changed = false;
+      if (protocol === 'openai-completions' && !omitStreamOptions && /stream_options|include_usage/i.test(errTxt)) {
+        omitStreamOptions = true;
+        changed = true;
+      }
       if (protocol === 'openai-completions' && /max_tokens|max_completion_tokens/i.test(errTxt)) {
         useMaxComp = !useMaxComp;
         changed = true;
@@ -370,7 +375,12 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         omitToolChoice = true;
         changed = true;
       }
-      if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|effort|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) && curEffort && curEffort !== 'off') {
+      if (
+        (!/stream_options|include_usage/i.test(errTxt) || /reasoning_effort|thinking|effort/i.test(errTxt)) &&
+        /reasoning_effort|thinking|budget_tokens|thinkingConfig|effort|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) &&
+        curEffort &&
+        curEffort !== 'off'
+      ) {
         curEffort = curEffort === 'max' ? 'xhigh' : curEffort === 'xhigh' ? 'high' : null;
         changed = true;
       }
@@ -379,6 +389,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         useMaxCompletionTokens: useMaxComp,
         toolChoice: opts.toolChoice,
         omitToolChoice,
+        omitStreamOptions,
       });
       activeBody = rebuilt.bodyObj;
       res = await fetchImpl(rebuilt.endpoint, {

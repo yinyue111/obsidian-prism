@@ -93,47 +93,16 @@
     ':host([data-ag-chat-minimal="1"]) .pv-qt{margin-top:4px!important;padding-top:8px!important;border-top:1px solid var(--ag-chat-pulse-bd,rgba(255,255,255,.08))!important}',
   ].join('');
 
-  // 可用的 5 款 Gemini 对话模型（简洁日常说明）
+  // Available Gemini chat models
   const DEFAULT_GEMINI_MODELS = [
-    {
-      id: 'Gemini 4 Neon',
-      desc: '日常主力 · 适合大多数深度思考与复杂问答',
-      descEn: 'For most deep reasoning and complex questions',
-      efforts: ['Low', 'Medium', 'High', 'XHigh'],
-      defaultEffort: 'High',
-    },
-    {
-      id: 'Gemini 4 Carbon',
-      desc: '高难度推理 · 适合复杂分析与长文写作',
-      descEn: 'For complex analysis and long-form tasks',
-      efforts: ['Low', 'Medium', 'High'],
-      defaultEffort: 'High',
-    },
-    {
-      id: 'Gemini 4 Argon',
-      desc: '均衡稳健 · 适合综合分析与多步整理',
-      descEn: 'Balanced model for multi-step analysis',
-      efforts: ['Low', 'Medium', 'High'],
-      defaultEffort: 'High',
-    },
-    {
-      id: 'Gemini 4 Hydrogen',
-      desc: '快速响应 · 兼顾响应速度与回答质量',
-      descEn: 'Fast and efficient for everyday tasks',
-      efforts: ['Low', 'Medium', 'High', 'XHigh'],
-      defaultEffort: 'High',
-    },
-    {
-      id: 'Gemini 3.8 Flash',
-      desc: '轻快高效 · 适合日常问答与资料速读',
-      descEn: 'Lightweight and fast for daily Q&A and reading',
-      efforts: ['Low', 'Medium', 'High'],
-      defaultEffort: 'Medium',
-    },
+    { id: 'Gemini 4 Neon', desc: '日常主力 · 适合大多数深度思考与复杂问答', descEn: 'For most deep reasoning and complex questions', efforts: ['Low', 'Medium', 'High', 'XHigh'], defaultEffort: 'High' },
+    { id: 'Gemini 4 Carbon', desc: '高难度推理 · 适合复杂分析与长文写作', descEn: 'For complex analysis and long-form tasks', efforts: ['Low', 'Medium', 'High'], defaultEffort: 'High' },
+    { id: 'Gemini 4 Argon', desc: '均衡稳健 · 适合综合分析与多步整理', descEn: 'Balanced model for multi-step analysis', efforts: ['Low', 'Medium', 'High'], defaultEffort: 'High' },
+    { id: 'Gemini 4 Hydrogen', desc: '快速响应 · 兼顾响应速度与回答质量', descEn: 'Fast and efficient for everyday tasks', efforts: ['Low', 'Medium', 'High', 'XHigh'], defaultEffort: 'High' },
+    { id: 'Gemini 3.8 Flash', desc: '轻快高效 · 适合日常问答与资料速读', descEn: 'Lightweight and fast for daily Q&A and reading', efforts: ['Low', 'Medium', 'High'], defaultEffort: 'Medium' },
   ];
 
   const MODEL_DESC_BY_ID = new Map(DEFAULT_GEMINI_MODELS.map((m) => [m.id.toLowerCase(), m]));
-
   const CHAT_EFFORT_TIERS = [
     { id: 'Low', label: '低', fullLabel: '低 Low' },
     { id: 'Medium', label: '中', fullLabel: '中 Medium' },
@@ -558,6 +527,7 @@
     let searchOpen = false;
     let searchQuery = '';
     let searchComposing = false;
+    let searchDebounceTimer = null;
     let inlineFolderOpen = false;
     let inlineBoxOpen = false;
     let archivedOpen = false;
@@ -2220,7 +2190,7 @@
       const caps = getLiveCapabilities();
       const sig = JSON.stringify([
         cat.health,
-        cat.items.map((x) => `${x.cascadeId}:${x.status}:${x.updatedAt}:${x.title}`),
+        cat.items.map((x) => `${x.cascadeId}:${x.status}:${Math.floor((Number(x.updatedAt) || 0) / 60000)}:${x.title}`),
         cat.codeWorkspacePaths,
         (cat.hostProjects || []).map((p) => `${p.id}:${p.path}`),
         caps,
@@ -2293,18 +2263,11 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
         return null;
       }
 
-      const rawChildren = Array.from(nav.children).filter(
-        (c) => c && c.getAttribute && c.getAttribute(ROOT_ATTR) !== '1'
-      );
-
-      let headerSlot = null;
-      let codeBodySlots = [];
-
-      // 真实宿主布局：6 块（顶栏 40px、导航按钮区、上分割线、列表滚动区、下分割线、底栏 Customizations）
+      const rawChildren = Array.from(nav.children).filter((c) => c && c.getAttribute && c.getAttribute(ROOT_ATTR) !== '1');
+      let headerSlot = null, codeBodySlots = [];
       if (rawChildren.length >= 4 && rawChildren[0] && !rawChildren[0].contains(nativeList)) {
         headerSlot = rawChildren[0];
         let endIdx = rawChildren.length;
-        // 保留原生底栏（Customizations 按钮及紧邻其上的 1px 分割线）
         const last = rawChildren[endIdx - 1];
         if (last && !last.contains(nativeList)) {
           const lr = last.getBoundingClientRect();
@@ -2319,19 +2282,13 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
         }
         codeBodySlots = rawChildren.slice(1, endIdx);
       } else {
-        // 兜底结构（例如轻 DOM 测试环境）
         codeBodySlots = [nativeList];
       }
-
       if (codeBodySlots.length === 0) codeBodySlots = [nativeList];
       cachedSidebarSlots = {
-        nav,
-        nativeList,
-        headerSlot,
-        codeBodySlots,
+        nav, nativeList, headerSlot, codeBodySlots,
         childCount: nav.childElementCount ?? nav.children.length,
-        firstChild: nav.firstElementChild,
-        lastChild: nav.lastElementChild,
+        firstChild: nav.firstElementChild, lastChild: nav.lastElementChild,
       };
       return { nav, nativeList, headerSlot, codeBodySlots };
     }
@@ -2342,8 +2299,6 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
       if (!bridge || !bridge.isOnline() || !snapshot) return false;
       const slots = resolveNativeSidebarSlots();
       if (!slots) return false;
-
-      // 防空屏硬熔断：仅在无法读到目录且原生有行时，若切到 Chat 模式保护不盲隐藏
       if (snapshot.activeMode === 'code') {
         const nativeRows = slots.nativeList.querySelectorAll('[data-testid="conversation-row-sidebar"], button[data-cascade-id], a[href^="/c/"]');
         if (nativeRows.length > 0 && catalogItems.length === 0) {
@@ -3620,6 +3575,11 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
         });
         head.appendChild(newBtn);
 
+        const flushSearchRender = (immediate) => {
+          if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+          if (immediate || !searchQuery) { renderChatSidebarList(); return; }
+          searchDebounceTimer = setTimeout(() => { searchDebounceTimer = null; if (!destroyed) renderChatSidebarList(); }, 60);
+        };
         const searchBtn = el('button', 'ag-prism-sb-icon-btn');
         searchBtn.type = 'button';
         searchBtn.title = '搜索对话';
@@ -3630,11 +3590,9 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
           if (!searchOpen) {
             searchQuery = '';
             searchInput.value = '';
-            renderChatSidebarList();
+            flushSearchRender(true);
           } else {
-            setTimeout(() => {
-              if (typeof searchInput.focus === 'function') searchInput.focus();
-            }, 40);
+            setTimeout(() => { if (typeof searchInput.focus === 'function') searchInput.focus(); }, 40);
           }
         });
         head.appendChild(searchBtn);
@@ -3665,11 +3623,11 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
         searchInput.addEventListener('compositionend', () => {
           searchComposing = false;
           searchQuery = searchInput.value;
-          renderChatSidebarList();
+          flushSearchRender(!searchQuery);
         });
         searchInput.addEventListener('input', () => {
           searchQuery = searchInput.value;
-          if (!searchComposing) renderChatSidebarList();
+          if (!searchComposing) flushSearchRender(!searchQuery);
         });
         searchBox.appendChild(searchInput);
         searchOver.appendChild(searchBox);
@@ -4384,17 +4342,17 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
 
     function buildChatListRenderSig(activeCid, q, proj, dayKey) {
       const fmtItem = (it) =>
-        `${it.cascadeId}|${it.title || ''}|${it.status || ''}|${it.statusStartedAt || 0}|${it.pinned ? 1 : 0}|${it.archived ? 1 : 0}|${it.unread ? 1 : 0}|${it.updatedAt || 0}|${it.workspace || ''}|${it.workspacePath || ''}`;
+        `${it.cascadeId}|${it.title || ''}|${it.status || ''}|${it.pinned ? 1 : 0}|${it.archived ? 1 : 0}|${it.unread ? 1 : 0}|${Math.floor((Number(it.updatedAt) || 0) / 60000)}|${it.workspace || ''}|${it.workspacePath || ''}`;
       const selIds = multiSelectMode ? [...selectedBatchIds].sort().join(',') : '';
       const kRootSig = (proj.knowledge.rootItems || []).map(fmtItem).join(';');
       const kFoldersSig = (proj.knowledge.folders || [])
-        .map((f) => `${f.id}|${f.name || ''}|${f.collapsed ? 1 : 0}:${(f.items || []).map(fmtItem).join(',')}`)
+        .map((f) => `${f.id}|${f.name || ''}|${f.collapsed ? 1 : 0}:${f.collapsed ? (f.items || []).length : (f.items || []).map(fmtItem).join(',')}`)
         .join(';');
       const sProjSig = (proj.spark.projects || [])
-        .map((p) => `${p.id}|${p.name || ''}|${p.collapsed ? 1 : 0}|${p.sharedWithCode ? 1 : 0}:${(p.items || []).map(fmtItem).join(',')}`)
+        .map((p) => `${p.id}|${p.name || ''}|${p.collapsed ? 1 : 0}|${p.sharedWithCode ? 1 : 0}:${p.collapsed ? (p.items || []).length : (p.items || []).map(fmtItem).join(',')}`)
         .join(';');
       const archCount = Number(proj.archived?.totalCount ?? 0);
-      const archSig = ((proj.archived && proj.archived.items) || []).map(fmtItem).join(';');
+      const archSig = archivedOpen ? ((proj.archived && proj.archived.items) || []).map(fmtItem).join(';') : '';
       return `${dayKey}#${activeCid}#${q}#${multiSelectMode ? 1 : 0}#${selIds}#${inlineFolderOpen ? 1 : 0}#${inlineBoxOpen ? 1 : 0}#${archivedOpen ? 1 : 0}#${draggingCid || ''}#${kRootSig}#${kFoldersSig}#${sProjSig}#${archCount}:${archSig}`;
     }
 
@@ -4517,6 +4475,9 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
           }
         }
 
+        const mountRows = (box, arr) => {
+          for (let k = 0; k < arr.length; k++) box.appendChild(renderChatSessionRow(arr[k], arr[k].cascadeId === activeCid));
+        };
         const kFolders = proj.knowledge.folders || [];
         for (let i = 0; i < kFolders.length; i++) {
           const f = kFolders[i];
@@ -4539,14 +4500,14 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
           const fGrid = el('div', 'ag-prism-sb-folder-grid');
           fGrid.setAttribute('data-collapsed', f.collapsed ? '1' : '0');
           const fOver = el('div', 'ag-prism-sb-folder-over');
-          for (let j = 0; j < fItems.length; j++) {
-            fOver.appendChild(renderChatSessionRow(fItems[j], fItems[j].cascadeId === activeCid));
-          }
+          if (!f.collapsed) mountRows(fOver, fItems);
           fGrid.appendChild(fOver);
 
           gh.addEventListener('click', () => {
             const nextCollapsed = !f.collapsed;
+            f.collapsed = nextCollapsed;
             lastChatListRenderSig = '';
+            if (!nextCollapsed && !fOver.firstChild) mountRows(fOver, fItems);
             gh.setAttribute('data-collapsed', nextCollapsed ? '1' : '0');
             fGrid.setAttribute('data-collapsed', nextCollapsed ? '1' : '0');
             void callDaemonRpc('set-knowledge-folder-collapsed', { folderId: f.id, collapsed: nextCollapsed });
@@ -4661,14 +4622,14 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
             const pGrid = el('div', 'ag-prism-sb-folder-grid');
             pGrid.setAttribute('data-collapsed', p.collapsed ? '1' : '0');
             const pOver = el('div', 'ag-prism-sb-folder-over');
-            for (let j = 0; j < pItems.length; j++) {
-              pOver.appendChild(renderChatSessionRow(pItems[j], pItems[j].cascadeId === activeCid));
-            }
+            if (!p.collapsed) mountRows(pOver, pItems);
             pGrid.appendChild(pOver);
 
             gh.addEventListener('click', () => {
               const nextCollapsed = !p.collapsed;
+              p.collapsed = nextCollapsed;
               lastChatListRenderSig = '';
+              if (!nextCollapsed && !pOver.firstChild) mountRows(pOver, pItems);
               gh.setAttribute('data-collapsed', nextCollapsed ? '1' : '0');
               pGrid.setAttribute('data-collapsed', nextCollapsed ? '1' : '0');
               void callDaemonRpc('set-spark-project-collapsed', { sparkProjectId: p.id, collapsed: nextCollapsed });
@@ -4731,14 +4692,13 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
           const aGrid = el('div', 'ag-prism-sb-folder-grid');
           aGrid.setAttribute('data-collapsed', archivedOpen ? '0' : '1');
           const aOver = el('div', 'ag-prism-sb-folder-over');
-          for (let i = 0; i < archivedItems.length; i++) {
-            aOver.appendChild(renderChatSessionRow(archivedItems[i], archivedItems[i].cascadeId === activeCid));
-          }
+          if (archivedOpen) mountRows(aOver, archivedItems);
           aGrid.appendChild(aOver);
 
           ah.addEventListener('click', () => {
             archivedOpen = !archivedOpen;
             lastChatListRenderSig = '';
+            if (archivedOpen && !aOver.firstChild) mountRows(aOver, archivedItems);
             ah.setAttribute('data-collapsed', archivedOpen ? '0' : '1');
             aGrid.setAttribute('data-collapsed', archivedOpen ? '0' : '1');
           });
@@ -5169,25 +5129,14 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
         }
 
         if (mode === 'code') {
-          if (modeJustChanged) {
-            try { W.__agPrism?.suppressEntryMotion?.(950); } catch {}
-          }
-          // Code 模式：100% 原封不动释放原生侧边栏（保留全部工作区分组、运行态动画、Swarm 与子代理标识）
+          if (modeJustChanged) { try { W.__agPrism?.suppressEntryMotion?.(950); } catch {} }
           const returningNodes = host.parkedNativeNodes.slice();
           restoreNativeSidebarVisibility();
           if (modeJustChanged && currentCfg.motionLevel !== 'off') {
-            for (let i = 0; i < returningNodes.length; i++) {
-              const n = returningNodes[i];
-              if (n && n.classList) n.classList.add('ag-prism-code-returning');
-            }
-            setTimeout(() => {
-              runGuarded(() => {
-                for (let i = 0; i < returningNodes.length; i++) {
-                  const n = returningNodes[i];
-                  if (n && n.classList) n.classList.remove('ag-prism-code-returning');
-                }
-              });
-            }, 240);
+            for (let i = 0; i < returningNodes.length; i++) returningNodes[i]?.classList?.add('ag-prism-code-returning');
+            setTimeout(() => runGuarded(() => {
+              for (let i = 0; i < returningNodes.length; i++) returningNodes[i]?.classList?.remove('ag-prism-code-returning');
+            }), 240);
           }
           applyCodeModeChatRowFilter();
           if (host.chatPaneEl) {
@@ -5195,14 +5144,10 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
             host.chatPaneEl.setAttribute('data-entering', '0');
           }
         } else {
-          // Chat 模式：仅柔和收起原生列表区（保留原生顶栏与底栏），平滑展开 Chat 面板
           const nextParked = [];
           for (let i = 0; i < slots.codeBodySlots.length; i++) {
             const node = slots.codeBodySlots[i];
-            if (node && node.classList) {
-              node.classList.add('ag-prism-sb-native-hidden');
-              nextParked.push(node);
-            }
+            if (node && node.classList) { node.classList.add('ag-prism-sb-native-hidden'); nextParked.push(node); }
           }
           host.parkedNativeNodes = nextParked;
           if (host.chatPaneEl) {
@@ -5211,9 +5156,7 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
           }
           renderChatSidebarList();
         }
-        if (modeJustChanged) {
-          try { W.__agPrism?.sync?.(); } catch {}
-        }
+        if (modeJustChanged) { try { W.__agPrism?.sync?.(); } catch {} }
       });
     }
 
@@ -5350,27 +5293,13 @@ return { nav: cachedSidebarSlots.nav, nativeList: cachedSidebarSlots.nativeList,
       closePopover();
       closeModal();
       uninstallChatSendGuard();
-      if (syncTimer) {
-        clearTimeout(syncTimer);
-        syncTimer = null;
-      }
-      if (probeTimer) {
-        clearTimeout(probeTimer);
-        probeTimer = null;
-      }
+      if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+      if (probeTimer) { clearTimeout(probeTimer); probeTimer = null; }
       probeAttempts = 0;
-      if (toastTimer) {
-        clearTimeout(toastTimer);
-        toastTimer = null;
-      }
-      if (canvasFadeTimer) {
-        clearTimeout(canvasFadeTimer);
-        canvasFadeTimer = null;
-      }
-      if (composerChipTimer) {
-        clearTimeout(composerChipTimer);
-        composerChipTimer = null;
-      }
+      if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+      if (canvasFadeTimer) { clearTimeout(canvasFadeTimer); canvasFadeTimer = null; }
+      if (composerChipTimer) { clearTimeout(composerChipTimer); composerChipTimer = null; }
+      if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
       clearPendingAttachments();
       host.pendingFirstAttachments = [];
       sessionModelOverrides.clear();

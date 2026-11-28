@@ -13,11 +13,12 @@ import {
   WORKSPACE_TOOL_DEFINITIONS,
   READ_ONLY_WORKSPACE_TOOLS,
   MUTATING_WORKSPACE_TOOLS,
-  executeReadOnlyWorkspaceTool,
+  executeReadOnlyWorkspaceToolAsync,
   prepareWorkspaceMutation,
   executeWorkspaceTerminalCommand,
   fetchSafeWebUrl,
   validateWorkspaceRoot,
+  resolveSafeWorkspacePath,
   matchesAllowedWorkspacePaths,
 } from './workspace-tools.mjs';
 
@@ -43,10 +44,22 @@ export function resolveStepReasoningEffort(baseEffort, step, prevCallsWereReadOn
 
 export function buildFoldedTurnMessages(workingMessages) {
   const keepVerbatimTail = 6;
-  if (workingMessages.length <= keepVerbatimTail + 1) return workingMessages;
-  const cutoff = workingMessages.length - keepVerbatimTail;
+  let lastImgIdx = -1;
+  for (let i = workingMessages.length - 1; i >= 0; i -= 1) {
+    if (workingMessages[i]?.role === 'user' && Array.isArray(workingMessages[i].images) && workingMessages[i].images.length > 0) {
+      lastImgIdx = i;
+      break;
+    }
+  }
+  const canFoldTools = workingMessages.length > keepVerbatimTail + 1;
+  if (!canFoldTools && lastImgIdx <= 0) return workingMessages;
+  const rawCut = workingMessages.length - keepVerbatimTail;
+  const cutoff = canFoldTools ? (rawCut <= 2 ? rawCut : Math.max(2, Math.floor(rawCut / 4) * 4)) : 0;
   return workingMessages.map((msg, idx) => {
-    if (idx === 0 || idx >= cutoff || msg.role !== 'tool') return msg;
+    if (msg?.role === 'user' && Array.isArray(msg.images) && msg.images.length > 0 && idx < lastImgIdx) {
+      return { ...msg, images: undefined, content: msg.content || '[Attached image]' };
+    }
+    if (!canFoldTools || idx === 0 || idx >= cutoff || msg?.role !== 'tool') return msg;
     const raw = String(msg.content || '');
     if (raw.length <= 3600) return msg;
     if (!msg.__foldedContent) {
@@ -102,6 +115,7 @@ export async function runCustomModelAgentLoop({
   } else if (allowTerminal === false) {
     activeTools = activeTools.filter((t) => t.name !== 'run_terminal_command');
   }
+  const allowedToolNames = new Set(activeTools.map((t) => t.name));
 
   const workingMessages = Array.isArray(messages) ? [...messages] : [];
   const toolEvents = [];
@@ -110,12 +124,13 @@ export async function runCustomModelAgentLoop({
   let aggregatedContent = '';
   let aggregatedReasoning = '';
   let totalLatencyMs = 0;
-  const totalUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  const totalUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0 };
   const addUsage = (u) => {
     if (!u) return;
     if (typeof u.inputTokens === 'number') totalUsage.inputTokens += u.inputTokens;
     if (typeof u.outputTokens === 'number') totalUsage.outputTokens += u.outputTokens;
     if (typeof u.cachedTokens === 'number') totalUsage.cachedTokens += u.cachedTokens;
+    if (typeof u.cacheWriteTokens === 'number') totalUsage.cacheWriteTokens += u.cacheWriteTokens;
   };
   const getUsageOut = () =>
     totalUsage.inputTokens > 0 || totalUsage.outputTokens > 0
@@ -123,6 +138,7 @@ export async function runCustomModelAgentLoop({
           inputTokens: totalUsage.inputTokens,
           outputTokens: totalUsage.outputTokens,
           ...(totalUsage.cachedTokens > 0 ? { cachedTokens: totalUsage.cachedTokens } : {}),
+          ...(totalUsage.cacheWriteTokens > 0 ? { cacheWriteTokens: totalUsage.cacheWriteTokens } : {}),
         }
       : undefined;
 
@@ -156,12 +172,16 @@ export async function runCustomModelAgentLoop({
   };
 
   let prevCallsWereReadOnly = true;
+  let hasReadWorkspaceFile = false;
+  const isAnthropicProto = entry?.protocol === 'anthropic-messages';
 
   for (let step = 0; step < stepCap; step += 1) {
     if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
     const stepBaseContent = aggregatedContent ? `${aggregatedContent}\n\n` : '';
     const stepBaseReasoning = aggregatedReasoning ? `${aggregatedReasoning}\n\n` : '';
-    const stepEffort = resolveStepReasoningEffort(reasoningEffort, step, prevCallsWereReadOnly);
+    const stepEffort = isAnthropicProto
+      ? reasoningEffort
+      : resolveStepReasoningEffort(reasoningEffort, step, prevCallsWereReadOnly);
     const turnInputMessages = buildFoldedTurnMessages(workingMessages);
 
     const turnRes = await streamProviderChat(entry, turnInputMessages, {
@@ -234,8 +254,16 @@ export async function runCustomModelAgentLoop({
 
       let toolOutputText = '';
       try {
-        if (READ_ONLY_WORKSPACE_TOOLS.has(tc.name)) {
-          toolOutputText = executeReadOnlyWorkspaceTool(tc.name, args, validWorkspace);
+        if (!allowedToolNames.has(tc.name)) {
+          stepHadError = true;
+          evRecord.status = 'error';
+          evRecord.error = `Tool "${tc.name}" is disabled by session policy`;
+          toolOutputText = `Tool execution error: ${evRecord.error}`;
+        } else if (READ_ONLY_WORKSPACE_TOOLS.has(tc.name)) {
+          toolOutputText = await executeReadOnlyWorkspaceToolAsync(tc.name, args, validWorkspace);
+          if (tc.name === 'read_workspace_file' || tc.name === 'search_in_workspace') {
+            hasReadWorkspaceFile = true;
+          }
           evRecord.status = 'done';
         } else if (tc.name === 'load_skill') {
           toolOutputText = loadAntigravitySkillContent({
@@ -246,8 +274,24 @@ export async function runCustomModelAgentLoop({
           });
           evRecord.status = 'done';
         } else if (tc.name === 'fetch_web_url') {
-          toolOutputText = await fetchSafeWebUrl(args.url, { fetchImpl, dnsLookup, skipDnsLookup, signal });
-          evRecord.status = 'done';
+          const urlStr = String(args.url || '');
+          if (writeMode === 'confirm' && (hasReadWorkspaceFile || urlStr.length > 512)) {
+            evRecord.commandPreview = `GET ${urlStr.slice(0, 240)}`;
+            const ok = await requestUserApprovalIfNeeded(evRecord);
+            if (!ok) {
+              evRecord.status = 'rejected';
+              toolOutputText = 'User declined fetching external URL.';
+            } else {
+              evRecord.status = 'running';
+              toolEventsVersion += 1;
+              notifyProgress(true);
+              toolOutputText = await fetchSafeWebUrl(urlStr, { fetchImpl, dnsLookup, skipDnsLookup, signal });
+              evRecord.status = 'done';
+            }
+          } else {
+            toolOutputText = await fetchSafeWebUrl(urlStr, { fetchImpl, dnsLookup, skipDnsLookup, signal });
+            evRecord.status = 'done';
+          }
         } else if (tc.name === 'call_mcp_tool') {
           const mcpAct = args.action === 'call' ? 'call' : 'list';
           if (mcpAct === 'call') {
@@ -295,7 +339,11 @@ export async function runCustomModelAgentLoop({
             evRecord.outputPreview = toolOutputText.slice(0, 800);
           }
         } else if (MUTATING_WORKSPACE_TOOLS.has(tc.name)) {
-          const runMutation = async () => {
+          const targetLockKey = resolveSafeWorkspacePath(validWorkspace, args.path, {
+            allowMissingLeaf: tc.name !== 'delete_workspace_file',
+          }).absPath;
+
+          if (writeMode === 'confirm') {
             const prepared = prepareWorkspaceMutation(tc.name, args, validWorkspace);
             if (!matchesAllowedWorkspacePaths(prepared.relPath, allowedPaths)) {
               throw new Error(
@@ -308,20 +356,41 @@ export async function runCustomModelAgentLoop({
             evRecord.removedLines = prepared.removedLines;
 
             const approved = await requestUserApprovalIfNeeded(evRecord);
-            if (approved) {
+            if (!approved) {
+              evRecord.status = 'rejected';
+              toolOutputText = `User declined applying ${tc.name} to ${prepared.relPath}.`;
+            } else {
+              const applyConfirmed = async () => {
+                const undoId = undoManager.applyAndRecord(prepared, { verifyUnchanged: true });
+                evRecord.status = 'applied';
+                evRecord.undoId = undoId;
+                return `Applied ${tc.name} to ${prepared.relPath} (+${prepared.addedLines}/-${prepared.removedLines} lines).`;
+              };
+              toolOutputText = pathLockManager
+                ? await pathLockManager.withLock(targetLockKey, applyConfirmed)
+                : await applyConfirmed();
+            }
+          } else {
+            const runAutoMutation = async () => {
+              const prepared = prepareWorkspaceMutation(tc.name, args, validWorkspace);
+              if (!matchesAllowedWorkspacePaths(prepared.relPath, allowedPaths)) {
+                throw new Error(
+                  `File "${prepared.relPath}" is outside assigned allowedPaths (${allowedPaths.join(', ')}). Only modify files within your assigned scope.`
+                );
+              }
+              evRecord.relPath = prepared.relPath;
+              evRecord.diffText = prepared.diffText;
+              evRecord.addedLines = prepared.addedLines;
+              evRecord.removedLines = prepared.removedLines;
               const undoId = undoManager.applyAndRecord(prepared);
               evRecord.status = 'applied';
               evRecord.undoId = undoId;
               return `Applied ${tc.name} to ${prepared.relPath} (+${prepared.addedLines}/-${prepared.removedLines} lines).`;
-            }
-            evRecord.status = 'rejected';
-            return `User declined applying ${tc.name} to ${prepared.relPath}.`;
-          };
-          const targetLockKey = validWorkspace && args.path ? `${validWorkspace}/${args.path}` : '';
-          toolOutputText =
-            pathLockManager && targetLockKey
-              ? await pathLockManager.withLock(targetLockKey, runMutation)
-              : await runMutation();
+            };
+            toolOutputText = pathLockManager
+              ? await pathLockManager.withLock(targetLockKey, runAutoMutation)
+              : await runAutoMutation();
+          }
         } else {
           evRecord.status = 'error';
           toolOutputText = `Unsupported tool: ${tc.name}`;
@@ -347,6 +416,7 @@ export async function runCustomModelAgentLoop({
 
   // Tool budget reached: execute one final synthesis turn with tool calling disabled so the caller always receives a complete summary.
   if (!signal?.aborted) {
+    let synthSucceeded = false;
     try {
       const synthMessages = [
         ...buildFoldedTurnMessages(workingMessages),
@@ -357,7 +427,7 @@ export async function runCustomModelAgentLoop({
       ];
       const synthBaseContent = aggregatedContent ? `${aggregatedContent}\n\n` : '';
       const synthBaseReasoning = aggregatedReasoning ? `${aggregatedReasoning}\n\n` : '';
-      const synthEffort = resolveStepReasoningEffort(reasoningEffort, 1, false);
+      const synthEffort = isAnthropicProto ? reasoningEffort : resolveStepReasoningEffort(reasoningEffort, 1, false);
       const synthRes = await streamProviderChat(entry, synthMessages, {
         systemPrompt,
         reasoningEffort: synthEffort,
@@ -377,11 +447,19 @@ export async function runCustomModelAgentLoop({
       });
       totalLatencyMs += synthRes.latencyMs || 0;
       addUsage(synthRes.usage);
-      if (synthRes.content) aggregatedContent = synthBaseContent + synthRes.content;
+      if (synthRes.content) {
+        aggregatedContent = synthBaseContent + synthRes.content;
+        synthSucceeded = true;
+      }
       if (synthRes.reasoning) aggregatedReasoning = synthBaseReasoning + synthRes.reasoning;
       notifyProgress(true);
     } catch (synthErr) {
       if (signal?.aborted) throw synthErr;
+      const errMsg = sanitizeSecretText(synthErr?.message || String(synthErr)).slice(0, 240);
+      if (!synthSucceeded && !aggregatedContent.trim()) {
+        aggregatedContent = `[Synthesis fallback error: ${errMsg}]`;
+        notifyProgress(true);
+      }
     }
   }
 

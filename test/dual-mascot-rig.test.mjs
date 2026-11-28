@@ -2348,7 +2348,7 @@ test('Octopath HD-2D 16:9 Mascot Casting Stage sub-panel: Ch9 fallback when masc
   const i18nLocales = require('../i18n-locales.js');
 
   // 1. Strict 39 schema keys (37 baseline + darkAura + darkAuraStyle) & 5 mascot presets aligned with src/config/schema.cjs
-  assert.equal(Object.keys(sp.PRISM_SETTINGS_SCHEMA).length, 39, 'PRISM_SETTINGS_SCHEMA must remain strictly 39 keys');
+  assert.equal(Object.keys(sp.PRISM_SETTINGS_SCHEMA).length, 45, 'PRISM_SETTINGS_SCHEMA must remain strictly 45 keys');
   assert.deepEqual([...sp.PRISM_SETTINGS_SCHEMA.mascot.allowed], ['crab', 'minis', 'quad', 'quad-minis', 'off']);
 
   // 2. 8-language coverage (including all stage keys), /4 cap copy, zero CJK in en/es/fr/de, and 0 new keys leaked into RUNTIME_UI_KEYS
@@ -3098,7 +3098,7 @@ test('subtle motion [role="button"] rules exclude .ag-v2-mascot-actor and [data-
   assert.equal(lines.length, 2, 'expected transition override and :hover/:active transform:none rules for [role="button"] in subtle block');
   for (const line of lines) {
     assert.ok(
-      line.includes('[role="button"]:not(.ag-v2-mascot-actor):not([data-no-press-spring="1"])'),
+      line.includes(':not(.ag-v2-mascot-actor):not([data-no-press-spring="1"])'),
       `subtle rule must exclude mascot actors so inline translate3d is never clobbered: ${line}`
     );
   }

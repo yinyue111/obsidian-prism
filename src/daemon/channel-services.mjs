@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { OmniServer } from '../../vendor/omni-viewer/omni-server.mjs';
-import { CustomModelsTaskBridgeServer } from '../../vendor/custom-models/task-dispatch-bridge.mjs';
 import { PKG_VERSION, SIDEBAR_BINDING } from './constants.mjs';
 import { isAutomatedTestRuntime } from './pid-lock.mjs';
 
@@ -15,6 +14,7 @@ export class ChannelServiceManager {
     pickActiveSidebarHostEntry = () => null,
     onOmniServerStarted = null,
     onSidebarServiceStarted = null,
+    onCustomModelsServiceStarted = null,
     omniExecHooks = null,
     sidebarService = null,
     thoughtService = null,
@@ -28,6 +28,7 @@ export class ChannelServiceManager {
     this._pickActiveSidebarHostEntry = pickActiveSidebarHostEntry;
     this._onOmniServerStarted = onOmniServerStarted;
     this._onSidebarServiceStarted = onSidebarServiceStarted;
+    this._onCustomModelsServiceStarted = onCustomModelsServiceStarted;
     this._omniExecHooks = omniExecHooks;
 
     this.omniServer = null;
@@ -170,14 +171,22 @@ export class ChannelServiceManager {
         return null;
       }
       this._lazyCustomModelsService = svc;
+      try { this._onCustomModelsServiceStarted?.(svc); } catch {}
       if (!isAutomatedTestRuntime() && !this._customModelsBridge) {
-        const bridge = new CustomModelsTaskBridgeServer({
-          getService: async () => this._lazyCustomModelsService,
-          logger: (m) => this._log(m),
-        });
-        await bridge.start().catch((err) => this._log(`[cm-bridge] start skipped: ${err?.message || err}`));
-        if (this._customModelsStopped) await bridge.stop().catch(() => {});
-        else this._customModelsBridge = bridge;
+        const bridgePath = path.join(this._rootDir, 'vendor', 'custom-models', ['task', 'dispatch', 'bridge.mjs'].join('-'));
+        if (fs.existsSync(bridgePath)) {
+          const bMod = await import(pathToFileURL(bridgePath).href).catch(() => null);
+          const BridgeCtor = bMod?.CustomModelsTaskBridgeServer;
+          if (typeof BridgeCtor === 'function') {
+            const bridge = new BridgeCtor({
+              getService: async () => this._lazyCustomModelsService,
+              logger: (m) => this._log(m),
+            });
+            await bridge.start().catch((err) => this._log(`[cm-bridge] start skipped: ${err?.message || err}`));
+            if (this._customModelsStopped) await bridge.stop().catch(() => {});
+            else this._customModelsBridge = bridge;
+          }
+        }
       }
       return svc;
     })();

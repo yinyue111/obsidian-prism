@@ -1,5 +1,4 @@
-// Obsidian Prism — Channel 17 Custom Models Client (Incremental Streaming, Resizable/Docked Split, Multimodal & / @ Mentions)
-// Strict 0 innerHTML / 0 outerHTML (Trusted Types safe).
+// Channel 17 Custom Models Client (0 innerHTML, Trusted Types safe)
 (function (root) {
   'use strict';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);
@@ -8,6 +7,7 @@
   const BINDING_NAME = '__agPrismCustomModelsCall';
   const CTX_LIMIT_STEPS = [8, 16, 4, 0];
   const EFFORT_KEYS = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const ap = (p, ...cs) => { for (const c of cs) if (c) p.appendChild(c); return p; };
 
   function createCustomModelsController(ctx = {}) {
     const win = ctx.window || G;
@@ -21,7 +21,7 @@
     win.__agPrismCustomModelsBridge = G.__agPrismCustomModelsBridge = bridge;
     const sessionVault = ex?.createSessionVault ? ex.createSessionVault(win) : null;
 
-    let destroyed = false, activeThreadKey = 'global', activeStreamId = '', hostSyncLimitIdx = 0;
+    let destroyed = false, activeThreadKey = 'global', activeStreamId = '', hostSyncLimitIdx = 0, threadEpoch = 0, deferredCascadeId = null;
     let state = { activeModelId: '', providers: [], models: [], presets: [], protocols: [] };
     let messages = sessionVault ? sessionVault.load('global') : [];
     let useAgyPrompt = true, writeMode = 'confirm', currentEffort = 'high', explicitWorkspace = '', resolvedWorkspace = '', lastProbedCascadeId = '';
@@ -52,7 +52,9 @@
     }
 
     function syncThreadForCascade(cascadeId) {
-      if (!sessionVault || activeStreamId) return;
+      if (!sessionVault) return;
+      if (activeStreamId) { deferredCascadeId = cascadeId || 'global'; return; }
+      deferredCascadeId = null;
       const nextKey = cascadeId || 'global';
       if (nextKey === activeThreadKey) return;
       sessionVault.save(activeThreadKey, messages);
@@ -83,18 +85,13 @@
       if (popoverEl) popoverEl.hidden = true;
     }
 
-    // Ultra-fast O(1) pill update (<0.2ms) for instant model/effort switching!
     function syncActiveModelPillsOnly() {
-      const copy = getCopy(doc);
-      const active = getActiveModel();
+      const copy = getCopy(doc), active = getActiveModel();
       if (modelPillBtn) {
         const sig = `${active?.id || ''}:${active?.displayName || ''}:${active?.brand || ''}`;
         if (modelPillBtn.getAttribute('data-cm-sig') !== sig) {
-          modelPillBtn.setAttribute('data-cm-sig', sig);
-          modelPillBtn.replaceChildren();
-          modelPillBtn.appendChild(createBrandSvg(doc, active?.brand || 'custom', 13));
-          modelPillBtn.appendChild(mk(doc, 'span', 'ag-cm-pill-txt', active ? active.displayName : copy.noModels));
-          modelPillBtn.appendChild(mk(doc, 'span', '', '▾'));
+          modelPillBtn.setAttribute('data-cm-sig', sig); modelPillBtn.replaceChildren();
+          ap(modelPillBtn, createBrandSvg(doc, active?.brand || 'custom', 13), mk(doc, 'span', 'ag-cm-pill-txt', active ? active.displayName : copy.noModels), mk(doc, 'span', '', '▾'));
         }
       }
       if (effortPillBtn) effortPillBtn.textContent = `${copy.effLabels[currentEffort] || currentEffort} ▾`;
@@ -103,56 +100,35 @@
 
     async function openTriggerAutocomplete(trigger) {
       if (!popoverEl || !trigger) return;
-      activeTrigger = trigger;
-      openPopoverKind = `trigger-${trigger.kind}`;
-      popoverEl.replaceChildren();
-
+      activeTrigger = trigger; openPopoverKind = `trigger-${trigger.kind}`; popoverEl.replaceChildren();
       if (trigger.kind === 'skill') {
-        const q = trigger.query.toLowerCase();
-        const matches = availableSkills.filter((s) => !q || s.name.toLowerCase().includes(q)).slice(0, 12);
-        if (matches.length === 0) return closePopover();
+        const q = trigger.query.toLowerCase(), matches = availableSkills.filter((s) => !q || s.name.toLowerCase().includes(q)).slice(0, 12);
+        if (!matches.length) return closePopover();
         for (const s of matches) {
-          const it = mk(doc, 'button', 'ag-cm-pop-item');
-          it.type = 'button';
-          it.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `/${s.name}`));
-          it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', s.source));
+          const it = mk(doc, 'button', 'ag-cm-pop-item'); it.type = 'button';
+          ap(it, mk(doc, 'span', 'ag-cm-dd-name', `/${s.name}`), mk(doc, 'span', 'ag-cm-dd-tag', s.source));
           it.addEventListener('click', () => {
             if (!pinnedSkills.includes(s.name) && pinnedSkills.length < 3) pinnedSkills = [...pinnedSkills, s.name];
-            ex?.replaceComposerTrigger?.(drawerTaEl, trigger, '');
-            closePopover();
-            syncComposerControls();
+            ex?.replaceComposerTrigger?.(drawerTaEl, trigger, ''); closePopover(); syncComposerControls();
           });
           popoverEl.appendChild(it);
         }
-        popoverEl.hidden = false;
-        popKeyNav?.reset?.(true);
+        popoverEl.hidden = false; popKeyNav?.reset?.(true);
       } else if (trigger.kind === 'file') {
         if (fileTrigTimer) clearTimeout(fileTrigTimer);
         const runFileLookup = async () => {
-          fileTrigTimer = 0;
-          if (activeTrigger !== trigger) return;
+          fileTrigTimer = 0; if (activeTrigger !== trigger) return;
           const meta = getHostMetaFast();
-          const res = await bridge.call('quick-files', {
-            explicitWorkspace: explicitWorkspace || resolvedWorkspace,
-            candidateWorkspace: meta.candidateWorkspace,
-            cascadeId: meta.cascadeId,
-            windowTitle: meta.windowTitle,
-            query: trigger.query,
-          });
+          const res = await bridge.call('quick-files', { explicitWorkspace: explicitWorkspace || resolvedWorkspace, candidateWorkspace: meta.candidateWorkspace, cascadeId: meta.cascadeId, windowTitle: meta.windowTitle, query: trigger.query });
           const files = res?.files || [];
-          if (files.length === 0 || activeTrigger !== trigger) return closePopover();
+          if (!files.length || activeTrigger !== trigger) return closePopover();
           popoverEl.replaceChildren();
           for (const rel of files.slice(0, 14)) {
-            const it = mk(doc, 'button', 'ag-cm-pop-item', `@${rel}`);
-            it.type = 'button';
-            it.addEventListener('click', () => {
-              ex?.replaceComposerTrigger?.(drawerTaEl, trigger, `\`${rel}\` `);
-              closePopover();
-            });
+            const it = mk(doc, 'button', 'ag-cm-pop-item', `@${rel}`); it.type = 'button';
+            it.addEventListener('click', () => { ex?.replaceComposerTrigger?.(drawerTaEl, trigger, `\`${rel}\` `); closePopover(); });
             popoverEl.appendChild(it);
           }
-          popoverEl.hidden = false;
-          popKeyNav?.reset?.(true);
+          popoverEl.hidden = false; popKeyNav?.reset?.(true);
         };
         if (trigger.query) fileTrigTimer = setTimeout(() => { void runFileLookup(); }, 90);
         else await runFileLookup();
@@ -181,7 +157,7 @@
         onLoadHistory: (archiveId) => {
           if (activeStreamId) return;
           const loaded = sessionVault?.loadHistory?.(archiveId, activeThreadKey, messages);
-          if (loaded) { undoArchiveSnap = null; messages = loaded; renderAllMessages(); }
+          if (loaded) { threadEpoch++; undoArchiveSnap = null; messages = loaded; renderAllMessages(); }
           closePopover();
         },
         onDeleteHistory: (archiveId) => sessionVault?.deleteHistory?.(archiveId) || [],
@@ -260,7 +236,7 @@
       },
       onRelay: (txt, autoSubmit) => { cb.injectIntoHostComposer(doc, win, txt, Boolean(autoSubmit)); },
       onEditUser: (uMsg) => {
-        if (activeStreamId) return;
+        if (activeStreamId || (uMsg.content === '(Attached image)' && !uMsg.images?.length)) return;
         const idx = messages.indexOf(uMsg);
         if (idx < 0) return;
         messages.splice(idx);
@@ -279,9 +255,8 @@
       onRetry: (failedMsg) => {
         if (activeStreamId) return;
         const idx = messages.indexOf(failedMsg);
-        if (idx <= 0) return;
-        const prevUser = messages[idx - 1];
-        if (!prevUser || prevUser.role !== 'user') return;
+        const prevUser = idx > 0 ? messages[idx - 1] : null;
+        if (!prevUser || prevUser.role !== 'user' || (prevUser.content === '(Attached image)' && !prevUser.images?.length)) return;
         messages.splice(idx - 1, 2);
         if (drawerTaEl) drawerTaEl.value = prevUser.content === '(Attached image)' ? '' : prevUser.content || '';
         if (Array.isArray(prevUser.images)) pendingImages.push(...prevUser.images.slice(0, Math.max(0, 4 - pendingImages.length)));
@@ -361,97 +336,57 @@
 
       if (ex?.attachDrawerResizeAndDock) dockCtl = ex.attachDrawerResizeAndDock(doc, win, drawerEl, mk);
 
-      const hd = mk(doc, 'div', 'ag-cm-dr-hd');
-      const hdLeft = mk(doc, 'div', 'ag-cm-hd-left');
-      wsBtnEl = mk(doc, 'button', 'ag-cm-chip', copy.wsUnset);
-      wsBtnEl.type = 'button';
-      wsBtnEl.setAttribute('data-testid', 'prism-cm-ws-btn');
-      wsBtnEl.addEventListener('click', () => openPopover('workspace'));
-      agyChipEl = mk(doc, 'button', 'ag-cm-chip', '');
-      agyChipEl.type = 'button';
+      const hd = mk(doc, 'div', 'ag-cm-dr-hd'), hdLeft = mk(doc, 'div', 'ag-cm-hd-left');
+      wsBtnEl = mk(doc, 'button', 'ag-cm-chip', copy.wsUnset); wsBtnEl.type = 'button';
+      wsBtnEl.setAttribute('data-testid', 'prism-cm-ws-btn'); wsBtnEl.addEventListener('click', () => openPopover('workspace'));
+      agyChipEl = mk(doc, 'button', 'ag-cm-chip', ''); agyChipEl.type = 'button';
       agyChipEl.addEventListener('click', () => { useAgyPrompt = !useAgyPrompt; syncComposerControls(); });
-      hdLeft.appendChild(wsBtnEl);
-      hdLeft.appendChild(agyChipEl);
+      ap(hdLeft, wsBtnEl, agyChipEl);
 
       const hdRight = mk(doc, 'div', 'ag-cm-hd-right');
-      dockBtnEl = mk(doc, 'button', 'ag-cm-chip', '◫');
-      dockBtnEl.type = 'button';
-      dockBtnEl.title = 'Toggle Split / Floating Mode';
+      dockBtnEl = mk(doc, 'button', 'ag-cm-chip', '◫'); dockBtnEl.type = 'button';
+      dockBtnEl.title = copy.secTitle?.includes('第三方') ? '切换分屏 / 悬浮模式' : 'Toggle Split / Floating Mode';
       dockBtnEl.addEventListener('click', () => { dockCtl?.toggleDocked?.(); syncComposerControls(); });
-
-      histBtnEl = mk(doc, 'button', 'ag-cm-icon-btn', copy.histBtn || 'History');
-      histBtnEl.type = 'button';
-      histBtnEl.setAttribute('data-testid', 'prism-cm-history-btn');
-      histBtnEl.addEventListener('click', () => openPopover('history'));
-
-      const clrBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.newChat);
-      clrBtn.type = 'button';
+      histBtnEl = mk(doc, 'button', 'ag-cm-icon-btn', copy.histBtn || 'History'); histBtnEl.type = 'button';
+      histBtnEl.setAttribute('data-testid', 'prism-cm-history-btn'); histBtnEl.addEventListener('click', () => openPopover('history'));
+      const clrBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.newChat); clrBtn.type = 'button';
       clrBtn.setAttribute('data-testid', 'prism-cm-new-chat-btn');
       clrBtn.addEventListener('click', () => {
-        closePopover();
+        closePopover(); threadEpoch++;
         if (activeStreamId) {
-          const sid = activeStreamId; activeStreamId = '';
-          void bridge.call('cancel-chat', { streamId: sid });
+          const sid = activeStreamId; activeStreamId = ''; void bridge.call('cancel-chat', { streamId: sid });
           if (drawerSendBtn) { drawerSendBtn.textContent = '↑'; drawerSendBtn.removeAttribute('data-stop'); }
         }
         const snap = sessionVault?.archiveAndNew ? sessionVault.archiveAndNew(activeThreadKey, messages) : (sessionVault?.clear(activeThreadKey), null);
         undoArchiveSnap = snap?.restoredMessages?.length ? snap.restoredMessages : null;
         if (undoArchiveTimer) clearTimeout(undoArchiveTimer);
-        if (undoArchiveSnap) undoArchiveTimer = setTimeout(() => { undoArchiveSnap = null; if (messages.length === 0) renderAllMessages(); }, 8000);
-        messages = [];
-        renderAllMessages();
+        if (undoArchiveSnap) undoArchiveTimer = setTimeout(() => { undoArchiveSnap = null; if (!messages.length) renderAllMessages(); }, 8000);
+        messages = []; renderAllMessages();
       });
-      const mgrBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.manage);
-      mgrBtn.type = 'button';
+      const mgrBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.manage); mgrBtn.type = 'button';
       mgrBtn.addEventListener('click', () => openManagerModal(state.activeModelId));
-      const closeBtn = mk(doc, 'button', 'ag-cm-icon-btn', '✕');
-      closeBtn.type = 'button';
+      const closeBtn = mk(doc, 'button', 'ag-cm-icon-btn', '✕'); closeBtn.type = 'button';
       closeBtn.addEventListener('click', () => { closePopover(); drawerEl.hidden = true; dockCtl?.syncVisibility?.(); });
-      hdRight.appendChild(dockBtnEl);
-      hdRight.appendChild(histBtnEl);
-      hdRight.appendChild(clrBtn);
-      hdRight.appendChild(mgrBtn);
-      hdRight.appendChild(closeBtn);
-      hd.appendChild(hdLeft);
-      hd.appendChild(hdRight);
+      ap(hdRight, dockBtnEl, histBtnEl, clrBtn, mgrBtn, closeBtn); ap(hd, hdLeft, hdRight);
 
-      drawerBodyEl = mk(doc, 'div', 'ag-cm-dr-body');
-      drawerBodyEl.addEventListener('click', () => closePopover());
-
-      const compWrap = mk(doc, 'div', 'ag-cm-comp-wrap');
-      popoverEl = mk(doc, 'div', 'ag-cm-pop');
-      popoverEl.hidden = true;
-
-      const compBox = mk(doc, 'div', 'ag-cm-comp-box');
-      const ctxBar = mk(doc, 'div', 'ag-cm-ctx-bar');
-
-      ctxChipEl = mk(doc, 'button', 'ag-cm-chip', '');
-      ctxChipEl.type = 'button';
+      drawerBodyEl = mk(doc, 'div', 'ag-cm-dr-body'); drawerBodyEl.addEventListener('click', () => closePopover());
+      const compWrap = mk(doc, 'div', 'ag-cm-comp-wrap'), compBox = mk(doc, 'div', 'ag-cm-comp-box'), ctxBar = mk(doc, 'div', 'ag-cm-ctx-bar');
+      popoverEl = mk(doc, 'div', 'ag-cm-pop'); popoverEl.hidden = true;
+      ctxChipEl = mk(doc, 'button', 'ag-cm-chip', ''); ctxChipEl.type = 'button';
       ctxChipEl.addEventListener('click', () => { hostSyncLimitIdx = (hostSyncLimitIdx + 1) % CTX_LIMIT_STEPS.length; syncComposerControls(); });
-
-      skillBtnEl = mk(doc, 'button', 'ag-cm-chip', copy.pickSkill);
-      skillBtnEl.type = 'button';
+      skillBtnEl = mk(doc, 'button', 'ag-cm-chip', copy.pickSkill); skillBtnEl.type = 'button';
       skillBtnEl.addEventListener('click', () => openPopover('skill'));
 
-      const fileInp = mk(doc, 'input');
-      fileInp.type = 'file';
-      fileInp.accept = 'image/png,image/jpeg,image/webp,image/gif';
-      fileInp.multiple = true;
-      fileInp.hidden = true;
+      const fileInp = mk(doc, 'input'); fileInp.type = 'file'; fileInp.accept = 'image/png,image/jpeg,image/webp,image/gif'; fileInp.multiple = fileInp.hidden = true;
       fileInp.addEventListener('change', () => {
-        ex?.extractImagesFromFiles?.(
-          fileInp.files,
-          (im) => { if (pendingImages.length < 4) { pendingImages.push(im); syncComposerControls(); } },
-          () => { if (drawerTaEl) drawerTaEl.placeholder = getCopy(doc).imgTooLarge || 'Image too large'; }
-        );
+        ex?.extractImagesFromFiles?.(fileInp.files, (im) => { if (pendingImages.length < 4) { pendingImages.push(im); syncComposerControls(); } }, () => { if (drawerTaEl) drawerTaEl.placeholder = getCopy(doc).imgTooLarge || 'Image too large'; });
         fileInp.value = '';
       });
-      const imgPickBtn = mk(doc, 'button', 'ag-cm-chip', '+Img');
-      imgPickBtn.type = 'button'; imgPickBtn.addEventListener('click', () => fileInp.click());
+      const imgPickBtn = mk(doc, 'button', 'ag-cm-chip', '+Img'); imgPickBtn.type = 'button'; imgPickBtn.addEventListener('click', () => fileInp.click());
       pinnedSkillsWrap = mk(doc, 'span', 'ag-cm-hd-left');
       quoteChipEl = mk(doc, 'button', 'ag-cm-chip', ''); quoteChipEl.type = 'button'; quoteChipEl.hidden = true;
       quoteChipEl.addEventListener('click', () => { attachedQuote = attachedQuote ? '' : liveSelection; syncComposerControls(); });
-      for (const n of [ctxChipEl, skillBtnEl, imgPickBtn, fileInp, pinnedSkillsWrap, quoteChipEl]) ctxBar.appendChild(n);
+      ap(ctxBar, ctxChipEl, skillBtnEl, imgPickBtn, fileInp, pinnedSkillsWrap, quoteChipEl);
       imgBarEl = mk(doc, 'div', 'ag-cm-img-bar'); imgBarEl.hidden = true;
 
       drawerTaEl = mk(doc, 'textarea', 'ag-cm-ta'); drawerTaEl.placeholder = copy.placeholder;
@@ -521,7 +456,7 @@
       attachedQuote = '';
       syncComposerControls();
 
-      const threadMsgs = messages, threadKey = activeThreadKey;
+      const threadMsgs = messages, threadKey = activeThreadKey, epochSnap = threadEpoch;
       threadMsgs.push({ role: 'user', content: text || '(Attached image)', images: imgsSnap });
       const assistantMsg = { role: 'assistant', modelLabel: active.displayName, effort: currentEffort, content: '', reasoning: '', toolEvents: [], streaming: true };
       threadMsgs.push(assistantMsg);
@@ -547,12 +482,7 @@
         {
           onChunk: (chunk) => {
             if (!chunk || typeof chunk !== 'object') return;
-            if (ex?.applyWireChunkToMsg) ex.applyWireChunkToMsg(assistantMsg, chunk);
-            else {
-              if (typeof chunk.content === 'string') assistantMsg.content = chunk.content;
-              if (typeof chunk.reasoning === 'string') assistantMsg.reasoning = chunk.reasoning;
-              if (Array.isArray(chunk.toolEvents)) assistantMsg.toolEvents = chunk.toolEvents;
-            }
+            ex.applyWireChunkToMsg(assistantMsg, chunk);
             if (messages === threadMsgs) patchMessageInPlace(assistantMsg);
           },
         }
@@ -572,7 +502,8 @@
       }
       drawerSendBtn.textContent = '↑'; drawerSendBtn.removeAttribute('data-stop');
       if (messages === threadMsgs) patchMessageInPlace(assistantMsg);
-      sessionVault?.save(threadKey, threadMsgs);
+      if (epochSnap === threadEpoch || threadKey !== activeThreadKey) sessionVault?.save(threadKey, threadMsgs);
+      if (deferredCascadeId !== null && !activeStreamId) syncThreadForCascade(deferredCascadeId);
       syncComposerControls();
     }
 
@@ -609,7 +540,15 @@
         cachedPillEl = existingPill;
         return;
       }
-      const footer = existingPill?.parentElement || doc.querySelector?.('[data-testid="composer-footer"]') || doc.querySelector?.('[data-testid="agent-input-footer"]') || doc.querySelector?.('.agy-composer-footer');
+      const findFooter = () => {
+        for (const s of ['[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]', '.agy-composer-footer']) {
+          const list = doc.querySelectorAll?.(s);
+          if (list?.length) { for (const f of list) if (!f.closest?.('[data-testid="side-question-panel"],[data-side-panel-focus-scope="true"]')) return f; }
+          else { const one = doc.querySelector?.(s); if (one && !one.closest?.('[data-testid="side-question-panel"],[data-side-panel-focus-scope="true"]')) return one; }
+        }
+        return null;
+      };
+      const footer = existingPill?.parentElement || findFooter();
       if (!footer) return;
       let pill = existingPill;
       if (!pill) {
@@ -641,7 +580,8 @@
       if (destroyed || syncScheduled) return;
       if (!immediate && cachedPillEl && cachedPillEl.isConnected !== false && cachedPillEl.parentElement && (!drawerEl || drawerEl.hidden) && !doc.getElementById?.('ag-cs-settings-sec')) return;
       syncScheduled = true;
-      const delay = immediate ? 0 : Math.max(0, 180 - (Date.now() - lastDomSyncAt));
+      const minGap = drawerEl && !drawerEl.hidden ? 900 : 180;
+      const delay = immediate ? 0 : Math.max(0, minGap - (Date.now() - lastDomSyncAt));
       const run = () => {
         syncScheduled = false;
         lastDomSyncAt = Date.now();
@@ -695,18 +635,11 @@
       if ((ev.metaKey || ev.ctrlKey) && ev.altKey && (ev.key === 'l' || ev.key === 'L' || ev.code === 'KeyL')) {
         ev.preventDefault?.(); ev.stopPropagation?.();
         const sel = cb.readMainSelectionText(doc, win);
-        if (drawerEl && !drawerEl.hidden && doc.activeElement === drawerTaEl && !sel) {
-          closePopover(); drawerEl.hidden = true; dockCtl?.syncVisibility?.();
-          return;
-        }
-        openWithContext({ quote: sel || '' });
-        return;
+        if (drawerEl && !drawerEl.hidden && doc.activeElement === drawerTaEl && !sel) { closePopover(); drawerEl.hidden = true; dockCtl?.syncVisibility?.(); return; }
+        openWithContext({ quote: sel || '' }); return;
       }
       if (ev.key === 'Escape') {
-        if (doc.querySelector?.('[data-testid="prism-custom-models-modal"]')) {
-          (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.closeModal?.();
-          return;
-        }
+        if (doc.querySelector?.('[data-testid="prism-custom-models-modal"]')) return (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.closeModal?.();
         if (openPopoverKind) closePopover();
         else if (drawerEl && !drawerEl.hidden) {
           if (dockCtl?.isDocked?.() && doc.activeElement === drawerTaEl) { try { drawerTaEl.blur?.(); } catch {} }
@@ -749,7 +682,7 @@
     scheduleDomSync(true);
 
     const onDispatchedTaskEvent = ex.createDispatchedTaskTracker
-      ? ex.createDispatchedTaskTracker({ getMessages: () => messages, openDrawer: () => openDrawerWithModel(''), renderAll: renderAllMessages, patchOne: patchMessageInPlace, saveVault: () => sessionVault?.save(activeThreadKey, messages), getCopy: () => getCopy(doc) })
+      ? ex.createDispatchedTaskTracker({ getMessages: () => messages, getThread: () => ({ key: activeThreadKey, msgs: messages }), openDrawer: () => openDrawerWithModel(''), renderAll: renderAllMessages, patchOne: patchMessageInPlace, saveVault: (k, m) => sessionVault?.save(k || activeThreadKey, m || messages), getCopy: () => getCopy(doc) })
       : () => {};
 
     return {
@@ -758,8 +691,8 @@
       getDebugState: () => ({ destroyed, count: (state.models || []).length, activeModelId: state.activeModelId }),
       destroy: () => {
         destroyed = true;
-        if (undoArchiveTimer) { clearTimeout(undoArchiveTimer); undoArchiveTimer = 0; }
-        if (selTimer) { clearTimeout(selTimer); selTimer = 0; }
+        for (const t of [undoArchiveTimer, selTimer, fileTrigTimer]) if (t) clearTimeout(t);
+        undoArchiveTimer = selTimer = fileTrigTimer = 0;
         if (patchRaf && typeof win.cancelAnimationFrame === 'function') { win.cancelAnimationFrame(patchRaf); patchRaf = 0; }
         pendingPatchMsgs.clear();
         try { observer?.disconnect?.(); } catch {}

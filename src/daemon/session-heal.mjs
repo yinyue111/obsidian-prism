@@ -86,6 +86,13 @@ export async function verifyAndHealEntryUnlocked(orch, entry, force = false) {
       const lastResyncAt = Number(entry._lastRuntimeResyncAt) || 0;
       if (force || now - lastResyncAt >= 5000) {
         entry._lastRuntimeResyncAt = Date.now();
+        entry.contextFrames.clear();
+        entry.thoughtBindingAdded = false;
+        entry.omniBindingAdded = false;
+        for (const spec of CHANNEL_STATIC_SPECS) {
+          const bf = spec.fields?.bindingAddedField;
+          if (bf && bf in entry) entry[bf] = false;
+        }
         await entry.session.send('Runtime.disable', {}, 2000).catch(() => {});
         await entry.session.send('Runtime.enable', {}, 2600).catch(() => {});
         if (entry.sidebarHostVerified === true && entry.sidebarHostContextId == null) {
@@ -183,6 +190,7 @@ export async function verifyAndHealEntryUnlocked(orch, entry, force = false) {
     }
 
     entry.lastVerifyAt = Date.now();
+    entry._probeTimeouts = 0;
     entry.verifyDirty = false;
     entry.lastVerifiedCodeHash = orch.codeHash || '';
     if (deferredThisPass) {
@@ -200,7 +208,14 @@ export async function verifyAndHealEntryUnlocked(orch, entry, force = false) {
       href: probe.href || '',
       ...(deferredThisPass ? { awaitingDom: true } : {}),
     };
-  } catch {
+  } catch (err) {
+    const isTransientTimeout =
+      !entry.session.closed && /timed?\s*out/i.test(String(err?.message || '')) && (entry._probeTimeouts = (entry._probeTimeouts || 0) + 1) < 3;
+    if (isTransientTimeout) {
+      entry.verifyDirty = true;
+      entry.healthyStreak = 0;
+      return { alive: true, ready: false, isHostDom: true, transientTimeout: true };
+    }
     entry.session.close();
     reg.sessions.delete(entry.wsUrl);
     return { alive: false, ready: false, isHostDom: false };

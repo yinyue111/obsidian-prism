@@ -126,10 +126,16 @@
     function dispatchMo(muts) {
       if (!muts?.length || !subs.size) return;
       const hi = isStreaming() || scBusy, caps = getPerfCaps(), now = nowMs();
+      let nonCharMuts = null;
       for (const s of subs.values()) {
         let hit = null;
-        if (s.pa) hit = muts;
-        else for (let i = 0; i < muts.length; i++) if (matchRec(s, muts[i])) (hit || (hit = [])).push(muts[i]);
+        if (s.pa) {
+          if (s.wD) hit = muts;
+          else {
+            if (!nonCharMuts) nonCharMuts = muts.filter((m) => m && m.type !== 'characterData');
+            hit = nonCharMuts;
+          }
+        } else for (let i = 0; i < muts.length; i++) if (matchRec(s, muts[i])) (hit || (hit = [])).push(muts[i]);
         if (!hit?.length) continue;
         if (s.p === 'low' && (hi || s.th > 0)) {
           const wMs = hi ? Math.max(s.th || 0, caps.lowPriorityThrottleMs || LOW_STREAM_THROTTLE_MS) : s.th;

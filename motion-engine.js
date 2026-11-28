@@ -16,8 +16,6 @@ const BEZ='cubic-bezier(0.22, 1.25, 0.36, 1)',clamp=(v,a,b)=>Math.min(b,Math.max
 let exclEpoch=1,rmFn=null,rmMql=null,linCssObj=null,linCssVal=true;
 
 function invalidateExclusionCache(){exclEpoch=(exclEpoch+1)|0;}
-
-// Isolate Thought Translator overlay & raw-toggle controls from micro-interaction spring wrapping (WeakMap cached for 300Hz pointerover)
 function isThoughtExcluded(el){
 if(!el||typeof el!=='object')return false;
 const bucket=((typeof performance!=='undefined'&&performance.now?performance.now():Date.now())*(1/48))|0;

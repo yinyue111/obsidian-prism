@@ -1079,8 +1079,6 @@ export function createWallpaperService(opts = {}) {
       const { bytesRead } = await fh.read(hdr, 0, hdr.length, 0);
       if (!verifyMediaMagicBytes(targetExt, hdr, bytesRead)) return deny(403, 'Invalid media signature');
 
-      const fd = fh.fd;
-
       const rangeHeader = req.headers?.range;
       if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
         const parsed = parseSingleByteRange(rangeHeader, fileSize);
@@ -1105,7 +1103,7 @@ export function createWallpaperService(opts = {}) {
           res.end();
           return;
         }
-        const stream = fs.createReadStream('', { fd, autoClose: true, start, end });
+        const stream = fs.createReadStream('', { fd: fh, autoClose: true, start, end });
         streamOwnsFd = true;
         fh = null;
         stream.on('error', () => {
@@ -1132,7 +1130,7 @@ export function createWallpaperService(opts = {}) {
         res.end();
         return;
       }
-      const stream = fs.createReadStream('', { fd, autoClose: true, start: 0, end: fileSize - 1 });
+      const stream = fs.createReadStream('', { fd: fh, autoClose: true, start: 0, end: fileSize - 1 });
       streamOwnsFd = true;
       fh = null;
       stream.on('error', () => {

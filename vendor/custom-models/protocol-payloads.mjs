@@ -34,22 +34,43 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
         hasHistoryToolBlocks = true;
         const trBlock = { type: 'tool_result', tool_use_id: m.toolCallId, content: m.content || '' };
         const prev = chatMsgs[chatMsgs.length - 1];
-        if (prev && prev.role === 'user' && Array.isArray(prev.content)) prev.content.push(trBlock);
-        else chatMsgs.push({ role: 'user', content: [trBlock] });
+        if (prev && prev.role === 'user') {
+          if (!Array.isArray(prev.content)) prev.content = prev.content ? [{ type: 'text', text: String(prev.content) }] : [];
+          prev.content.push(trBlock);
+        } else {
+          chatMsgs.push({ role: 'user', content: [trBlock] });
+        }
       } else if (m.role === 'user' && m.images?.length) {
         const blocks = m.images.map((img) => ({
           type: 'image',
           source: { type: 'base64', media_type: img.mimeType, data: img.data },
         }));
         if (m.content) blocks.push({ type: 'text', text: m.content });
-        chatMsgs.push({ role: 'user', content: blocks });
+        const prev = chatMsgs[chatMsgs.length - 1];
+        if (prev && prev.role === 'user') {
+          if (!Array.isArray(prev.content)) prev.content = prev.content ? [{ type: 'text', text: String(prev.content) }] : [];
+          prev.content.push(...blocks);
+        } else {
+          chatMsgs.push({ role: 'user', content: blocks });
+        }
+      } else if (m.role === 'assistant') {
+        chatMsgs.push({ role: 'assistant', content: m.content });
       } else {
-        chatMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
+        const prev = chatMsgs[chatMsgs.length - 1];
+        if (prev && prev.role === 'user') {
+          if (!Array.isArray(prev.content)) prev.content = prev.content ? [{ type: 'text', text: String(prev.content) }] : [];
+          if (m.content) prev.content.push({ type: 'text', text: String(m.content) });
+        } else {
+          chatMsgs.push({ role: 'user', content: m.content });
+        }
       }
     }
     if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
-    // Anthropic rejects enabling thinking on a tool continuation if an earlier assistant tool_use lacked a signed thinking block
-    const thinkBudget = !hasUnsignedToolTurn && normEffort && normEffort !== 'off' ? ANTHROPIC_THINK_BUDGETS[normEffort] : 0;
+    // Anthropic rejects enabling thinking on a tool continuation if an earlier assistant tool_use lacked a signed thinking block or when tool_choice is none
+    const thinkBudget =
+      !disableToolUse && !hasUnsignedToolTurn && normEffort && normEffort !== 'off'
+        ? ANTHROPIC_THINK_BUDGETS[normEffort]
+        : 0;
     const effectiveMaxTokens = thinkBudget > 0 ? Math.max(maxTokens, thinkBudget + 8000) : maxTokens;
     const bodyObj = { model: modelId, max_tokens: effectiveMaxTokens, messages: chatMsgs, stream: true };
     if (thinkBudget > 0) bodyObj.thinking = { type: 'enabled', budget_tokens: thinkBudget };
@@ -95,17 +116,29 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
         hasHistoryFnParts = true;
         const frPart = { functionResponse: { name: m.toolName || 'tool', response: { result: m.content || '' } } };
         const prev = contents[contents.length - 1];
-        if (prev && prev.role === 'user' && Array.isArray(prev.parts) && prev.parts[0]?.functionResponse) prev.parts.push(frPart);
+        if (prev && prev.role === 'user' && Array.isArray(prev.parts)) prev.parts.push(frPart);
         else contents.push({ role: 'user', parts: [frPart] });
       } else if (m.role === 'user' && m.images?.length) {
         const parts = m.images.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.data } }));
         if (m.content) parts.push({ text: m.content });
-        contents.push({ role: 'user', parts });
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === 'user' && Array.isArray(prev.parts)) prev.parts.push(...parts);
+        else contents.push({ role: 'user', parts });
       } else {
-        contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
+        const role = m.role === 'assistant' ? 'model' : 'user';
+        const prev = contents[contents.length - 1];
+        if (role === 'user' && prev && prev.role === 'user' && Array.isArray(prev.parts)) {
+          prev.parts.push({ text: m.content });
+        } else {
+          contents.push({ role, parts: [{ text: m.content }] });
+        }
       }
     }
-    const gemBudget = normEffort && GEMINI_THINK_BUDGETS[normEffort] !== undefined ? GEMINI_THINK_BUDGETS[normEffort] : undefined;
+    let gemBudget = normEffort && GEMINI_THINK_BUDGETS[normEffort] !== undefined ? GEMINI_THINK_BUDGETS[normEffort] : undefined;
+    if (gemBudget !== undefined) {
+      if (/gemini-2\.5-pro/i.test(modelId) && gemBudget === 0) gemBudget = 128;
+      else if (/flash/i.test(modelId) && gemBudget > 24576) gemBudget = 24576;
+    }
     const gemMaxTokens = gemBudget && gemBudget > 0 && maxTokens > 512 ? Math.max(maxTokens, gemBudget + 8192) : maxTokens;
     const generationConfig = { maxOutputTokens: gemMaxTokens };
     if (gemBudget !== undefined) {
@@ -191,11 +224,14 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
   const bodyObj = { model: modelId, messages: oaiMsgs, stream: true };
   if (isOfficialOpenAiReasoning) bodyObj.max_completion_tokens = effOaiMaxTokens;
   else bodyObj.max_tokens = effOaiMaxTokens;
+  if (!opts.omitStreamOptions) {
+    bodyObj.stream_options = { include_usage: true };
+  }
 
   if (normEffort && normEffort !== 'off') {
     bodyObj.reasoning_effort = normEffort;
   }
-  if (hasTools && (!disableToolUse || (hasHistoryToolCalls && !opts.omitToolChoice))) {
+  if (hasTools && (!disableToolUse || hasHistoryToolCalls)) {
     bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
     if (disableToolUse && !opts.omitToolChoice) {
       bodyObj.tool_choice = 'none';
@@ -217,17 +253,18 @@ export function extractChunkUsage(protocol, obj) {
       inputTokens: Number.isFinite(rawIn) ? rawIn + cached + created : undefined,
       outputTokens: Number.isFinite(rawOut) ? rawOut : undefined,
       cachedTokens: cached > 0 ? cached : undefined,
+      cacheWriteTokens: created > 0 ? created : undefined,
     };
   }
   if (protocol === 'google-gemini') {
     const u = obj?.usageMetadata;
     if (!u || typeof u !== 'object') return null;
     const inp = Number(u.promptTokenCount);
-    const out = Number(u.candidatesTokenCount) + (Number(u.thoughtsTokenCount) || 0);
+    const out = (Number(u.candidatesTokenCount) || 0) + (Number(u.thoughtsTokenCount) || 0);
     const cached = Number(u.cachedContentTokenCount);
     return {
       inputTokens: Number.isFinite(inp) && inp > 0 ? inp : undefined,
-      outputTokens: Number.isFinite(out) && out > 0 ? out : undefined,
+      outputTokens: out > 0 ? out : undefined,
       cachedTokens: Number.isFinite(cached) && cached > 0 ? cached : undefined,
     };
   }
@@ -260,9 +297,12 @@ export function extractChunkUsage(protocol, obj) {
 
 export function mergeStreamUsage(acc, patch) {
   if (!patch) return acc;
-  const next = acc || { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  const next = acc || { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0 };
   if (typeof patch.inputTokens === 'number' && patch.inputTokens >= next.inputTokens) next.inputTokens = patch.inputTokens;
   if (typeof patch.outputTokens === 'number' && patch.outputTokens >= next.outputTokens) next.outputTokens = patch.outputTokens;
   if (typeof patch.cachedTokens === 'number' && patch.cachedTokens >= next.cachedTokens) next.cachedTokens = patch.cachedTokens;
-  return next.inputTokens > 0 || next.outputTokens > 0 || next.cachedTokens > 0 ? next : acc;
+  if (typeof patch.cacheWriteTokens === 'number' && patch.cacheWriteTokens >= (next.cacheWriteTokens || 0)) {
+    next.cacheWriteTokens = patch.cacheWriteTokens;
+  }
+  return next.inputTokens > 0 || next.outputTokens > 0 || next.cachedTokens > 0 || next.cacheWriteTokens > 0 ? next : acc;
 }

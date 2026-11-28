@@ -14,8 +14,8 @@
   }
 
   const STUDIO_HEAD_CSS = '.ag-cs-home-panel-head{flex-wrap:wrap;row-gap:8px}';
-  const STUDIO_MODEL_COLOR_CSS = 'html :is(.ag-cs-home-chart-seg,.ag-cs-home-model-swatch)[data-ag-mc]{background-color:var(--_mc-d)}html[data-ag-cs-theme="light"] :is(.ag-cs-home-chart-seg,.ag-cs-home-model-swatch)[data-ag-mc],html>body:is(.theme-light,.light-theme,.light) :is(.ag-cs-home-chart-seg,.ag-cs-home-model-swatch)[data-ag-mc]{background-color:var(--_mc-l)}';
-  const STUDIO_EXTRA_CSS = STUDIO_HEAD_CSS + '.ag-cs-home-tab,.ag-cs-home-range{white-space:nowrap}.ag-cs-home-ws-select{color-scheme:inherit}.ag-cs-home-ws-select option{background:var(--card,#141418);color:var(--foreground,#F2F2F5);}.agy-home{--_a:var(--ag-cs-accent);--_b:1px solid var(--_kb)}.ag-cs-hs-tg,.ag-cs-home-local-note{font-size:11px}.ag-cs-hs-tg{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:var(--_b);border-radius:6px;background:var(--_tb);color:var(--foreground);font-family:inherit;font-weight:500;white-space:nowrap;cursor:pointer;&:hover{background:var(--ag-cs-hover-wash)}&[aria-pressed="true"]{color:var(--_a);border-color:color-mix(in srgb,currentColor 32%,#0000);background:color-mix(in srgb,currentColor 11%,#0000)}& svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}}:is(.ag-cs-home-ws-select,.ag-cs-hs-tg,.ag-cs-quota-refresh):focus-visible{outline:2px solid var(--_a);outline-offset:1px}.ag-cs-home-local-note{line-height:1.4;color:var(--muted-foreground);opacity:.86;padding-top:8px;border-top:var(--_b)}' + STUDIO_MODEL_COLOR_CSS;
+  const STUDIO_MODEL_COLOR_CSS = 'html :is(.ag-cs-home-chart-seg,.ag-cs-home-model-swatch)[data-ag-mc]{background-color:var(--_mc-d);}html[data-ag-cs-theme="light"] :is(.ag-cs-home-chart-seg,.ag-cs-home-model-swatch)[data-ag-mc],html>body:is(.theme-light,.light-theme,.light) :is(.ag-cs-home-chart-seg,.ag-cs-home-model-swatch)[data-ag-mc]{background-color:var(--_mc-l);}';
+  const STUDIO_EXTRA_CSS = STUDIO_HEAD_CSS + '.ag-cs-home-tab,.ag-cs-home-range{white-space:nowrap}.ag-cs-home-ws-select{color-scheme:inherit}.ag-cs-home-ws-select option{background:var(--card,#141418);color:var(--foreground,#F2F2F5);}.agy-home{--_a:var(--ag-cs-accent);--_b:1px solid var(--_kb)}.ag-cs-hs-tg,.ag-cs-home-local-note{font-size:11px}.ag-cs-hs-tg{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:var(--_b);border-radius:6px;background:var(--_tb);color:var(--foreground);font:500 11px inherit;white-space:nowrap;cursor:pointer;&:hover{background:var(--ag-cs-hover-wash)}&[aria-pressed="true"]{color:var(--_a);border-color:color-mix(in srgb,currentColor 32%,#0000);background:color-mix(in srgb,currentColor 11%,#0000)}& svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}}:is(.ag-cs-home-ws-select,.ag-cs-hs-tg,.ag-cs-quota-refresh):focus-visible{outline:2px solid var(--_a);outline-offset:1px}.ag-cs-home-local-note{line-height:1.4;color:var(--muted-foreground);opacity:.86;padding-top:8px;border-top:var(--_b)}' + STUDIO_MODEL_COLOR_CSS;
 
   const MODEL_CAMP_PALETTES = {
     gemini: [['#4F8BFF', '#2563EB'], ['#22D3EE', '#0891B2'], ['#818CF8', '#4F46E5'], ['#2DD4BF', '#0D9488'], ['#93C5FD', '#1E40AF']],
@@ -148,8 +148,7 @@ tr|alt ajan|token||giriş|çıkış|Düşük Kota|Azalıyor|Yeterli|Sırada ne v
     let usageDataEpoch = 0;
     let deferredUsageTimer = 0;
     let saveUsageTimer = 0;
-    let saveUsageIdle = 0;
-    let heatTipRaf = 0;
+    let saveUsageIdle = 0, heatTipRaf = 0, axisRaf = 0;
     let liveQuotaSnap = null;
     let quotaPending = null;
     let cachedAggData = null;
@@ -268,23 +267,18 @@ tr|alt ajan|token||giriş|çıkış|Düşük Kota|Azalıyor|Yeterli|Sırada ne v
       clearSaveTimers();
       if ((curScope === 'local' && localSaveBlocked) || (!usageRecords.size && !lastUsageFetchAt)) return;
       try {
-        const ls = getLs();
-        if (!ls) return;
+        const ls = getLs(); if (!ls) return;
         let entries = [...usageRecords];
-        if (entries.length > 1200) {
-          entries.sort((a, b) => toNum(b[1]?.lastModifiedSec) - toNum(a[1]?.lastModifiedSec));
-          entries = entries.slice(0, 1200);
-        }
+        if (entries.length > 1200) entries = entries.sort((a, b) => toNum(b[1]?.lastModifiedSec) - toNum(a[1]?.lastModifiedSec)).slice(0, 1200);
         ls.setItem(scopeStorageKey(curScope), JSON.stringify(Object.fromEntries(entries), (_, v) => (typeof v === 'bigint' ? Number(v) : v)));
       } catch {}
     };
     const saveUsageCache = () => {
       if (curScope === 'local' && localSaveBlocked) return;
-      if (isDestroyed() || !isFn(setTimeout)) { flushUsageCacheNow(); return; }
+      if (isDestroyed() || !isFn(setTimeout)) return flushUsageCacheNow();
       clearSaveTimers();
       saveUsageTimer = setTimeout(() => {
-        saveUsageTimer = 0;
-        if (isDestroyed()) return;
+        saveUsageTimer = 0; if (isDestroyed()) return;
         if (isFn(G.requestIdleCallback)) saveUsageIdle = G.requestIdleCallback(() => { saveUsageIdle = 0; if (!isDestroyed()) flushUsageCacheNow(); }, { timeout: 2500 });
         else flushUsageCacheNow();
       }, 1200);
@@ -619,17 +613,12 @@ tr|alt ajan|token||giriş|çıkış|Düşük Kota|Azalıyor|Yeterli|Sırada ne v
     };
 
     const restoreGreetings = () => {
-      for (const [el, rec] of replacedGreetings) {
-        el.removeAttribute('data-ag-no-i18n');
-        if (el.isConnected && el.textContent === rec.written) el.textContent = rec.host;
-      }
+      for (const [el, rec] of replacedGreetings) { el.removeAttribute('data-ag-no-i18n'); if (el.isConnected && el.textContent === rec.written) el.textContent = rec.host; }
       replacedGreetings.clear();
     };
-
     const useAnchorTip = () => { try { return Boolean((getWin()?.CSS || G.CSS)?.supports?.('anchor-name', '--a')); } catch { return false; } };
     const hideHeatTip = () => {
-      shownHeatCell?.style?.removeProperty?.('anchor-name');
-      shownHeatCell = pendingHeatCell = null;
+      shownHeatCell?.style?.removeProperty?.('anchor-name'); shownHeatCell = pendingHeatCell = null;
       if (heatTipRaf && isFn(G.cancelAnimationFrame)) { G.cancelAnimationFrame(heatTipRaf); heatTipRaf = 0; }
       if (heatTipEl) { heatTipEl.removeAttribute('data-shown'); try { heatTipEl.hidePopover?.(); } catch {} }
     };
@@ -679,6 +668,7 @@ tr|alt ajan|token||giriş|çıkış|Düşük Kota|Azalıyor|Yeterli|Sırada ne v
 
     const unmountPanelSeat = () => {
       if (deferredUsageTimer) { clearTimeout(deferredUsageTimer); deferredUsageTimer = 0; }
+      if (axisRaf && isFn(G.cancelAnimationFrame)) { G.cancelAnimationFrame(axisRaf); axisRaf = 0; }
       parkPanelSeat();
       panelSeat = panelEl = heatTipEl = null;
       lastPanelRenderKey = '';
@@ -953,7 +943,9 @@ tr|alt ajan|token||giriş|çıkış|Düşük Kota|Azalıyor|Yeterli|Sırada ne v
             }
             const axis = dv(cC + 'axis');
             ap(panel, ap(dv(HC + 'chart'), plot, axis));
-            G.requestAnimationFrame?.(() => {
+            if (axisRaf && isFn(G.cancelAnimationFrame)) G.cancelAnimationFrame(axisRaf);
+            axisRaf = G.requestAnimationFrame?.(() => {
+              axisRaf = 0;
               if (isDestroyed() || !axis.isConnected) return;
               const labels = columns.map((c) => usageCore.homeShortDate(fmt, c.date));
               const ticks = usageCore.homeChartTicks(labels.map((l) => Math.max(32, l.length * 6.5)), plot.clientWidth || 420);
@@ -992,32 +984,10 @@ tr|alt ajan|token||giriş|çıkış|Düşük Kota|Azalıyor|Yeterli|Sırada ne v
 
     const dispose = () => {
       if (disposed) return;
-      flushUsageCacheNow();
-      disposed = true;
-      unmountPanelSeat();
-      restoreGreetings();
-      usageRecords.clear();
-      cachedAggData = null;
-      liveQuotaSnap = null;
-      quotaPending = null;
+      flushUsageCacheNow(); disposed = true; unmountPanelSeat(); restoreGreetings();
+      usageRecords.clear(); cachedAggData = liveQuotaSnap = quotaPending = null;
     };
-
-    return {
-      scheduleUsageRollupRefresh,
-      refreshUsageRollup,
-      refreshLiveTelemetrySnapshot,
-      syncGreeting,
-      restoreGreetings,
-      parkPanelSeat,
-      unmountPanelSeat,
-      renderHomePanel,
-      flushUsageCacheNow,
-      dispose,
-      wasHero: () => wasHero,
-      getScopeKey: () => curScope,
-      getUsageRecordsCount: () => usageRecords.size,
-      hasConnectedPanel: () => Boolean(panelEl && panelEl.isConnected),
-    };
+    return { scheduleUsageRollupRefresh, refreshUsageRollup, refreshLiveTelemetrySnapshot, syncGreeting, restoreGreetings, parkPanelSeat, unmountPanelSeat, renderHomePanel, flushUsageCacheNow, dispose, wasHero: () => wasHero, getScopeKey: () => curScope, getUsageRecordsCount: () => usageRecords.size, hasConnectedPanel: () => Boolean(panelEl && panelEl.isConnected) };
   }
 
   const api = { createHomeStudioPanelController, hasPersistedTokens, resolveHomeModelColours };

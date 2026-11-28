@@ -4,7 +4,26 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { validateWorkspaceRoot } from './workspace-tools.mjs';
+
+function stripFileUriToPath(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!/^file:\/\//i.test(trimmed)) return trimmed;
+  try {
+    return fileURLToPath(trimmed);
+  } catch {
+    const normalized = /^file:\/\/\/?[A-Za-z](?:%3A|:)\//i.test(trimmed)
+      ? `file:///${trimmed.replace(/^file:\/\/\/?/i, '').replace(/^([A-Za-z])%3A/i, '$1:')}`
+      : trimmed;
+    try {
+      return fileURLToPath(normalized);
+    } catch {
+      const fallback = decodeURIComponent(trimmed.replace(/^file:\/\//i, ''));
+      return /^\/[A-Za-z]:[\\/]/.test(fallback) ? fallback.slice(1) : fallback;
+    }
+  }
+}
 
 const CASCADE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_TRANSCRIPT_SCAN_BYTES = 96 * 1024;
@@ -86,9 +105,8 @@ export function resolveWorkspaceFromWindowTitle(windowTitle = '', homeDir = os.h
           ];
           for (const r of resources) {
             const rawUri = r?.folderUri || r?.gitFolder?.folderUri || '';
-            if (rawUri && rawUri.startsWith('file://')) {
-              const decoded = decodeURIComponent(rawUri.replace(/^file:\/\//i, ''));
-              return validateWorkspaceRoot(decoded);
+            if (rawUri && /^file:\/\//i.test(rawUri)) {
+              return validateWorkspaceRoot(stripFileUriToPath(rawUri));
             }
           }
         } catch {}
@@ -131,9 +149,11 @@ export function resolveEffectiveWorkspace({
   for (const cand of [explicitWorkspace, candidateWorkspace]) {
     if (typeof cand === 'string' && cand.trim()) {
       try {
-        const clean = cand.trim().replace(/^file:\/\//i, '');
-        const decoded = decodeURIComponent(clean);
-        return { ok: true, workspaceRoot: validateWorkspaceRoot(decoded), source: cand === explicitWorkspace ? 'explicit' : 'dom' };
+        return {
+          ok: true,
+          workspaceRoot: validateWorkspaceRoot(stripFileUriToPath(cand)),
+          source: cand === explicitWorkspace ? 'explicit' : 'dom',
+        };
       } catch {}
     }
   }

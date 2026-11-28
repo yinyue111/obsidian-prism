@@ -1,42 +1,35 @@
-// Obsidian Prism — Channel 17 Provider-Centric Multi-Model Manager Modal & Settings Card (9-Locale, 0 innerHTML)
-// One Base URL + One API Key -> Multiple Models with per-model Thinking Effort & batch upstream picker.
+// Channel 17 Provider-Centric Multi-Model Manager Modal & Settings Card (9-Locale, 0 innerHTML)
 (function (root) {
   'use strict';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);
   if (!G) return;
 
   const STYLE_ID = 'ag-prism-custom-models-ui-css';
-  const NO_TR_ATTRS = [
-    ['translate', 'no'],
-    ['data-no-translate', 'true'],
-    ['data-ag-localization-skip', 'true'],
-    ['data-agy-no-translate', 'true'],
-    ['data-antigravity-zh-skip', '1'],
-    ['data-ag-no-i18n', ''],
-  ];
+  const NO_TR_ATTRS = 'translate=no|data-no-translate=true|data-ag-localization-skip=true|data-agy-no-translate=true|data-antigravity-zh-skip=1|data-ag-no-i18n='.split('|').map((s) => s.split('='));
+  const ap = (p, ...cs) => { for (const c of cs) if (c) p.appendChild(c); return p; };
 
   const I18N_KEYS =
-    'cardTitle|cardDesc|openMgr|openChat|countBadge|modalTitle|addProvider|exportBtn|importBtn|closeBtn|presetLbl|provNameLbl|provNamePh|protocolLbl|maxTokLbl|baseUrlLbl|apiKeyLbl|apiKeyKeepPh|apiKeyLocalPh|clearKey|saveProvBtn|testBtn|delProvBtn|modelsSecTitle|modelInputPh|addModelBtn|fetchBtn|filterPh|emptyModels|effOff|effLow|effMed|effHigh|effXhigh|fetching|fetchOk|testing|testOk|savedOk|deletedOk|addedModelsOk|exportOk|importPrompt|importOk'.split('|');
+    'cardTitle|cardDesc|openMgr|openChat|countBadge|modalTitle|addProvider|exportBtn|importBtn|closeBtn|presetLbl|provNameLbl|provNamePh|protocolLbl|maxTokLbl|baseUrlLbl|apiKeyLbl|apiKeyKeepPh|apiKeyLocalPh|clearKey|saveProvBtn|testBtn|delProvBtn|modelsSecTitle|modelInputPh|addModelBtn|fetchBtn|filterPh|emptyModels|effOff|effLow|effMed|effHigh|effXhigh|effMax|fetching|fetchOk|testing|testOk|savedOk|deletedOk|addedModelsOk|exportOk|importPrompt|importOk'.split('|');
 
   const I18N_ROWS = {
     'zh-CN':
-      '第三方模型与副驾驶|同地址多模型 · 六档思考 · AGY Skills 与派单|管理服务商|打开副驾驶|启用 {0}/{1}|服务商与多模型管理|+ 新增服务商|导出|导入|关闭|服务商预设|分组名称|如 yinyue.cloud|接口协议|最大输出 Tokens|接口地址 (Base URL)|接口密钥 (API Key · 同地址共享)|已保存 {0}（留空不变）|本地免密|清除密钥|保存接口|测试连通|删除服务商|该接口下的模型列表 (点击名称可直接改别名)|输入模型 ID（逗号分隔批量添加）|+ 添加|拉取列表|搜索 {0} 个模型（点击加入）...|暂无模型，请在上方输入或点击「拉取列表」添加。|思考: 关|思考: 低|思考: 中|思考: 高|思考: 极高|正在拉取...|已拉取 {0} 个 ({1}ms)|测试中...|连通 · {0}ms · {1}|已保存|已删除|已添加 {0} 个|已复制脱敏 JSON|粘贴或从剪贴板导入 JSON：|已导入 {0} 个',
+      '第三方模型与副驾驶|同地址多模型 · 六档思考 · AGY Skills 与派单|管理服务商|打开副驾驶|启用 {0}/{1}|服务商与多模型管理|+ 新增服务商|导出|导入|关闭|服务商预设|分组名称|如 yinyue.cloud|接口协议|最大输出 Tokens|接口地址 (Base URL)|接口密钥 (API Key · 同地址共享)|已保存 {0}（留空不变）|本地免密|清除密钥|保存接口|测试连通|删除服务商|该接口下的模型列表 (点击名称可直接改别名)|输入模型 ID（逗号分隔批量添加）|+ 添加|拉取列表|搜索 {0} 个模型（点击加入）...|暂无模型，请在上方输入或点击「拉取列表」添加。|思考: 关|思考: 低|思考: 中|思考: 高|思考: 极高|思考: Max|正在拉取...|已拉取 {0} 个 ({1}ms)|测试中...|连通 · {0}ms · {1}|已保存|已删除|已添加 {0} 个|已复制脱敏 JSON|粘贴或从剪贴板导入 JSON：|已导入 {0} 个',
     'zh-TW':
-      '第三方模型與副駕駛|同位址多模型 · 六檔思考 · AGY Skills 與派單|管理服務商|開啟副駕駛|啟用 {0}/{1}|服務商與多模型管理|+ 新增服務商|匯出|匯入|關閉|服務商預設|分組名稱|如 yinyue.cloud|介面協定|最大輸出 Tokens|介面位址 (Base URL)|介面金鑰 (API Key · 共用)|已儲存 {0}（留空不變）|本機免密|清除金鑰|儲存介面|測試連通|刪除服務商|此介面下的模型清單 (點擊名稱可改別名)|輸入模型 ID（逗號分隔批次新增）|+ 新增|擷取清單|搜尋 {0} 個模型（點擊加入）...|尚無模型，請於上方輸入或擷取清單新增。|思考: 關|思考: 低|思考: 中|思考: 高|思考: 極高|擷取中...|已擷取 {0} 個 ({1}ms)|測試中...|連線 · {0}ms · {1}|已儲存|已刪除|已新增 {0} 個|已複製脫敏 JSON|貼上 JSON：|已匯入 {0} 個',
+      '第三方模型與副駕駛|同位址多模型 · 六檔思考 · AGY Skills 與派單|管理服務商|開啟副駕駛|啟用 {0}/{1}|服務商與多模型管理|+ 新增服務商|匯出|匯入|關閉|服務商預設|分組名稱|如 yinyue.cloud|介面協定|最大輸出 Tokens|介面位址 (Base URL)|介面金鑰 (API Key · 共用)|已儲存 {0}（留空不變）|本機免密|清除金鑰|儲存介面|測試連通|刪除服務商|此介面下的模型清單 (點擊名稱可改別名)|輸入模型 ID（逗號分隔批次新增）|+ 新增|擷取清單|搜尋 {0} 個模型（點擊加入）...|尚無模型，請於上方輸入或擷取清單新增。|思考: 關|思考: 低|思考: 中|思考: 高|思考: 極高|思考: Max|擷取中...|已擷取 {0} 個 ({1}ms)|測試中...|連線 · {0}ms · {1}|已儲存|已刪除|已新增 {0} 個|已複製脫敏 JSON|貼上 JSON：|已匯入 {0} 個',
     en:
-      'Custom Models & Copilot|Multi-model per URL, 6-level Thinking & AGY Skills.|Manage|Open|{0}/{1} on|Providers & Models|+ Provider|Export|Import|Close|Preset|Label|e.g. yinyue.cloud|Protocol|Max Tokens|Base URL|API Key (shared)|Saved {0}|Local optional|Clear|Save|Test|Delete|Models under Base URL (click name to rename)|Model IDs (comma-separated)|+ Add|Fetch|Filter {0} models...|No models yet.|Think: Off|Think: Low|Think: Med|Think: High|Think: XHigh|Fetching...|{0} models ({1}ms)|Testing...|OK · {0}ms · {1}|Saved|Deleted|Added {0}|Copied JSON|Paste JSON:|Imported {0}',
+      'Custom Models & Copilot|Multi-model per URL, 6-level Thinking & AGY Skills.|Manage|Open|{0}/{1} on|Providers & Models|+ Provider|Export|Import|Close|Preset|Label|e.g. yinyue.cloud|Protocol|Max Tokens|Base URL|API Key (shared)|Saved {0}|Local optional|Clear|Save|Test|Delete|Models under Base URL (click name to rename)|Model IDs (comma-separated)|+ Add|Fetch|Filter {0} models...|No models yet.|Think: Off|Think: Low|Think: Med|Think: High|Think: XHigh|Think: Max|Fetching...|{0} models ({1}ms)|Testing...|OK · {0}ms · {1}|Saved|Deleted|Added {0}|Copied JSON|Paste JSON:|Imported {0}',
     ja:
-      'カスタムモデル & Copilot|同一 URL 複数モデル・思考6段階・AGY Skills|管理|開く|{0}/{1} 有効|モデル管理|+ 追加|出力|読込|閉じる|プリセット|表示名|例: yinyue.cloud|プロトコル|最大トークン|Base URL|API Key (共有)|保存済 {0}|任意|消去|保存|テスト|削除|モデル一覧 (名前クリックで別名編集)|モデル ID (カンマ区切り)|+ 追加|取得|{0} 件検索...|未登録|思考: オフ|思考: 低|思考: 中|思考: 高|思考: 極高|取得中...|{0} 件 ({1}ms)|テスト中...|OK · {0}ms · {1}|保存済|削除済|{0} 件追加|コピー済|JSON:|{0} 件読込',
+      'カスタムモデル & Copilot|同一 URL 複数モデル・思考6段階・AGY Skills|管理|開く|{0}/{1} 有効|モデル管理|+ 追加|出力|読込|閉じる|プリセット|表示名|例: yinyue.cloud|プロトコル|最大トークン|Base URL|API Key (共有)|保存済 {0}|任意|消去|保存|テスト|削除|モデル一覧 (名前クリックで別名編集)|モデル ID (カンマ区切り)|+ 追加|取得|{0} 件検索...|未登録|思考: オフ|思考: 低|思考: 中|思考: 高|思考: 極高|思考: Max|取得中...|{0} 件 ({1}ms)|テスト中...|OK · {0}ms · {1}|保存済|削除済|{0} 件追加|コピー済|JSON:|{0} 件読込',
     ko:
-      '서드파티 모델 & 코파일럿|동일 URL 다중 모델 · 사고 6단계 · AGY Skills|관리|열기|{0}/{1} 활성|모델 관리|+ 추가|내보내기|가져오기|닫기|프리셋|이름|예: yinyue.cloud|프로토콜|최대 토큰|Base URL|API Key (공유)|{0} 저장됨|생략 가능|지우기|저장|테스트|삭제|모델 목록 (이름 클릭하여 별칭 수정)|모델 ID (쉼표 구분)|+ 추가|가져오기|{0}개 검색...|없음|사고: 끔|사고: 낮음|사고: 중간|사고: 높음|사고: 최고|로드 중...|{0}개 ({1}ms)|테스트...|OK · {0}ms · {1}|저장됨|삭제됨|{0}개 추가|복사됨|JSON:|{0}개 가져옴',
+      '서드파티 모델 & 코파일럿|동일 URL 다중 모델 · 사고 6단계 · AGY Skills|관리|열기|{0}/{1} 활성|모델 관리|+ 추가|내보내기|가져오기|닫기|프리셋|이름|예: yinyue.cloud|프로토콜|최대 토큰|Base URL|API Key (공유)|{0} 저장됨|생략 가능|지우기|저장|테스트|삭제|모델 목록 (이름 클릭하여 별칭 수정)|모델 ID (쉼표 구분)|+ 추가|가져오기|{0}개 검색...|없음|사고: 끔|사고: 낮음|사고: 중간|사고: 높음|사고: 최고|사고: 최대|로드 중...|{0}개 ({1}ms)|테스트...|OK · {0}ms · {1}|저장됨|삭제됨|{0}개 추가|복사됨|JSON:|{0}개 가져옴',
     es:
-      'Modelos y Copilot|Multi-modelo por URL, 6 niveles y AGY Skills.|Gestionar|Abrir|{0}/{1} on|Gestor|+ Proveedor|Exportar|Importar|Cerrar|Preset|Nombre|ej. yinyue.cloud|Protocolo|Tokens máx.|Base URL|API Key|Guardada {0}|Opcional|Borrar|Guardar|Probar|Eliminar|Modelos (clic para renombrar)|IDs de modelo|+ Añadir|Obtener|Filtrar {0}...|Sin modelos.|Razón: Off|Razón: Baja|Razón: Media|Razón: Alta|Razón: XAlta|Cargando...|{0} ({1}ms)|Probando...|OK · {0}ms · {1}|Guardado|Eliminado|{0} añadidos|Copiado|JSON:|{0} importados',
+      'Modelos y Copilot|Multi-modelo por URL, 6 niveles y AGY Skills.|Gestionar|Abrir|{0}/{1} on|Gestor|+ Proveedor|Exportar|Importar|Cerrar|Preset|Nombre|ej. yinyue.cloud|Protocolo|Tokens máx.|Base URL|API Key|Guardada {0}|Opcional|Borrar|Guardar|Probar|Eliminar|Modelos (clic para renombrar)|IDs de modelo|+ Añadir|Obtener|Filtrar {0}...|Sin modelos.|Razón: Off|Razón: Baja|Razón: Media|Razón: Alta|Razón: XAlta|Razón: Máx|Cargando...|{0} ({1}ms)|Probando...|OK · {0}ms · {1}|Guardado|Eliminado|{0} añadidos|Copiado|JSON:|{0} importados',
     fr:
-      'Modèles et Copilot|Multi-modèles par URL, 6 niveaux et AGY Skills.|Gérer|Ouvrir|{0}/{1} on|Gestionnaire|+ Fournisseur|Exporter|Importer|Fermer|Preset|Nom|ex. yinyue.cloud|Protocole|Tokens max.|Base URL|API Key|Gardée {0}|Optionnel|Effacer|Sauver|Tester|Supprimer|Modèles (clic pour renommer)|IDs de modèles|+ Ajouter|Charger|Filtrer {0}...|Aucun.|Réflexion: Off|Réflexion: Bas|Réflexion: Moy|Réflexion: Haut|Réflexion: XHaut|Chargement...|{0} ({1}ms)|Test...|OK · {0}ms · {1}|Sauvé|Supprimé|{0} ajoutés|Copié|JSON :|{0} importés',
+      'Modèles et Copilot|Multi-modèles par URL, 6 niveaux et AGY Skills.|Gérer|Ouvrir|{0}/{1} on|Gestionnaire|+ Fournisseur|Exporter|Importer|Fermer|Preset|Nom|ex. yinyue.cloud|Protocole|Tokens max.|Base URL|API Key|Gardée {0}|Optionnel|Effacer|Sauver|Tester|Supprimer|Modèles (clic pour renommer)|IDs de modèles|+ Ajouter|Charger|Filtrer {0}...|Aucun.|Réflexion: Off|Réflexion: Bas|Réflexion: Moy|Réflexion: Haut|Réflexion: XHaut|Réflexion: Max|Chargement...|{0} ({1}ms)|Test...|OK · {0}ms · {1}|Sauvé|Supprimé|{0} ajoutés|Copié|JSON :|{0} importés',
     de:
-      'Modelle & Copilot|Multi-Modell pro URL, 6 Denkstufen & AGY Skills.|Verwalten|Öffnen|{0}/{1} an|Manager|+ Anbieter|Export|Import|Schließen|Preset|Name|z. B. yinyue.cloud|Protokoll|Max. Tokens|Base URL|API Key|Gespeichert {0}|Optional|Löschen|Speichern|Test|Löschen|Modelle (Name editierbar)|Modell-IDs|+ Add|Abrufen|{0} filtern...|Leer.|Denken: Aus|Denken: Niedrig|Denken: Mittel|Denken: Hoch|Denken: XHoch|Lade...|{0} ({1}ms)|Teste...|OK · {0}ms · {1}|Gespeichert|Gelöscht|{0} neu|Kopiert|JSON:|{0} importiert',
+      'Modelle & Copilot|Multi-Modell pro URL, 6 Denkstufen & AGY Skills.|Verwalten|Öffnen|{0}/{1} an|Manager|+ Anbieter|Export|Import|Schließen|Preset|Name|z. B. yinyue.cloud|Protokoll|Max. Tokens|Base URL|API Key|Gespeichert {0}|Optional|Löschen|Speichern|Test|Löschen|Modelle (Name editierbar)|Modell-IDs|+ Add|Abrufen|{0} filtern...|Leer.|Denken: Aus|Denken: Niedrig|Denken: Mittel|Denken: Hoch|Denken: XHoch|Denken: Max|Lade...|{0} ({1}ms)|Teste...|OK · {0}ms · {1}|Gespeichert|Gelöscht|{0} neu|Kopiert|JSON:|{0} importiert',
     tr:
-      'Modeller ve Copilot|Çoklu model, 6 düşünme seviyesi ve AGY Skills.|Yönet|Aç|{0}/{1} açık|Yönetici|+ Sağlayıcı|Dışa|İçe|Kapat|Ön Ayar|Ad|örn. yinyue.cloud|Protokol|Maks. Token|Base URL|API Key|Kayıtlı {0}|İsteğe bağlı|Sil|Kaydet|Test|Sil|Modeller (ad düzenlenebilir)|Model ID|+ Ekle|Getir|{0} filtrele...|Boş.|Düşünme: Off|Düşünme: Düşük|Düşünme: Orta|Düşünme: Yüksek|Düşünme: XYüksek|Alınıyor...|{0} ({1}ms)|Test...|OK · {0}ms · {1}|Kaydedildi|Silindi|{0} eklendi|Kopyalandı|JSON:|{0} aktarıldı',
+      'Modeller ve Copilot|Çoklu model, 6 düşünme seviyesi ve AGY Skills.|Yönet|Aç|{0}/{1} açık|Yönetici|+ Sağlayıcı|Dışa|İçe|Kapat|Ön Ayar|Ad|örn. yinyue.cloud|Protokol|Maks. Token|Base URL|API Key|Kayıtlı {0}|İsteğe bağlı|Sil|Kaydet|Test|Sil|Modeller (ad düzenlenebilir)|Model ID|+ Ekle|Getir|{0} filtrele...|Boş.|Düşünme: Off|Düşünme: Düşük|Düşünme: Orta|Düşünme: Yüksek|Düşünme: XYüksek|Düşünme: Maks|Alınıyor...|{0} ({1}ms)|Test...|OK · {0}ms · {1}|Kaydedildi|Silindi|{0} eklendi|Kopyalandı|JSON:|{0} aktarıldı',
   };
 
   const DICT = Object.fromEntries(
@@ -64,34 +57,34 @@
   ].map(([id, name, protocol, defaultBaseUrl, k]) => ({ id, name, protocol, defaultBaseUrl, keylessAllowed: Boolean(k) }));
 
   const UI_CSS = [
-    '.ag-cm-set-card{margin-top:10px;padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.22);background:rgba(148,163,184,.05);display:flex;flex-direction:column;gap:8px;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-set-card{background:#F8FAFC;border-color:rgba(15,23,42,.12);color:#0F172A;}',
-    '.ag-cm-set-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}',
-    '.ag-cm-set-title{font-size:13px;font-weight:600;}.ag-cm-set-desc{font-size:11.5px;color:var(--muted-foreground,#94A3B8);line-height:1.45;}.ag-cm-set-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
-    '.ag-cm-btn{height:30px;padding:0 12px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(148,163,184,.09);color:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:4px;}',
-    '.ag-cm-btn:hover{border-color:var(--primary,#669DF6);}.ag-cm-btn-pri{background:var(--primary,#669DF6);color:#090D16;border-color:transparent;font-weight:600;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-btn-pri{background:#2563EB;color:#FFFFFF;}.ag-cm-btn-danger{color:#EF4444;border-color:rgba(239,68,68,.35);background:transparent;}',
-    '.ag-cm-backdrop{position:fixed;inset:0;z-index:2147483640;background:rgba(4,6,12,.62);display:flex;align-items:center;justify-content:center;padding:16px;}',
-    '.ag-cm-modal{width:min(880px,96vw);max-height:88vh;display:flex;flex-direction:column;border-radius:14px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-2,#12151E);color:var(--foreground,#F2F2F5);box-shadow:0 24px 64px rgba(0,0,0,.55);overflow:hidden;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-modal{background:#FFFFFF;color:#0F172A;border-color:rgba(15,23,42,.14);}',
-    '.ag-cm-m-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(148,163,184,.16);}',
-    '.ag-cm-m-body{display:grid;grid-template-columns:220px 1fr;min-height:460px;max-height:calc(88vh - 56px);overflow:hidden;}',
-    '.ag-cm-m-list{border-right:1px solid rgba(148,163,184,.16);padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;background:rgba(148,163,184,.03);}',
-    '.ag-cm-m-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border-radius:8px;border:1px solid transparent;background:transparent;color:inherit;font-size:12.5px;cursor:pointer;text-align:left;}',
-    '.ag-cm-m-item:hover{background:rgba(148,163,184,.1);}.ag-cm-m-item[data-sel="true"]{background:rgba(102,157,246,.15);border-color:rgba(102,157,246,.36);font-weight:600;}',
-    '.ag-cm-m-cnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:rgba(148,163,184,.16);color:var(--muted-foreground,#94A3B8);flex:0 0 auto;}',
-    '.ag-cm-m-form{padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;}.ag-cm-box{padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(148,163,184,.04);display:flex;flex-direction:column;gap:10px;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-box{background:#F8FAFC;border-color:rgba(15,23,42,.1);}.ag-cm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;}.ag-cm-field{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:500;}',
-    '.ag-cm-inp,.ag-cm-sel{height:32px;padding:0 10px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(0,0,0,.22);color:inherit;font-size:12.5px;outline:0;width:100%;min-width:0;box-sizing:border-box;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-inp,html[data-ag-cs-theme="light"] .ag-cm-sel{background:#FFFFFF;color:#0F172A;border-color:rgba(15,23,42,.18);}.ag-cm-inp:focus,.ag-cm-sel:focus{border-color:var(--primary,#669DF6);}',
-    '.ag-cm-inline{display:flex;align-items:center;gap:8px;}.ag-cm-inline > .ag-cm-inp{flex:1 1 auto;}.ag-cm-fetch-drawer{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;border:1px dashed rgba(102,157,246,.35);background:rgba(102,157,246,.05);}',
-    '.ag-cm-fetch-grid{display:flex;flex-wrap:wrap;gap:5px;max-height:135px;overflow-y:auto;}.ag-cm-pick-chip{height:25px;padding:0 8px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap;}',
-    '.ag-cm-pick-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.12);}.ag-cm-pick-chip[data-added="1"]{opacity:.55;border-style:dashed;}.ag-cm-mlist{display:flex;flex-direction:column;gap:6px;}',
-    '.ag-cm-mrow{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(0,0,0,.14);}html[data-ag-cs-theme="light"] .ag-cm-mrow{background:#FFFFFF;border-color:rgba(15,23,42,.1);}',
-    '.ag-cm-mname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500;}.ag-cm-msel{width:108px;height:26px;padding:0 6px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11px;flex:0 0 auto;}',
-    '.ag-cm-mtog{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.26);background:transparent;color:var(--muted-foreground,#94A3B8);font-size:10.5px;font-weight:600;cursor:pointer;flex:0 0 auto;}',
-    '.ag-cm-mtog[data-on="1"]{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.14);color:#22C55E;}html[data-ag-cs-theme="light"] .ag-cm-mtog[data-on="1"]{color:#15803D;}',
-    '.ag-cm-notice{font-size:11.5px;padding:7px 10px;border-radius:7px;background:rgba(148,163,184,.1);color:var(--foreground,#F2F2F5);}html[data-ag-cs-theme="light"] .ag-cm-notice{color:#0F172A;background:#F1F5F9;}.ag-cm-notice[data-err="1"]{color:#EF4444;background:rgba(239,68,68,.12);}',
+    '.ag-cm-set-card{margin-top:10px;padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.22);background:rgba(148,163,184,.05);display:flex;flex-direction:column;gap:8px}',
+    'html[data-ag-cs-theme="light"] .ag-cm-set-card{background:#F8FAFC;border-color:rgba(15,23,42,.12);color:#0F172A}',
+    '.ag-cm-set-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
+    '.ag-cm-set-title{font-size:13px;font-weight:600}.ag-cm-set-desc{font-size:11.5px;color:var(--muted-foreground,#94A3B8);line-height:1.45}.ag-cm-set-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+    '.ag-cm-btn{height:30px;padding:0 12px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(148,163,184,.09);color:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:4px}',
+    '.ag-cm-btn:hover{border-color:var(--primary,#669DF6)}.ag-cm-btn-pri{background:var(--primary,#669DF6);color:#090D16;border-color:transparent;font-weight:600}',
+    'html[data-ag-cs-theme="light"] .ag-cm-btn-pri{background:#2563EB;color:#FFF}.ag-cm-btn-danger{color:#EF4444;border-color:rgba(239,68,68,.35);background:transparent}',
+    '.ag-cm-backdrop{position:fixed;inset:0;z-index:2147483640;background:rgba(4,6,12,.62);display:flex;align-items:center;justify-content:center;padding:16px}',
+    '.ag-cm-modal{width:min(880px,96vw);max-height:88vh;display:flex;flex-direction:column;border-radius:14px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-2,#12151E);color:var(--foreground,#F2F2F5);box-shadow:0 24px 64px rgba(0,0,0,.55);overflow:hidden}',
+    'html[data-ag-cs-theme="light"] .ag-cm-modal{background:#FFF;color:#0F172A;border-color:rgba(15,23,42,.14)}',
+    '.ag-cm-m-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(148,163,184,.16)}',
+    '.ag-cm-m-body{display:grid;grid-template-columns:220px 1fr;min-height:460px;max-height:calc(88vh - 56px);overflow:hidden}',
+    '.ag-cm-m-list{border-right:1px solid rgba(148,163,184,.16);padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;background:rgba(148,163,184,.03)}',
+    '.ag-cm-m-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border-radius:8px;border:1px solid transparent;background:transparent;color:inherit;font-size:12.5px;cursor:pointer;text-align:left}',
+    '.ag-cm-m-item:hover{background:rgba(148,163,184,.1)}.ag-cm-m-item[data-sel="true"]{background:rgba(102,157,246,.15);border-color:rgba(102,157,246,.36);font-weight:600}',
+    '.ag-cm-m-cnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:rgba(148,163,184,.16);color:var(--muted-foreground,#94A3B8);flex:0 0 auto}',
+    '.ag-cm-m-form{padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}.ag-cm-box{padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(148,163,184,.04);display:flex;flex-direction:column;gap:10px}',
+    'html[data-ag-cs-theme="light"] .ag-cm-box{background:#F8FAFC;border-color:rgba(15,23,42,.1)}.ag-cm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.ag-cm-field{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:500}',
+    '.ag-cm-inp,.ag-cm-sel{height:32px;padding:0 10px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(0,0,0,.22);color:inherit;font-size:12.5px;outline:0;width:100%;min-width:0;box-sizing:border-box}',
+    'html[data-ag-cs-theme="light"] .ag-cm-inp,html[data-ag-cs-theme="light"] .ag-cm-sel{background:#FFF;color:#0F172A;border-color:rgba(15,23,42,.18)}.ag-cm-inp:focus,.ag-cm-sel:focus{border-color:var(--primary,#669DF6)}',
+    '.ag-cm-inline{display:flex;align-items:center;gap:8px}.ag-cm-inline>.ag-cm-inp{flex:1 1 auto}.ag-cm-fetch-drawer{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;border:1px dashed rgba(102,157,246,.35);background:rgba(102,157,246,.05)}',
+    '.ag-cm-fetch-grid{display:flex;flex-wrap:wrap;gap:5px;max-height:135px;overflow-y:auto}.ag-cm-pick-chip{height:25px;padding:0 8px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap}',
+    '.ag-cm-pick-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.12)}.ag-cm-pick-chip[data-added="1"]{opacity:.55;border-style:dashed}.ag-cm-mlist{display:flex;flex-direction:column;gap:6px}',
+    '.ag-cm-mrow{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(0,0,0,.14)}html[data-ag-cs-theme="light"] .ag-cm-mrow{background:#FFF;border-color:rgba(15,23,42,.1)}',
+    '.ag-cm-mname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}.ag-cm-msel{width:108px;height:26px;padding:0 6px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11px;flex:0 0 auto}',
+    '.ag-cm-mtog{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.26);background:transparent;color:var(--muted-foreground,#94A3B8);font-size:10.5px;font-weight:600;cursor:pointer;flex:0 0 auto}',
+    '.ag-cm-mtog[data-on="1"]{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.14);color:#22C55E}html[data-ag-cs-theme="light"] .ag-cm-mtog[data-on="1"]{color:#15803D}',
+    '.ag-cm-notice{font-size:11.5px;padding:7px 10px;border-radius:7px;background:rgba(148,163,184,.1);color:var(--foreground,#F2F2F5)}html[data-ag-cs-theme="light"] .ag-cm-notice{color:#0F172A;background:#F1F5F9}.ag-cm-notice[data-err="1"]{color:#EF4444;background:rgba(239,68,68,.12)}',
   ].join('');
 
   const fmt = (tpl, args) => String(tpl || '').replace(/\{(\d)\}/g, (_, i) => String(args[i] ?? ''));
@@ -188,43 +181,18 @@
     hd.appendChild(mk(doc, 'strong', '', t.modalTitle));
 
     const hdActs = mk(doc, 'div', 'ag-cm-inline');
-    const addProvBtn = mk(doc, 'button', 'ag-cm-btn', t.addProvider);
-    addProvBtn.type = 'button';
-    const expBtn = mk(doc, 'button', 'ag-cm-btn', t.exportBtn);
-    expBtn.type = 'button';
-    const impBtn = mk(doc, 'button', 'ag-cm-btn', t.importBtn);
-    impBtn.type = 'button';
-    const clsBtn = mk(doc, 'button', 'ag-cm-btn', t.closeBtn);
-    clsBtn.type = 'button';
+    const addProvBtn = mk(doc, 'button', 'ag-cm-btn', t.addProvider), expBtn = mk(doc, 'button', 'ag-cm-btn', t.exportBtn), impBtn = mk(doc, 'button', 'ag-cm-btn', t.importBtn), clsBtn = mk(doc, 'button', 'ag-cm-btn', t.closeBtn);
+    addProvBtn.type = expBtn.type = impBtn.type = clsBtn.type = 'button';
     clsBtn.addEventListener('click', closeModal);
-    hdActs.appendChild(addProvBtn);
-    hdActs.appendChild(expBtn);
-    hdActs.appendChild(impBtn);
-    hdActs.appendChild(clsBtn);
-    hd.appendChild(hdActs);
+    ap(hdActs, addProvBtn, expBtn, impBtn, clsBtn);
+    ap(hd, hdActs);
 
-    const body = mk(doc, 'div', 'ag-cm-m-body');
-    const listCol = mk(doc, 'div', 'ag-cm-m-list');
-    const formCol = mk(doc, 'div', 'ag-cm-m-form');
+    const body = mk(doc, 'div', 'ag-cm-m-body'), listCol = mk(doc, 'div', 'ag-cm-m-list'), formCol = mk(doc, 'div', 'ag-cm-m-form');
+    const makeField = (lbl, el) => ap(mk(doc, 'label', 'ag-cm-field'), mk(doc, 'span', '', lbl), el);
 
-    const makeField = (lbl, el) => {
-      const f = mk(doc, 'label', 'ag-cm-field');
-      f.appendChild(mk(doc, 'span', '', lbl));
-      f.appendChild(el);
-      return f;
-    };
-
-    // Card 1: Endpoint & Credentials
-    const epBox = mk(doc, 'div', 'ag-cm-box');
-    const presetSel = mk(doc, 'select', 'ag-cm-sel');
-    for (const p of presets) {
-      const o = mk(doc, 'option', '', p.name);
-      o.value = p.id;
-      presetSel.appendChild(o);
-    }
-    const provNameInp = mk(doc, 'input', 'ag-cm-inp');
-    provNameInp.type = 'text';
-    provNameInp.placeholder = t.provNamePh;
+    const epBox = mk(doc, 'div', 'ag-cm-box'), presetSel = mk(doc, 'select', 'ag-cm-sel');
+    for (const p of presets) { const o = mk(doc, 'option', '', p.name); o.value = p.id; presetSel.appendChild(o); }
+    const provNameInp = mk(doc, 'input', 'ag-cm-inp'); provNameInp.type = 'text'; provNameInp.placeholder = t.provNamePh;
 
     const protoSel = mk(doc, 'select', 'ag-cm-sel');
     for (const [val, label] of [
@@ -232,55 +200,17 @@
       ['anthropic-messages', 'Anthropic Messages (/v1/messages)'],
       ['google-gemini', 'Google Gemini API (/v1beta/models)'],
       ['ollama', 'Ollama Native (/api/chat)'],
-    ]) {
-      const o = mk(doc, 'option', '', label);
-      o.value = val;
-      protoSel.appendChild(o);
-    }
+    ]) { const o = mk(doc, 'option', '', label); o.value = val; protoSel.appendChild(o); }
 
-    const maxTokInp = mk(doc, 'input', 'ag-cm-inp');
-    maxTokInp.type = 'number';
-    maxTokInp.step = '1024';
-    maxTokInp.min = '256';
-
-    const urlRow = mk(doc, 'div', 'ag-cm-inline');
-    const urlInp = mk(doc, 'input', 'ag-cm-inp');
-    urlInp.type = 'url';
-    const testBtn = mk(doc, 'button', 'ag-cm-btn', t.testBtn);
-    testBtn.type = 'button';
-    urlRow.appendChild(urlInp);
-    urlRow.appendChild(testBtn);
-
-    const keyRow = mk(doc, 'div', 'ag-cm-inline');
-    const keyInp = mk(doc, 'input', 'ag-cm-inp');
-    keyInp.type = 'password';
-    keyInp.autocomplete = 'off';
-    const clrKeyBtn = mk(doc, 'button', 'ag-cm-btn', t.clearKey);
-    clrKeyBtn.type = 'button';
-    keyRow.appendChild(keyInp);
-    keyRow.appendChild(clrKeyBtn);
-
-    const epActRow = mk(doc, 'div', 'ag-cm-inline');
-    const saveProvBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-pri', t.saveProvBtn);
-    saveProvBtn.type = 'button';
-    saveProvBtn.setAttribute('data-testid', 'prism-cm-save-btn');
-    const delProvBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-danger', t.delProvBtn);
-    delProvBtn.type = 'button';
-    epActRow.appendChild(saveProvBtn);
-    epActRow.appendChild(delProvBtn);
-
-    const g1 = mk(doc, 'div', 'ag-cm-grid2');
-    g1.appendChild(makeField(t.presetLbl, presetSel));
-    g1.appendChild(makeField(t.provNameLbl, provNameInp));
-    const g2 = mk(doc, 'div', 'ag-cm-grid2');
-    g2.appendChild(makeField(t.protocolLbl, protoSel));
-    g2.appendChild(makeField(t.maxTokLbl, maxTokInp));
-
-    epBox.appendChild(g1);
-    epBox.appendChild(g2);
-    epBox.appendChild(makeField(t.baseUrlLbl, urlRow));
-    epBox.appendChild(makeField(t.apiKeyLbl, keyRow));
-    epBox.appendChild(epActRow);
+    const maxTokInp = mk(doc, 'input', 'ag-cm-inp'); maxTokInp.type = 'number'; maxTokInp.step = '1024'; maxTokInp.min = '256';
+    const urlRow = mk(doc, 'div', 'ag-cm-inline'), urlInp = mk(doc, 'input', 'ag-cm-inp'), testBtn = mk(doc, 'button', 'ag-cm-btn', t.testBtn);
+    urlInp.type = 'url'; testBtn.type = 'button'; ap(urlRow, urlInp, testBtn);
+    const keyRow = mk(doc, 'div', 'ag-cm-inline'), keyInp = mk(doc, 'input', 'ag-cm-inp'), clrKeyBtn = mk(doc, 'button', 'ag-cm-btn', t.clearKey);
+    keyInp.type = 'password'; keyInp.autocomplete = 'off'; clrKeyBtn.type = 'button'; ap(keyRow, keyInp, clrKeyBtn);
+    const epActRow = mk(doc, 'div', 'ag-cm-inline'), saveProvBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-pri', t.saveProvBtn), delProvBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-danger', t.delProvBtn);
+    saveProvBtn.type = delProvBtn.type = 'button'; saveProvBtn.setAttribute('data-testid', 'prism-cm-save-btn');
+    ap(epActRow, saveProvBtn, delProvBtn);
+    ap(epBox, ap(mk(doc, 'div', 'ag-cm-grid2'), makeField(t.presetLbl, presetSel), makeField(t.provNameLbl, provNameInp)), ap(mk(doc, 'div', 'ag-cm-grid2'), makeField(t.protocolLbl, protoSel), makeField(t.maxTokLbl, maxTokInp)), makeField(t.baseUrlLbl, urlRow), makeField(t.apiKeyLbl, keyRow), epActRow);
 
     // Card 2: Multi-Model Manager under this Base URL
     const modBox = mk(doc, 'div', 'ag-cm-box');
@@ -463,7 +393,7 @@
           ['medium', t.effMed],
           ['high', t.effHigh],
           ['xhigh', t.effXhigh],
-          ['max', 'Max'],
+          ['max', t.effMax || 'Max'],
         ]) {
           const opt = mk(doc, 'option', '', txt);
           opt.value = val;
@@ -693,36 +623,32 @@
   function mountInSettingsSection(secEl, opts = {}) {
     if (!secEl || !secEl.ownerDocument) return null;
     const doc = secEl.ownerDocument;
+    const host = secEl.id === 'ag-cs-settings-sec'
+      ? secEl.querySelector?.('[data-testid="prism-cm-settings-slot"]') || secEl.querySelector?.('[data-ag-cs-group="modules"]') || secEl.querySelector?.('.ag-cs-settings-fold-body')
+      : secEl;
+    if (!host) return null;
     ensureStyle(doc);
     if (opts.state && typeof opts.state === 'object') currentState = opts.state;
-    let card = secEl.querySelector?.('[data-testid="prism-custom-models-settings-card"]');
-    if (card) { activeCardBadgeUpdater?.(); return card; }
+    const lang = resolveLang(doc);
+    let card = host.querySelector?.('[data-testid="prism-custom-models-settings-card"]') || secEl.querySelector?.('[data-testid="prism-custom-models-settings-card"]');
+    if (card && card.parentElement === host && card.getAttribute?.('data-cm-lang') === lang) { activeCardBadgeUpdater?.(); return card; }
+    card?.remove?.();
 
-    const t = DICT[resolveLang(doc)] || DICT.en;
+    const t = DICT[lang] || DICT.en;
     card = mk(doc, 'div', 'ag-cm-set-card');
     card.setAttribute('data-testid', 'prism-custom-models-settings-card');
+    card.setAttribute('data-cm-lang', lang);
 
-    const top = mk(doc, 'div', 'ag-cm-set-top');
-    top.appendChild(mk(doc, 'div', 'ag-cm-set-title', t.cardTitle));
-    const badge = mk(doc, 'span', 'ag-cm-set-desc', '');
-    top.appendChild(badge);
-
-    const desc = mk(doc, 'div', 'ag-cm-set-desc', t.cardDesc);
+    const top = mk(doc, 'div', 'ag-cm-set-top'), badge = mk(doc, 'span', 'ag-cm-set-desc', '');
+    top.appendChild(mk(doc, 'div', 'ag-cm-set-title', t.cardTitle)); top.appendChild(badge);
     const acts = mk(doc, 'div', 'ag-cm-set-actions');
-
-    const mgrBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-pri', t.openMgr);
-    mgrBtn.type = 'button';
+    const mgrBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-pri', t.openMgr), chatBtn = mk(doc, 'button', 'ag-cm-btn', t.openChat);
+    mgrBtn.type = chatBtn.type = 'button';
     mgrBtn.addEventListener('click', () => openModal({ document: doc, state: currentState }));
-    const chatBtn = mk(doc, 'button', 'ag-cm-btn', t.openChat);
-    chatBtn.type = 'button';
     chatBtn.addEventListener('click', () => getClient()?.openDrawer?.(currentState.activeModelId));
-
-    acts.appendChild(mgrBtn);
-    acts.appendChild(chatBtn);
-    card.appendChild(top);
-    card.appendChild(desc);
-    card.appendChild(acts);
-    secEl.appendChild(card);
+    acts.appendChild(mgrBtn); acts.appendChild(chatBtn);
+    card.appendChild(top); card.appendChild(mk(doc, 'div', 'ag-cm-set-desc', t.cardDesc)); card.appendChild(acts);
+    host.appendChild(card);
 
     activeCardBadgeUpdater = () => {
       const list = currentState.models || [];

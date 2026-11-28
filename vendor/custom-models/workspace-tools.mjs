@@ -6,9 +6,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   assertNoSymlink,
   atomicWriteFileExclusiveSync,
+  readResponseTextBounded,
   verifyOutboundUrlSafety,
 } from '../../src/security/net-guard.mjs';
 import { isSensitiveInlineDiffPath } from '../../src/daemon/inline-diff-filter.mjs';
@@ -186,11 +188,37 @@ function normCmp(p) {
   return process.platform === 'win32' ? r.toLowerCase() : r;
 }
 
+function stripFileUri(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!/^file:\/\//i.test(trimmed)) return trimmed;
+  try {
+    return fileURLToPath(trimmed);
+  } catch {
+    const normalized = /^file:\/\/\/?[A-Za-z](?:%3A|:)\//i.test(trimmed)
+      ? `file:///${trimmed.replace(/^file:\/\/\/?/i, '').replace(/^([A-Za-z])%3A/i, '$1:')}`
+      : trimmed;
+    try {
+      return fileURLToPath(normalized);
+    } catch {
+      const fallback = decodeURIComponent(trimmed.replace(/^file:\/\//i, ''));
+      return /^\/[A-Za-z]:[\\/]/.test(fallback) ? fallback.slice(1) : fallback;
+    }
+  }
+}
+
+function sha256Utf8(text) {
+  return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
+}
+
+function countOccurrences(haystack, needle) {
+  return needle ? haystack.split(needle).length - 1 : 0;
+}
+
 export function validateWorkspaceRoot(rawRoot) {
   if (typeof rawRoot !== 'string' || !rawRoot.trim()) {
     throw new Error('Workspace root directory is not set');
   }
-  const resolved = path.resolve(rawRoot.trim());
+  const resolved = path.resolve(stripFileUri(rawRoot));
   const parsed = path.parse(resolved);
   if (normCmp(resolved) === normCmp(parsed.root)) {
     throw new Error('Filesystem root cannot be used as a workspace');
@@ -218,7 +246,7 @@ export function resolveSafeWorkspacePath(
   { allowMissingLeaf = false, allowDirectory = false } = {}
 ) {
   const rootReal = validateWorkspaceRoot(workspaceRoot);
-  const raw = String(rawRelPath || '.').trim().replace(/^file:\/\//i, '');
+  const raw = stripFileUri(rawRelPath || '.');
   if (!raw || raw.includes('\0')) throw new Error('Invalid file path');
   const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(rootReal, raw);
   const rootCmp = normCmp(rootReal);
@@ -379,12 +407,70 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
   throw new Error(`Unsupported read-only tool: ${toolName}`);
 }
 
+export async function executeReadOnlyWorkspaceToolAsync(toolName, args = {}, workspaceRoot) {
+  if (toolName === 'search_in_workspace') {
+    const query = String(args.query || '').trim();
+    if (!query) throw new Error('query is required');
+    const { rootReal, absPath } = resolveSafeWorkspacePath(workspaceRoot, args.subPath || '.', {
+      allowMissingLeaf: false,
+      allowDirectory: true,
+    });
+    let matcher = null;
+    if (args.isRegex) {
+      try { matcher = new RegExp(query.slice(0, 180), 'i'); }
+      catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
+    }
+    const needle = query.toLowerCase();
+    const hits = [];
+    let scannedFiles = 0;
+    const searchFileAsync = async (filePath) => {
+      if (hits.length >= 60 || scannedFiles >= 800) return;
+      const rel = path.relative(rootReal, filePath).replace(/\\/g, '/');
+      if (isSensitiveInlineDiffPath(rel)) return;
+      let st;
+      try { st = await fs.promises.stat(filePath); } catch { return; }
+      if (!st.isFile() || st.size > MAX_READ_BYTES) return;
+      scannedFiles += 1;
+      if (scannedFiles % 32 === 0) await new Promise((r) => setImmediate(r));
+      let buf;
+      try { buf = await fs.promises.readFile(filePath); } catch { return; }
+      if (buf.subarray(0, 512).includes(0)) return;
+      const lines = buf.toString('utf8').split(/\r?\n/);
+      for (let i = 0; i < lines.length && hits.length < 60; i++) {
+        if (matcher ? matcher.test(lines[i]) : lines[i].toLowerCase().includes(needle)) {
+          hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
+        }
+      }
+    };
+    const walkAsync = async (target) => {
+      if (hits.length >= 60 || scannedFiles >= 800) return;
+      let st;
+      try { st = await fs.promises.lstat(target); } catch { return; }
+      if (st.isSymbolicLink()) return;
+      if (st.isFile()) { await searchFileAsync(target); return; }
+      if (!st.isDirectory()) return;
+      let entries = [];
+      try { entries = await fs.promises.readdir(target, { withFileTypes: true }); } catch { return; }
+      for (const ent of entries) {
+        if (hits.length >= 60 || scannedFiles >= 800) break;
+        if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
+        await walkAsync(path.join(target, ent.name));
+      }
+    };
+    await walkAsync(absPath);
+    return hits.length > 0 ? hits.join('\n') : `No matches found for "${query}" (scanned ${scannedFiles} files).`;
+  }
+  return executeReadOnlyWorkspaceTool(toolName, args, workspaceRoot);
+}
+
 export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
   const isDelete = toolName === 'delete_workspace_file';
   const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, args.path, { allowMissingLeaf: !isDelete });
   if (relPath === '.') throw new Error('Target file path is required');
   const existed = fs.existsSync(absPath);
+  const beforeMode = existed ? fs.statSync(absPath).mode & 0o777 : 0o644;
   const beforeContent = existed ? fs.readFileSync(absPath, 'utf8') : null;
+  const beforeSha256 = existed ? sha256Utf8(beforeContent) : null;
 
   let afterContent = null;
   if (isDelete) {
@@ -395,15 +481,25 @@ export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
     const target = String(args.target ?? '');
     const replacement = String(args.replacement ?? '');
     if (!target) throw new Error('target block must be non-empty');
-    if (beforeContent.includes(target)) {
+    const exactCount = countOccurrences(beforeContent, target);
+    if (exactCount > 1) {
+      throw new Error(`Target snippet matched ${exactCount} locations in ${relPath}; include more surrounding context lines to make it unique.`);
+    }
+    if (exactCount === 1) {
       afterContent = beforeContent.replace(target, () => replacement);
     } else {
+      const hadCrlfOnly = beforeContent.includes('\r\n') && !/(?<!\r)\n/.test(beforeContent);
       const normBefore = beforeContent.replace(/\r\n/g, '\n');
       const normTarget = target.replace(/\r\n/g, '\n');
-      if (!normBefore.includes(normTarget)) {
+      const normCount = countOccurrences(normBefore, normTarget);
+      if (normCount === 0) {
         throw new Error(`Target snippet not found in ${relPath}. Read the file first to match exact lines.`);
       }
-      afterContent = normBefore.replace(normTarget, () => replacement.replace(/\r\n/g, '\n'));
+      if (normCount > 1) {
+        throw new Error(`Target snippet matched ${normCount} locations in ${relPath}; include more surrounding context lines to make it unique.`);
+      }
+      const replacedLf = normBefore.replace(normTarget, () => replacement.replace(/\r\n/g, '\n'));
+      afterContent = hadCrlfOnly ? replacedLf.replace(/\n/g, '\r\n') : replacedLf;
     }
   } else if (toolName === 'write_workspace_file') {
     afterContent = String(args.content ?? '');
@@ -416,7 +512,18 @@ export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
   }
 
   const diffInfo = buildCompactUnifiedDiff(relPath, beforeContent, afterContent);
-  return { toolName, absPath, relPath, existed, beforeContent, afterContent, isDelete, ...diffInfo };
+  return {
+    toolName,
+    absPath,
+    relPath,
+    existed,
+    beforeMode,
+    beforeSha256,
+    beforeContent,
+    afterContent,
+    isDelete,
+    ...diffInfo,
+  };
 }
 
 export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = '', workspaceRoot, signal } = {}) {
@@ -508,7 +615,7 @@ export async function fetchSafeWebUrl(rawUrl, { fetchImpl, dnsLookup, skipDnsLoo
   try {
     const res = await fn(url, { method: 'GET', redirect: 'error', signal: ac.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const raw = (await res.text()).slice(0, 128000);
+    const raw = (await readResponseTextBounded(res, 2 * 1024 * 1024)).slice(0, 128000);
     const text = raw
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/<style[\s\S]*?<\/style>/gi, '')
@@ -606,12 +713,29 @@ export class UndoSnapshotManager {
     this._records = new Map();
   }
 
-  applyAndRecord(prepared) {
+  applyAndRecord(prepared, { verifyUnchanged = false } = {}) {
+    if (verifyUnchanged) {
+      if (prepared.existed) {
+        if (!fs.existsSync(prepared.absPath)) {
+          throw new Error(`Conflict applying edit to ${prepared.relPath}: file was deleted while awaiting approval`);
+        }
+        const curSha = sha256Utf8(fs.readFileSync(prepared.absPath, 'utf8'));
+        if (prepared.beforeSha256 && curSha !== prepared.beforeSha256) {
+          throw new Error(`Conflict applying edit to ${prepared.relPath}: file changed on disk while awaiting approval`);
+        }
+      } else if (fs.existsSync(prepared.absPath)) {
+        throw new Error(`Conflict creating ${prepared.relPath}: file was created on disk while awaiting approval`);
+      }
+    }
+
+    const fileMode = prepared.beforeMode || 0o644;
+    let afterSha256 = null;
     if (prepared.isDelete || prepared.afterContent === null) {
       assertNoSymlink(prepared.absPath);
       if (fs.existsSync(prepared.absPath)) fs.unlinkSync(prepared.absPath);
     } else {
-      atomicWriteFileExclusiveSync(prepared.absPath, prepared.afterContent, 0o644);
+      atomicWriteFileExclusiveSync(prepared.absPath, prepared.afterContent, fileMode);
+      afterSha256 = sha256Utf8(prepared.afterContent);
     }
     const undoId = `undo-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
     if (this._records.size >= MAX_UNDO_ENTRIES) {
@@ -624,6 +748,8 @@ export class UndoSnapshotManager {
       relPath: prepared.relPath,
       existed: prepared.existed,
       beforeContent: prepared.beforeContent,
+      beforeMode: fileMode,
+      afterSha256,
       undone: false,
     });
     return undoId;
@@ -633,11 +759,18 @@ export class UndoSnapshotManager {
     const rec = this._records.get(String(undoId || '').trim());
     if (!rec) throw new Error('Undo snapshot not found or expired');
     if (rec.undone) throw new Error('This file edit has already been undone');
+    if (rec.afterSha256 && fs.existsSync(rec.absPath)) {
+      assertNoSymlink(rec.absPath);
+      const curSha = sha256Utf8(fs.readFileSync(rec.absPath, 'utf8'));
+      if (curSha !== rec.afterSha256) {
+        throw new Error(`Cannot undo ${rec.relPath}: file was modified after this edit`);
+      }
+    }
     if (!rec.existed || rec.beforeContent === null) {
       assertNoSymlink(rec.absPath);
       if (fs.existsSync(rec.absPath)) fs.unlinkSync(rec.absPath);
     } else {
-      atomicWriteFileExclusiveSync(rec.absPath, rec.beforeContent, 0o644);
+      atomicWriteFileExclusiveSync(rec.absPath, rec.beforeContent, rec.beforeMode || 0o644);
     }
     rec.undone = true;
     return { ok: true, undoId: rec.undoId, relPath: rec.relPath };

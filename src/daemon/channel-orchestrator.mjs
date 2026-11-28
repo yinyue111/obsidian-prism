@@ -38,6 +38,8 @@ import {
   recordChannelEvalFailure,
 } from './channel-sync-engine.mjs';
 import { verifyAndHealEntry, verifyAndHealEntryUnlocked } from './session-heal.mjs';
+import { attachDaemonCustomModelsBroadcaster } from './custom-models-rpc.mjs';
+import { resolveTrustedBroadcastContextId } from './rpc-dispatcher.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -55,6 +57,7 @@ export class ChannelOrchestrator {
       this._channelStore.set(spec.id, { expr: '', hash: '', hashSrc: '' });
     }
     this._cdpFileSig = readCdpTreeSig(this._rootDir);
+    this._cdpTreeSigCache = { sig: this._cdpFileSig, at: Date.now() };
     this._bundleCacheFlushTimer = null;
     this._safeSidebarFileCache = null;
 
@@ -97,6 +100,9 @@ export class ChannelOrchestrator {
           this.setChannelExpr('sidebar', this.buildSidebarExprForCurrentClient());
         }
       },
+      onCustomModelsServiceStarted: (svc) => {
+        attachDaemonCustomModelsBroadcaster(svc, () => this.sessionRegistry?.sessions, resolveTrustedBroadcastContextId);
+      },
     });
 
     this.swarmManager = new SwarmSessionManager({
@@ -128,6 +134,7 @@ export class ChannelOrchestrator {
     this._rootDir = dir;
     this.services.setRootDir(dir);
     this._safeSidebarFileCache = null;
+    this._cdpTreeSigCache = null;
   }
 
   getRegisteredChannel(id) {
@@ -215,7 +222,16 @@ export class ChannelOrchestrator {
   }
 
   readCdpTreeSig() {
-    return readCdpTreeSig(this._rootDir);
+    if (process.env.AG_PRISM_DEV_WATCH === '1' || isAutomatedTestRuntime()) {
+      return readCdpTreeSig(this._rootDir);
+    }
+    const now = Date.now();
+    if (this._cdpTreeSigCache && now - this._cdpTreeSigCache.at < 2000) {
+      return this._cdpTreeSigCache.sig;
+    }
+    const sig = readCdpTreeSig(this._rootDir);
+    this._cdpTreeSigCache = { sig, at: now };
+    return sig;
   }
 
   readCdpFileSig() {
@@ -603,34 +619,40 @@ export class ChannelOrchestrator {
   }
 
   async deliverSettingsChannelToEntry(entry, executionContextId = null) {
-    if (!entry || entry.session.closed || entry._settingsChannelInFlight) return false;
+    if (!entry || entry.session.closed) return false;
+    if (entry._settingsChannelPromise) return entry._settingsChannelPromise;
     const expr = this.ensureSettingsExpr();
     if (!expr) return false;
     entry._settingsChannelInFlight = true;
-    try {
-      const evalParams = { expression: expr, returnByValue: true };
-      if (typeof executionContextId === 'number' && executionContextId > 0) evalParams.contextId = executionContextId;
-      let caughtErr = null;
-      const res = await entry.session.send('Runtime.evaluate', evalParams, 5000).catch((err) => {
-        caughtErr = err;
-        return null;
-      });
-      const val = res?.result?.value;
-      if (val?.ok) {
-        entry.settingsChannelDelivered = true;
-        recordChannelSuccess(entry, 'settings', { codeHash: this.getChannelExprHash('settings', expr) });
-        return true;
+    const run = (async () => {
+      try {
+        const evalParams = { expression: expr, returnByValue: true };
+        if (typeof executionContextId === 'number' && executionContextId > 0) evalParams.contextId = executionContextId;
+        let caughtErr = null;
+        const res = await entry.session.send('Runtime.evaluate', evalParams, 5000).catch((err) => {
+          caughtErr = err;
+          return null;
+        });
+        const val = res?.result?.value;
+        if (val?.ok) {
+          entry.settingsChannelDelivered = true;
+          recordChannelSuccess(entry, 'settings', { codeHash: this.getChannelExprHash('settings', expr) });
+          return true;
+        }
+        const errObj = caughtErr
+          ? { ok: false, status: 'eval-error', error: String(caughtErr.message || caughtErr).slice(0, 300), stack: String(caughtErr.stack || '').slice(0, 600) }
+          : res?.exceptionDetails
+            ? { ok: false, status: 'eval-error', error: String(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'exception').slice(0, 300) }
+            : val;
+        recordChannelEvalFailure(this, entry, 'settings', errObj, { stage: 'apply' });
+        return false;
+      } finally {
+        entry._settingsChannelInFlight = false;
+        entry._settingsChannelPromise = null;
       }
-      const errObj = caughtErr
-        ? { ok: false, status: 'eval-error', error: String(caughtErr.message || caughtErr).slice(0, 300), stack: String(caughtErr.stack || '').slice(0, 600) }
-        : res?.exceptionDetails
-          ? { ok: false, status: 'eval-error', error: String(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'exception').slice(0, 300) }
-          : val;
-      recordChannelEvalFailure(this, entry, 'settings', errObj, { stage: 'apply' });
-      return false;
-    } finally {
-      entry._settingsChannelInFlight = false;
-    }
+    })();
+    entry._settingsChannelPromise = run;
+    return run;
   }
 
   async deliverHomeStudioChannelToEntry(entry, executionContextId = null) {

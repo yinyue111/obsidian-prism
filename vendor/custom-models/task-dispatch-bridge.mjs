@@ -100,21 +100,37 @@ export class CustomModelsTaskBridgeServer {
 
     let raw = '';
     let bytes = 0;
+    let parsed;
     try {
       for await (const chunk of req) {
         bytes += chunk.length;
         if (bytes > MAX_BRIDGE_BODY_BYTES) return sendJson(413, { ok: false, error: 'payload_too_large' });
         raw += chunk.toString('utf8');
       }
-      const parsed = JSON.parse(raw || '{}');
-      const svc = await this._getService?.();
-      if (!svc || typeof svc.handleAction !== 'function') {
-        return sendJson(503, { ok: false, error: 'service_unavailable' });
-      }
+      parsed = JSON.parse(raw || '{}');
+    } catch (err) {
+      return sendJson(400, { ok: false, error: sanitizeSecretText(err?.message || String(err)) });
+    }
+
+    let svc;
+    try {
+      svc = await this._getService?.();
+    } catch {
+      svc = null;
+    }
+    if (!svc || typeof svc.handleAction !== 'function') {
+      return sendJson(503, { ok: false, error: 'service_unavailable' });
+    }
+
+    try {
       const result = await svc.handleAction(String(parsed.action || ''), parsed.payload || {});
       return sendJson(200, result);
     } catch (err) {
-      return sendJson(500, { ok: false, error: sanitizeSecretText(err?.message || String(err)) });
+      return sendJson(200, {
+        __bridgeHandled: true,
+        ok: false,
+        error: sanitizeSecretText(err?.message || String(err)),
+      });
     }
   }
 
@@ -163,7 +179,11 @@ export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir 
       signal: ac.signal,
     });
     if (!res.ok) return null;
-    return await res.json();
+    const json = await res.json();
+    if (json && json.__bridgeHandled && !json.ok) {
+      return { __bridgeError: json.error || 'Daemon action failed' };
+    }
+    return json;
   } catch {
     return null;
   } finally {
@@ -172,6 +192,7 @@ export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir 
 }
 
 const MAX_TRACKED_TASKS = 40;
+const MAX_CONCURRENT_DISPATCHED = 6;
 
 function ensureTaskStore(svc) {
   if (!(svc._dispatchedTasks instanceof Map)) svc._dispatchedTasks = new Map();
@@ -227,6 +248,7 @@ function formatPendingTaskSnapshot(rec) {
 }
 
 export async function executeServiceDispatchTask(svc, input = {}) {
+  if (svc._disposed) throw new Error('Service disposed');
   const taskPrompt = String(input.task || input.prompt || '').trim();
   if (!taskPrompt) throw new Error('task description is required');
   const target = svc._findTargetModelFlexible(input.model || input.id || '');
@@ -241,6 +263,22 @@ export async function executeServiceDispatchTask(svc, input = {}) {
     );
   }
 
+  const store = ensureTaskStore(svc);
+  let activeCount = 0;
+  for (const r of store.values()) {
+    if (r && !r.done) activeCount += 1;
+  }
+  if (activeCount >= MAX_CONCURRENT_DISPATCHED) {
+    throw new Error(
+      `Too many concurrent dispatched tasks (max ${MAX_CONCURRENT_DISPATCHED}); wait for active tasks to finish or cancel one`
+    );
+  }
+  while (store.size >= MAX_TRACKED_TASKS) {
+    const finishedEntry = [...store.entries()].find(([, old]) => old?.done === true);
+    if (!finishedEntry) break;
+    store.delete(finishedEntry[0]);
+  }
+
   const allowedPaths = Array.isArray(input.allowedPaths)
     ? input.allowedPaths.map((p) => String(p || '').trim()).filter(Boolean)
     : null;
@@ -253,15 +291,6 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   const emitUi = (ev) => {
     try { svc._liveBroadcaster?.({ taskId, autoOpen: input.autoOpenDrawer !== false, ...ev }); } catch {}
   };
-
-  const store = ensureTaskStore(svc);
-  while (store.size >= MAX_TRACKED_TASKS) {
-    const oldestKey = store.keys().next().value;
-    if (!oldestKey) break;
-    const old = store.get(oldestKey);
-    if (old && !old.done) break;
-    store.delete(oldestKey);
-  }
 
   const taskAc = new AbortController();
   const rec = {

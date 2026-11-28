@@ -4,8 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
 
 import { createCustomModelsService } from '../vendor/custom-models/custom-models-service.mjs';
+import { runCustomModelAgentLoop } from '../vendor/custom-models/agent-loop.mjs';
+
+const require = createRequire(import.meta.url);
 import {
   CustomModelsTaskBridgeServer,
   tryForwardViaDaemonBridge,
@@ -396,5 +400,198 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
     else process.env.PRISM_CM_BRIDGE_STATE_PATH = prevBridgeEnv;
     fs.rmSync(wsDir, { recursive: true, force: true });
     fs.rmSync(homeTmp, { recursive: true, force: true });
+  }
+});
+
+test('Round-4 Hardening: MCP traversal guard, tool allowlist, Anthropic/Gemini synthesis turn merge, CRLF & SHA-256 undo conflict, bridge single-execution, and Ch9/Ch17 schema & UI guards', async () => {
+  const { callLocalStdioMcpServer } = await import('../vendor/custom-models/agy-env.mjs');
+  const { buildProtocolPayload } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { prepareWorkspaceMutation, UndoSnapshotManager } = await import('../vendor/custom-models/workspace-tools.mjs');
+  const settingsPanel = require(path.join(ROOT, 'settings-panel.js'));
+  const cmSettingsUi = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-settings-ui.js'));
+  const cmExtras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r4-'));
+  let srv = null;
+
+  try {
+    // 1) call_mcp_tool blocks path traversal on toolName immediately
+    const mcpDir = path.join(tmpRoot, '.gemini', 'antigravity', 'mcp', 'demo-srv');
+    const mcpCfgDir = path.join(tmpRoot, '.gemini', 'config');
+    fs.mkdirSync(mcpDir, { recursive: true });
+    fs.mkdirSync(mcpCfgDir, { recursive: true });
+    fs.writeFileSync(path.join(mcpDir, 'safe_tool.json'), '{}', 'utf8');
+    fs.writeFileSync(
+      path.join(mcpCfgDir, 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { 'demo-srv': { command: process.execPath, args: ['-e', ''] } } }),
+      'utf8'
+    );
+    await assert.rejects(
+      () =>
+        callLocalStdioMcpServer({
+          serverName: 'demo-srv',
+          action: 'list',
+          toolName: '../../etc/passwd',
+          homeDir: tmpRoot,
+        }),
+      /Invalid MCP tool name|escapes/i
+    );
+
+    // 2) Agent loop enforces allowedToolNames (allowTerminal:false blocks hallucinated run_terminal_command)
+    let secondTurnToolMsg = '';
+    let turnIdx = 0;
+    const loopRes = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'gpt-6.2' },
+      messages: [{ role: 'user', content: 'Try terminal when disabled' }],
+      workspaceRoot: tmpRoot,
+      homeDir: tmpRoot,
+      enableTools: true,
+      allowTerminal: false,
+      writeMode: 'auto',
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const b = JSON.parse(init.body);
+        turnIdx++;
+        if (turnIdx === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_term","function":{"name":"run_terminal_command","arguments":"{\\"command\\":\\"echo pwned\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        const toolMsg = b.messages.find((m) => m.role === 'tool');
+        secondTurnToolMsg = String(toolMsg?.content || '');
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Blocked as expected."}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.match(secondTurnToolMsg, /not permitted|disabled|allowlist/i);
+    assert.equal(loopRes.content, 'Blocked as expected.');
+
+    // 3) Anthropic & Gemini synthesis turn merges consecutive user messages + OpenAI stream_options & history tools
+    const synthHistory = [
+      { role: 'user', content: 'Audit code' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'list_workspace_files', args: {} }] },
+      { role: 'tool', toolCallId: 'c1', toolName: 'list_workspace_files', content: '{"files":["a.js"]}' },
+      { role: 'user', content: '[System Notice] Synthesize final answer now.' },
+    ];
+    const mockTools = [{ name: 'list_workspace_files', description: 'List', parameters: { type: 'object' } }];
+    const antSpec = buildProtocolPayload(
+      'anthropic-messages',
+      'https://api.anthropic.com/v1',
+      'claude-opus-4-6',
+      'Sys',
+      synthHistory,
+      16000,
+      mockTools,
+      'max',
+      { toolChoice: 'none' }
+    );
+    const antRoles = antSpec.bodyObj.messages.map((m) => m.role);
+    assert.deepEqual(antRoles, ['user', 'assistant', 'user'], 'Anthropic must merge tool_result + synthesis user prompt into a single user turn');
+    assert.equal(antSpec.bodyObj.thinking, undefined, 'Anthropic thinking must be disabled when toolChoice === "none"');
+
+    const gemSpec = buildProtocolPayload(
+      'google-gemini',
+      'https://generativelanguage.googleapis.com/v1beta',
+      'gemini-2.5-pro',
+      'Sys',
+      synthHistory,
+      16000,
+      mockTools,
+      'off',
+      { toolChoice: 'none' }
+    );
+    const gemRoles = gemSpec.bodyObj.contents.map((c) => c.role);
+    assert.deepEqual(gemRoles, ['user', 'model', 'user'], 'Gemini must merge functionResponse + synthesis user prompt into a single user turn');
+    assert.ok(gemSpec.bodyObj.generationConfig.thinkingConfig.thinkingBudget >= 128, 'gemini-2.5-pro must clamp 0 thinkingBudget to >=128');
+
+    const oaiSpec = buildProtocolPayload(
+      'openai-completions',
+      'https://api.openai.com/v1',
+      'gpt-5',
+      'Sys',
+      synthHistory,
+      16000,
+      mockTools,
+      'high',
+      { omitToolChoice: true }
+    );
+    assert.deepEqual(oaiSpec.bodyObj.stream_options, { include_usage: true });
+    assert.equal(Array.isArray(oaiSpec.bodyObj.tools) && oaiSpec.bodyObj.tools.length, 1, 'OpenAI must keep tools array when history contains tool_calls');
+
+    // 4) CRLF preservation, duplicate target rejection & SHA-256 undo conflict / chmod preservation
+    const crlfPath = path.join(tmpRoot, 'script.sh');
+    fs.writeFileSync(crlfPath, '#!/bin/sh\r\necho one\r\necho dup\r\necho dup\r\n', { mode: 0o755 });
+    assert.throws(
+      () => prepareWorkspaceMutation('edit_workspace_file', { path: 'script.sh', target: 'echo dup', replacement: 'echo two' }, tmpRoot),
+      /matched 2 locations/i
+    );
+
+    const okPrep = prepareWorkspaceMutation('edit_workspace_file', { path: 'script.sh', target: 'echo one\necho dup', replacement: 'echo updated\necho dup' }, tmpRoot);
+    assert.ok(okPrep.afterContent.includes('\r\n') && !/(?<!\r)\n/.test(okPrep.afterContent), 'CRLF file must preserve CRLF line endings');
+    const undoMgr = new UndoSnapshotManager();
+    const undoId = undoMgr.applyAndRecord(okPrep, { verifyUnchanged: true });
+    assert.equal(fs.statSync(crlfPath).mode & 0o111, 0o111, 'Executable permission bits must be preserved across edit');
+    fs.writeFileSync(crlfPath, '#!/bin/sh\r\necho manual_user_edit\r\n', 'utf8');
+    assert.throws(() => undoMgr.undo(undoId), /modified after this edit/i);
+
+    // 5) Daemon bridge business error must NOT double-execute local fallback
+    const bizSvc = createCustomModelsService({ stateDir: path.join(tmpRoot, 'cm-state') });
+    srv = new CustomModelsTaskBridgeServer({ getService: () => bizSvc, homeDir: tmpRoot });
+    await srv.start();
+    let fallbackCalled = 0;
+    const mcpHandler = createMcpRequestHandler({
+      homeDir: tmpRoot,
+      getFallbackService: () => {
+        fallbackCalled++;
+        return bizSvc;
+      },
+    });
+    const rpcErrRes = await mcpHandler({
+      jsonrpc: '2.0',
+      id: 77,
+      method: 'tools/call',
+      params: {
+        name: 'dispatch_coding_task',
+        arguments: { workspaceRoot: tmpRoot, model: 'non-existent-model', task: 'Should fail once' },
+      },
+    });
+    assert.equal(rpcErrRes.result?.isError, true);
+    assert.equal(fallbackCalled, 0, 'Daemon business error must not trigger duplicate local fallback execution');
+
+    // 6) Settings schema round-trip & Ch17 Settings UI 9-locale + collapsed fold guard + vault secret redaction
+    const exported = settingsPanel.buildSanitizedConfigExport({
+      telemetryQuotaMode: 'both',
+      chatFont: 'harmony',
+      performanceMode: 'quality',
+      mascot: 'r:c1,k1,d1+m',
+      language: 'auto',
+    });
+    assert.equal(exported.settings.telemetryQuotaMode, 'both');
+    assert.equal(exported.settings.chatFont, 'harmony');
+    assert.equal(exported.settings.performanceMode, 'quality');
+    assert.equal(exported.settings.mascot, 'r:c1,k1,d1+m');
+    const reimported = settingsPanel.validateImportedConfigJson(JSON.stringify(exported));
+    assert.equal(reimported.ok, true);
+    assert.equal(reimported.settings.telemetryQuotaMode, 'both');
+    assert.equal(reimported.settings.chatFont, 'harmony');
+
+    for (const loc of ['en', 'es', 'fr', 'de', 'tr']) {
+      assert.ok(cmSettingsUi.DICT[loc]?.effMax, `Missing effMax for ${loc}`);
+      assert.equal(/[\u4e00-\u9fff]/.test(cmSettingsUi.DICT[loc].effMax), false, `Zero CJK allowed in ${loc}`);
+    }
+    const collapsedSec = { id: 'ag-cs-settings-sec', ownerDocument: {}, querySelector: () => null };
+    assert.equal(cmSettingsUi.mountInSettingsSection(collapsedSec), null, 'Collapsed #ag-cs-settings-sec must not mount card outside fold-body');
+
+    const vMap = new Map();
+    const vault = cmExtras.createSessionVault({
+      localStorage: { getItem: (k) => vMap.get(k) || null, setItem: (k, v) => vMap.set(k, String(v)), removeItem: (k) => vMap.delete(k) },
+    });
+    vault.save('sec-thread', [{ role: 'user', content: 'My key is sk-proj1234567890abcdef and Bearer secretToken9876543210' }]);
+    const storedRaw = vMap.get('ag_prism_cm_threads_v2') || '';
+    assert.equal(storedRaw.includes('sk-proj1234567890abcdef'), false, 'Vault must redact sk-... secrets before localStorage persistence');
+    assert.equal(storedRaw.includes('secretToken9876543210'), false, 'Vault must redact Bearer tokens before localStorage persistence');
+  } finally {
+    if (srv) await srv.stop();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

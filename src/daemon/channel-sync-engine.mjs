@@ -501,8 +501,16 @@ export async function applyAllChannelsToEntry(orch, entry) {
     // Tier 1：Ch1 样式与运行期主框架优先注入
     await replaceEntryNewDocScript(entry, 'scriptId', orch.injectExpr);
     const sidebarDocument = entry.sidebarDocument;
-    const mainRes = await entry.session.evaluate(orch.injectExpr);
-    orch.sessionRegistry.markSidebarHostVerified(entry, sidebarDocument, mainRes?.status === 'ok');
+    let resolveCh1Verify;
+    entry._ch1VerifyPromise = new Promise((r) => { resolveCh1Verify = r; });
+    let mainRes;
+    try {
+      mainRes = await entry.session.evaluate(orch.injectExpr);
+      orch.sessionRegistry.markSidebarHostVerified(entry, sidebarDocument, mainRes?.status === 'ok');
+    } finally {
+      entry._ch1VerifyPromise = null;
+      resolveCh1Verify();
+    }
     const ch1Outcome = recordEntryCh1Outcome(entry, mainRes, sidebarDocument);
 
     if (mainRes && mainRes.status === 'skipped-non-host') {
@@ -530,6 +538,9 @@ export async function applyAllChannelsToEntry(orch, entry) {
     // Tier 3：次级与轻桩通道分批并发（每批 4 个）
     for (let i = 0; i < tier3Specs.length && !entry.session.closed; i += 4) {
       await Promise.allSettled(tier3Specs.slice(i, i + 4).map((spec) => applySinglePersistentChannel(orch, entry, spec, getCurrentCfg)));
+    }
+    if (entry._settingsChannelPromise) {
+      await entry._settingsChannelPromise.catch(() => false);
     }
 
     entry.lastVerifyAt = Date.now();

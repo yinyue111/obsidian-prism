@@ -237,21 +237,17 @@ export function discoverLocalMcpServers({ homeDir = os.homedir(), forceRefresh =
         for (const [srvName, cfg] of Object.entries(parsed?.mcpServers || {})) {
           if (!cfg || srvName === 'obsidian-prism-models') continue;
           if (typeof cfg.command !== 'string' || !cfg.command.trim()) continue;
-          const cachedDir = path.join(
-            homeDir,
-            '.gemini',
-            'antigravity',
-            'mcp',
-            pluginName ? `${pluginName}_${srvName}` : srvName
-          );
+          const qualifiedName = pluginName ? `${pluginName}_${srvName}` : srvName;
+          const cachedDir = path.join(homeDir, '.gemini', 'antigravity', 'mcp', qualifiedName);
           let toolNames = [];
           try {
             if (fs.existsSync(cachedDir)) {
               toolNames = fs.readdirSync(cachedDir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
             }
           } catch {}
-          servers.set(srvName, {
+          servers.set(`${pluginName || 'user'}:${srvName}`, {
             name: srvName,
+            qualifiedName,
             plugin: pluginName || 'user',
             cwd: baseDir,
             command: cfg.command.trim(),
@@ -279,19 +275,43 @@ export function discoverLocalMcpServers({ homeDir = os.homedir(), forceRefresh =
   });
 }
 
+const MAX_MCP_STDIO_BUFFER_BYTES = 16 * 1024 * 1024;
+
 export async function callLocalStdioMcpServer({ serverName, action = 'list', toolName = '', toolArgs = {}, homeDir = os.homedir() } = {}) {
   const servers = discoverLocalMcpServers({ homeDir });
   if (action === 'list' && !serverName) {
     if (servers.length === 0) return 'No local stdio MCP servers configured.';
-    return servers
-      .map((s) => `- ${s.name} (${s.plugin}): ${s.cachedTools.length ? s.cachedTools.join(', ') : '(call list with serverName to inspect)'}`)
-      .join('\n');
+    return sanitizeSecretText(
+      servers
+        .map((s) => `- ${s.qualifiedName || s.name} (${s.plugin}): ${s.cachedTools.length ? s.cachedTools.join(', ') : '(call list with serverName to inspect)'}`)
+        .join('\n')
+    );
   }
-  const srv = servers.find((s) => s.name === serverName);
-  if (!srv) throw new Error(`MCP server "${serverName}" not found. Available: ${servers.map((s) => s.name).join(', ')}`);
+  const srv = servers.find(
+    (s) => s.name === serverName || s.qualifiedName === serverName || `${s.plugin}_${s.name}` === serverName
+  );
+  if (!srv) {
+    throw new Error(
+      `MCP server "${sanitizeSecretText(String(serverName || ''))}" not found. Available: ${servers.map((s) => s.qualifiedName || s.name).join(', ')}`
+    );
+  }
 
-  if (action === 'list' && toolName && fs.existsSync(path.join(srv.schemaDir, `${toolName}.json`))) {
-    return fs.readFileSync(path.join(srv.schemaDir, `${toolName}.json`), 'utf8').slice(0, 16384);
+  if (action === 'list' && toolName) {
+    const cleanTool = String(toolName).trim();
+    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(cleanTool) || cleanTool.includes('..')) {
+      throw new Error(`Invalid MCP tool name: ${sanitizeSecretText(cleanTool).slice(0, 64)}`);
+    }
+    const schemaRoot = path.resolve(srv.schemaDir);
+    const schemaPath = path.resolve(schemaRoot, `${cleanTool}.json`);
+    const rootCmp = process.platform === 'win32' ? schemaRoot.toLowerCase() : schemaRoot;
+    const pathCmp = process.platform === 'win32' ? schemaPath.toLowerCase() : schemaPath;
+    if (!pathCmp.startsWith(rootCmp + path.sep)) {
+      throw new Error('Tool schema path escapes MCP schema directory');
+    }
+    assertNoSymlink(schemaPath);
+    if (fs.existsSync(schemaPath) && fs.statSync(schemaPath).isFile()) {
+      return sanitizeSecretText(fs.readFileSync(schemaPath, 'utf8')).slice(0, 16384);
+    }
   }
 
   return new Promise((resolve, reject) => {
@@ -311,7 +331,7 @@ export async function callLocalStdioMcpServer({ serverName, action = 'list', too
       clearTimeout(timer);
       try { child.kill(); } catch {}
       if (err) reject(err);
-      else resolve(val);
+      else resolve(sanitizeSecretText(String(val ?? '')));
     };
     const timer = setTimeout(() => done(new Error(`MCP server "${srv.name}" timed out after 25s`)), 25000);
     if (typeof timer.unref === 'function') timer.unref();
@@ -335,13 +355,18 @@ export async function callLocalStdioMcpServer({ serverName, action = 'list', too
         else sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: toolArgs || {} } });
       } else if (msg.id === 2) {
         if (msg.error) done(new Error(sanitizeSecretText(msg.error.message || JSON.stringify(msg.error))));
-        else done(null, JSON.stringify(msg.result, null, 2).slice(0, 48000));
+        else done(null, sanitizeSecretText(JSON.stringify(msg.result, null, 2)).slice(0, 48000));
       }
     };
 
-    child.on('error', (err) => done(err));
+    child.on('error', (err) => done(new Error(sanitizeSecretText(err?.message || String(err)))));
     child.stdout.on('data', (chunk) => {
-      rawBuf = Buffer.concat([rawBuf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+      const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (rawBuf.length + bufChunk.length > MAX_MCP_STDIO_BUFFER_BYTES) {
+        done(new Error(`MCP server "${srv.name}" output exceeded 16MB buffer cap`));
+        return;
+      }
+      rawBuf = Buffer.concat([rawBuf, bufChunk]);
       while (rawBuf.length > 0 && !finished) {
         const headProbe = rawBuf.subarray(0, Math.min(rawBuf.length, 32)).toString('utf8');
         if (/^Content-Length:/i.test(headProbe)) {
@@ -354,6 +379,10 @@ export async function callLocalStdioMcpServer({ serverName, action = 'list', too
           const m = /Content-Length:\s*(\d+)/i.exec(rawBuf.subarray(0, headerEnd).toString('utf8'));
           if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
           const bodyLen = Number(m[1]);
+          if (bodyLen > MAX_MCP_STDIO_BUFFER_BYTES) {
+            done(new Error(`MCP server "${srv.name}" frame exceeded 16MB buffer cap`));
+            return;
+          }
           const needed = headerEnd + sepLen + bodyLen;
           if (rawBuf.length < needed) break;
           const bodyStr = rawBuf.subarray(headerEnd + sepLen, needed).toString('utf8');

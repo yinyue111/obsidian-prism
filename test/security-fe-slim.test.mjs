@@ -925,8 +925,8 @@ test('Main bundle budget <= 704,000 B (< 690 KiB / 706,560 B CI hard limit), sid
     'Compiled bundle must retain html[data-ces-slider-ready=1]-gated [role=menu]:has(model-selector-effort-option) CSS'
   );
   assert.ok(
-    injectedCss.includes("html[data-ces-slider-ready='1'] [role='menuitem']:has([data-testid='model-selector-effort-group'])>.group-hover"),
-    'Compiled bundle must retain gated menuitem group-hover CSS'
+    injectedCss.includes("html[data-ces-slider-ready='1'] .ces-ag-panel-enhanced [role='menuitem']:has([data-testid='model-selector-effort-group'])>.group-hover"),
+    'Compiled bundle must retain panel-scoped gated menuitem group-hover CSS'
   );
   const ungatedMenuHas = [...injectedCss.matchAll(/\[role='menu(?:item)?'\]:has\(/g)].filter((m) => {
     const before = injectedCss.slice(Math.max(0, m.index - 70), m.index);

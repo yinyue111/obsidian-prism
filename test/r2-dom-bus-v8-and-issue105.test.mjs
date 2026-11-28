@@ -553,7 +553,7 @@ test('MO convergence into dom-bus & offscreen skipping across host-i18n, omni-cl
   assert.ok(thSrc.includes('getDomBus()?.isSkipped?.(el)') && thSrc.includes("bus.scheduleTask('conv:thought-scan'"), 'thought-client must integrate domBus.isSkipped and background scheduleTask');
 
   const scSrc = fs.readFileSync(path.join(ROOT, 'stream-choreography.js'), 'utf8');
-  assert.ok(scSrc.includes('bus?.isSkipped?.(hdr)') && scSrc.includes('getBus()?.isSkipped?.(baseEl)') && scSrc.includes("bus.measure('sc:caustics-r'"), 'stream-choreography must integrate domBus.isSkipped and measure/mutate');
+  assert.ok(scSrc.includes('bus?.isSkipped?.(hdr)') && (scSrc.includes('getBus()?.isSkipped?.(baseEl)') || scSrc.includes('getBus()?.isSkipped?.(el)')) && scSrc.includes("bus.measure('sc:caustics-r'"), 'stream-choreography must integrate domBus.isSkipped and measure/mutate');
 
   const rimSrc = fs.readFileSync(path.join(ROOT, 'prism-rim-canvas.js'), 'utf8');
   assert.ok(rimSrc.includes('bus.observeVisibility(p') && rimSrc.includes('bus.observeSize(box') && rimSrc.includes("bus.measure('rim:rects'"), 'prism-rim-canvas must integrate observeVisibility, observeSize and measure');

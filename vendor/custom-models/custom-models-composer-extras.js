@@ -14,19 +14,20 @@
   const MIN_DRAWER_W = 360;
   const MAX_DRAWER_W = 780;
 
+  const redactVaultTxt = (s) => String(s || '').replace(/\b(?:sk|rk|pk|ak|AIza)[A-Za-z0-9_\-]{10,}\b/g, '[REDACTED]').replace(/\bBearer\s+[A-Za-z0-9._\-]{10,}\b/gi, 'Bearer [REDACTED]');
   function sanitizeMsgForStore(m, maxChars) {
     return {
       role: m.role, modelLabel: m.modelLabel, effort: m.effort,
-      content: String(m.content || '').slice(0, maxChars),
-      reasoning: String(m.reasoning || '').slice(0, Math.floor(maxChars / 2)),
+      content: redactVaultTxt(String(m.content || '').slice(0, maxChars)),
+      reasoning: redactVaultTxt(String(m.reasoning || '').slice(0, Math.floor(maxChars / 2))),
       latencyMs: m.latencyMs, usage: m.usage, error: m.error,
       toolEvents: Array.isArray(m.toolEvents)
         ? m.toolEvents.slice(-10).map((e) => ({
             name: e.name, summary: e.summary, relPath: e.relPath, status: e.status,
             addedLines: e.addedLines, removedLines: e.removedLines,
-            diffText: e.diffText ? String(e.diffText).slice(0, 3200) : undefined,
-            commandPreview: e.commandPreview,
-            outputPreview: e.outputPreview ? String(e.outputPreview).slice(0, 500) : undefined,
+            diffText: e.diffText ? redactVaultTxt(String(e.diffText).slice(0, 3200)) : undefined,
+            commandPreview: e.commandPreview ? redactVaultTxt(e.commandPreview) : undefined,
+            outputPreview: e.outputPreview ? redactVaultTxt(String(e.outputPreview).slice(0, 500)) : undefined,
             undone: e.undone,
           }))
         : [],
@@ -320,8 +321,12 @@
 
   function autoResizeTextarea(taEl) {
     if (!taEl?.style) return;
+    const v = String(taEl.value || '');
+    if (!v.includes('\n') && v.length < 40 && taEl.__cm1L) return;
     taEl.style.height = 'auto';
-    taEl.style.height = `${Math.max(48, Math.min(150, Number(taEl.scrollHeight) || 48))}px`;
+    const nextH = Math.max(48, Math.min(150, Number(taEl.scrollHeight) || 48));
+    taEl.__cm1L = nextH <= 52 && !v.includes('\n');
+    taEl.style.height = `${nextH}px`;
   }
 
   function createPopoverKeyNav(getPopoverEl) {
@@ -539,34 +544,28 @@
     if (chunk.usage) msg.usage = chunk.usage;
   }
 
-  function createDispatchedTaskTracker({ getMessages, openDrawer, renderAll, patchOne, saveVault, getCopy }) {
+  function createDispatchedTaskTracker({ getMessages, getThread, openDrawer, renderAll, patchOne, saveVault, getCopy }) {
     const activeMap = new Map();
     return function onDispatchedTaskEvent(ev) {
       if (!ev || !ev.taskId) return;
-      const msgs = getMessages();
       if (ev.type === 'start') {
         if (ev.autoOpen !== false) openDrawer();
-        const tag = getCopy?.()?.dispatchedTag || 'Task';
+        const th = typeof getThread === 'function' ? getThread() : { key: 'global', msgs: getMessages() };
+        const msgs = th.msgs, tag = getCopy?.()?.dispatchedTag || 'Task';
         msgs.push({ role: 'user', content: ev.promptPreview || `[Dispatched] ${ev.title || ''}` });
-        const assistantMsg = {
-          role: 'assistant', modelLabel: `${ev.modelLabel || 'Worker'} · ${tag}`, effort: ev.effort || 'high',
-          content: '', reasoning: '', toolEvents: [], streaming: true,
-        };
-        msgs.push(assistantMsg);
-        activeMap.set(ev.taskId, assistantMsg);
-        renderAll();
+        const msg = { role: 'assistant', modelLabel: `${ev.modelLabel || 'Worker'} · ${tag}`, effort: ev.effort || 'high', content: '', reasoning: '', toolEvents: [], streaming: true };
+        msgs.push(msg); activeMap.set(ev.taskId, { msg, key: th.key, msgs }); renderAll();
         return;
       }
-      const targetMsg = activeMap.get(ev.taskId);
-      if (!targetMsg) return;
+      const entry = activeMap.get(ev.taskId);
+      if (!entry) return;
+      const targetMsg = entry.msg;
       applyWireChunkToMsg(targetMsg, ev);
       if (ev.type === 'done') {
         targetMsg.streaming = false;
         if (ev.latencyMs) targetMsg.latencyMs = ev.latencyMs;
         if (ev.error) targetMsg.error = true;
-        activeMap.delete(ev.taskId);
-        patchOne(targetMsg);
-        saveVault();
+        activeMap.delete(ev.taskId); patchOne(targetMsg); saveVault(entry.key, entry.msgs);
       } else patchOne(targetMsg);
     };
   }
@@ -574,10 +573,7 @@
   function isSafeHref(raw) {
     const s = String(raw || '').trim();
     if (!/^(?:https?:\/\/|mailto:)/i.test(s)) return false;
-    try {
-      const u = new URL(s);
-      return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'mailto:';
-    } catch { return false; }
+    try { const p = new URL(s).protocol; return p === 'https:' || p === 'http:' || p === 'mailto:'; } catch { return false; }
   }
 
   function appendInlineMd(doc, parent, lineText, mk) {

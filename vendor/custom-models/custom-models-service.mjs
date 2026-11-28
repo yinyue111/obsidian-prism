@@ -670,6 +670,7 @@ export class CustomModelsService {
         homeDir: this._homeDir,
         enableTools: input.enableTools !== false,
         readOnlyToolsOnly: Boolean(input.readOnlyToolsOnly),
+        pathLockManager: this._pathLockManager,
         writeMode: input.writeMode === 'auto' ? 'auto' : 'confirm',
         undoManager: this._undoManager,
         waitForApproval: (approvalId, sig) => this._waitForToolApproval(approvalId, sig),

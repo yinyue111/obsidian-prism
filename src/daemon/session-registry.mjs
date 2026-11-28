@@ -238,7 +238,20 @@ export class SessionRegistry {
     const wsUrl = target.webSocketDebuggerUrl;
     if (this.isTargetIgnored(target)) return null;
     if (this.sessions.has(wsUrl)) return this.sessions.get(wsUrl);
+    if (!this._attachingPromises) this._attachingPromises = new Map();
+    if (this._attachingPromises.has(wsUrl)) return this._attachingPromises.get(wsUrl);
 
+    const p = this._attachTargetInner(target, wsUrl);
+    this._attachingPromises.set(wsUrl, p);
+    try {
+      return await p;
+    } finally {
+      this._attachingPromises.delete(wsUrl);
+    }
+  }
+
+  async _attachTargetInner(target, wsUrl) {
+    if (this.sessions.has(wsUrl)) return this.sessions.get(wsUrl);
     const cdp = this._deps.getCdp();
     const session = await cdp.CdpSession.connect(wsUrl, 3500);
     const entry = ensureEntryFsm(

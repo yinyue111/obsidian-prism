@@ -1,33 +1,15 @@
 // Obsidian Prism — Omni Native Browser Router, Context Menu & Streaming Workbench Client
-// Second-channel runtime (`window.__agPrismOmni`) + CommonJS factory for deterministic unit tests.
-// Engineering & security guarantees:
-// 1. ZERO custom side-dock DOM or rogue `wcvBrowser` calls: 100% native integration with Antigravity's
-//    resizable, tab-closeable Right Side Panel (`openUrlInBrowserPane` + Redux `sidePanelV2` / `sidePanel`).
-// 2. ZERO hover popups or inline clutter; enhanced actions live in Right-Click (`contextmenu`) menu.
-// 3. Zero-DOM-Mutation bare URL/path activation via CSS Custom Highlight API (`CSS.highlights` + Range)
-//    so React 19 `HostText` nodes are never split or detached (`0` `removeChild`/`insertBefore` crashes),
-//    with automatic `<span>` fallback only in headless test harnesses lacking `CSS.highlights`.
-// 4. 100% alignment with `style.css` tokens (`--ag-cs-*`) and zero-residue re-entrant `destroy() <-> sync()`.
-
 (function (root, factory) {
   'use strict';
   const api = factory();
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = api;
-  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
   const W = root || (typeof window !== 'undefined' ? window : globalThis);
   if (W && W.document && !W.__agPrismOmniDisableAutoBoot) {
-    try {
-      W.__agPrismOmni?.destroy?.();
-    } catch (_) {}
+    try { W.__agPrismOmni?.destroy?.(); } catch (_) {}
     const instance = api.createOmniClient({ window: W, document: W.document });
     W.__agPrismOmni = instance;
-    if (typeof globalThis !== 'undefined') {
-      globalThis.__agPrismOmni = instance;
-    }
-    const initCfg = W.__agPrism?.getState?.()?.cfg || W.__agPrismOmniBootCfg || null;
-    const initMeta = W.__agPrismOmniServerMeta || null;
-    instance.sync(initCfg, initMeta);
+    if (typeof globalThis !== 'undefined') globalThis.__agPrismOmni = instance;
+    instance.sync(W.__agPrism?.getState?.()?.cfg || W.__agPrismOmniBootCfg || null, W.__agPrismOmniServerMeta || null);
   }
 })(typeof window !== 'undefined' ? window : globalThis, function () {
   'use strict';
@@ -266,7 +248,7 @@
     return String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/');
   }
 
-  function computeRelativePath(absOrRawPath, workspaceRoot) {
+  function computeRelativePath(absOrRawPath, workspaceRoot, platformHint) {
     const raw = String(absOrRawPath || '').trim();
     if (!raw) return '';
     const { pathPart, lineStart, lineEnd } = splitPathAndLineRange(raw);
@@ -275,11 +257,21 @@
     if (!workspaceRoot) return normFile + suffix;
     const normRoot = normalizeSlashes(parseFileUriToPath(workspaceRoot).filePath).replace(/\/$/, '');
     if (!normRoot) return normFile + suffix;
+    if (normFile === normRoot) return '.' + suffix;
+    if (normFile.startsWith(normRoot + '/')) return normFile.slice(normRoot.length + 1) + suffix;
     const isWinPath = /^[A-Za-z]:\//.test(normFile) || /^[A-Za-z]:\//.test(normRoot);
-    const cmpFile = isWinPath ? normFile.toLowerCase() : normFile;
-    const cmpRoot = isWinPath ? normRoot.toLowerCase() : normRoot;
-    if (cmpFile === cmpRoot) return '.' + suffix;
-    if (cmpFile.startsWith(cmpRoot + '/')) return normFile.slice(normRoot.length + 1) + suffix;
+    const plat = String(
+      platformHint ??
+        (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgentData?.platform)) ??
+        (typeof process !== 'undefined' && process?.platform) ??
+        ''
+    );
+    if (isWinPath || /mac|darwin/i.test(plat)) {
+      const cmpFile = normFile.toLowerCase();
+      const cmpRoot = normRoot.toLowerCase();
+      if (cmpFile === cmpRoot) return '.' + suffix;
+      if (cmpFile.startsWith(cmpRoot + '/')) return normFile.slice(normRoot.length + 1) + suffix;
+    }
     return normFile + suffix;
   }
 
@@ -287,13 +279,17 @@
     return /^https?:\/\/[^\s]+$/i.test(String(str || '').trim());
   }
 
+  function encodePathSegments(slashPath) {
+    return String(slashPath || '').split('/').map(encodeURIComponent).join('/');
+  }
+
   function toFileUri(filePath) {
     const p = String(filePath || '').trim();
     if (!p) return '';
     if (/^file:\/\//i.test(p)) return p;
     const norm = normalizeSlashes(p);
-    if (/^[A-Za-z]:\//.test(norm)) return 'file:///' + encodeURI(norm);
-    if (norm.startsWith('/')) return 'file://' + encodeURI(norm);
+    if (/^[A-Za-z]:\//.test(norm)) return 'file:///' + norm.slice(0, 2) + encodePathSegments(norm.slice(2));
+    if (norm.startsWith('/')) return 'file://' + encodePathSegments(norm);
     return '';
   }
 
@@ -486,7 +482,23 @@
     return null;
   }
 
-  function extractTargetMeta(startNode, defaultMermaidLabel = 'Mermaid Diagram') {
+  const serializeSvgNode = (el, winRef) => {
+    try {
+      if (!el || el.nodeType !== 1) return '';
+      const Xs = (winRef && winRef.XMLSerializer) || (typeof XMLSerializer === 'function' ? XMLSerializer : null);
+      if (typeof Xs === 'function') return new Xs().serializeToString(el);
+      const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const tag = String(el.tagName || 'svg').toLowerCase();
+      const ents = el.attributes ? Array.from(el.attributes, (a) => [a.name, a.value]) : el._attrs ? Array.from(el._attrs.entries()) : [];
+      const at = ents.map(([k, v]) => `${k}="${esc(v)}"`).join(' ');
+      const body = Array.from(el.childNodes || [], (c) => (c.nodeType === 1 ? serializeSvgNode(c, null) : esc(c.nodeValue))).join('');
+      return `<${tag}${at ? ' ' + at : ''}>${body}</${tag}>`;
+    } catch {
+      return '';
+    }
+  };
+
+  function extractTargetMeta(startNode, defaultMermaidLabel = 'Mermaid Diagram', winRef = null) {
     const el = startNode && startNode.nodeType === 1 ? startNode : startNode?.parentElement;
     if (!el) return null;
     if (findClosest(el, '.ag-omni-menu')) return null;
@@ -645,7 +657,7 @@
     const mermaidBox = findMermaidTarget(el);
     if (mermaidBox) {
       const svgEl = mermaidBox.tagName === 'SVG' ? mermaidBox : mermaidBox.querySelector?.('svg');
-      const svgMarkup = svgEl ? svgEl.outerHTML : '';
+      const svgMarkup = serializeSvgNode(svgEl, winRef);
       if (svgMarkup) {
         return {
           kind: 'mermaid',
@@ -900,53 +912,57 @@
     }
 
     // ── Host React Fiber & Redux Store Discovery (`/main.js` #208 Contract) ──
+    let cachedBridge = { root: null, browserCtx: null, reduxStore: null };
+    function isValidReduxStore(st) {
+      return Boolean(st && typeof st.getState === 'function' && typeof st.dispatch === 'function');
+    }
+    function isValidBrowserCtx(ctx) {
+      return Boolean(ctx && typeof ctx.openUrlInBrowserPane === 'function' && ctx.isBrowserPaneAvailable !== false);
+    }
     function discoverHostBridge() {
-      let browserCtx = null;
-      let reduxStore = null;
       if (!D) return { browserCtx: null, reduxStore: null };
-
+      const primaryRoot = D.getElementById?.('root') || D.body || null;
+      if (
+        primaryRoot &&
+        cachedBridge.root === primaryRoot &&
+        primaryRoot.isConnected !== false &&
+        isValidBrowserCtx(cachedBridge.browserCtx) &&
+        isValidReduxStore(cachedBridge.reduxStore)
+      ) {
+        return { browserCtx: cachedBridge.browserCtx, reduxStore: cachedBridge.reduxStore };
+      }
+      let browserCtx = isValidBrowserCtx(cachedBridge.browserCtx) && cachedBridge.root === primaryRoot ? cachedBridge.browserCtx : null;
+      let reduxStore = isValidReduxStore(cachedBridge.reduxStore) && cachedBridge.root === primaryRoot ? cachedBridge.reduxStore : null;
       try {
         const candidates = [D.getElementById?.('root'), D.body].filter(Boolean);
         const queue = [];
         for (const hostNode of candidates) {
-          const keys = Object.keys(hostNode);
-          for (const k of keys) {
-            if (k.startsWith('__reactContainer') || k.startsWith('__reactFiber')) {
-              if (hostNode[k]) queue.push(hostNode[k]);
-            }
+          for (const k of Object.keys(hostNode)) {
+            if ((k.startsWith('__reactContainer') || k.startsWith('__reactFiber')) && hostNode[k]) queue.push(hostNode[k]);
           }
         }
         const seen = new Set();
-        let steps = 0;
-        while (queue.length && steps++ < 2000 && (!browserCtx || !reduxStore)) {
-          const n = queue.shift();
+        let head = 0;
+        while (head < queue.length && head < 2000 && (!browserCtx || !reduxStore)) {
+          const n = queue[head++];
           if (!n || seen.has(n)) continue;
           seen.add(n);
           const mp = n.memoizedProps;
           if (mp && typeof mp === 'object') {
-            if (
-              !reduxStore &&
-              mp.store &&
-              typeof mp.store.getState === 'function' &&
-              typeof mp.store.dispatch === 'function'
-            ) {
-              reduxStore = mp.store;
-            }
+            if (!reduxStore && isValidReduxStore(mp.store)) reduxStore = mp.store;
             const ctxVal =
               typeof mp.openUrlInBrowserPane === 'function'
                 ? mp
                 : mp.value && typeof mp.value === 'object' && typeof mp.value.openUrlInBrowserPane === 'function'
                 ? mp.value
                 : null;
-            if (!browserCtx && ctxVal && ctxVal.isBrowserPaneAvailable !== false) {
-              browserCtx = ctxVal;
-            }
+            if (!browserCtx && isValidBrowserCtx(ctxVal)) browserCtx = ctxVal;
           }
           if (n.child) queue.push(n.child);
           if (n.sibling) queue.push(n.sibling);
         }
       } catch (_) {}
-
+      cachedBridge = { root: primaryRoot, browserCtx, reduxStore };
       return { browserCtx, reduxStore };
     }
 
@@ -1019,18 +1035,28 @@
     }
 
     // ── Native Host Right-Side Browser Tab Launcher (#208 + #209) ────────────
+    function dispatchBrowserTabContent(reduxStore, hasV2, treeId, tabId, serializedInputs) {
+      reduxStore.dispatch({
+        type: hasV2 ? 'sidePanelV2/setContent' : 'sidePanel/setContent',
+        payload: {
+          ...(hasV2 ? { panelScope: treeId } : {}),
+          treeId,
+          tabId,
+          keepOpen: true,
+          background: false,
+          content: { type: 'customView', customView: { customPaneKey: 'browser', serializedInputs } },
+        },
+      });
+    }
+
     function openInHostNativeBrowserTab(rawUrl, opts = {}) {
       const url = String(rawUrl || '').trim();
       if (!url) return false;
-
       const title = String(opts.title || '').trim();
       const preferredTabId = String(opts.preferredTabId || '').trim();
       const { browserCtx, reduxStore } = discoverHostBridge();
       const treeId = resolveHostTreeId(reduxStore, browserCtx);
 
-      // 1. Primary path: Host React Context `openUrlInBrowserPane(url, { preferredTabId, targetTreeId })`
-      //    Always prefer `openUrlInBrowserPane` when available so the host router updates URL `?tab=browser__...`
-      //    atomically and activates the WCV guest immediately (avoiding router `?tab=` snap-back to an older tab).
       if (browserCtx && typeof browserCtx.openUrlInBrowserPane === 'function') {
         try {
           let mappedHostTabId = preferredTabId ? logicalTabIdMap.get(preferredTabId) || preferredTabId : '';
@@ -1042,31 +1068,11 @@
               logicalTabIdMap.delete(preferredTabId);
               mappedHostTabId = preferredTabId;
             } else if (stillOpen.content?.customView?.customPaneKey === 'browser') {
-              // Refresh initialUrl if query/theme params changed on an existing logical tab
               let curInp = {};
               try { curInp = JSON.parse(stillOpen.content.customView.serializedInputs || '{}'); } catch (_) {}
               if (curInp.initialUrl !== url) {
-                const updatedInputs = JSON.stringify({
-                  ...curInp,
-                  tabId: stillOpen.id,
-                  initialUrl: url,
-                  entryUrl: url,
-                  ...(title ? { pageTitle: title } : {}),
-                });
-                reduxStore.dispatch({
-                  type: preSt.sidePanelV2 ? 'sidePanelV2/setContent' : 'sidePanel/setContent',
-                  payload: {
-                    panelScope: treeId,
-                    treeId,
-                    tabId: stillOpen.id,
-                    keepOpen: true,
-                    background: false,
-                    content: {
-                      type: 'customView',
-                      customView: { customPaneKey: 'browser', serializedInputs: updatedInputs },
-                    },
-                  },
-                });
+                const updatedInputs = JSON.stringify({ ...curInp, tabId: stillOpen.id, initialUrl: url, entryUrl: url, ...(title ? { pageTitle: title } : {}) });
+                dispatchBrowserTabContent(reduxStore, Boolean(preSt.sidePanelV2), treeId, stillOpen.id, updatedInputs);
               }
             }
           }
@@ -1086,166 +1092,65 @@
                   (mappedHostTabId && pane?.tabs?.find((t) => t.id === mappedHostTabId)) ||
                   (pane?.activeTabId && pane?.tabs?.find((t) => t.id === pane.activeTabId && t.content?.customView?.customPaneKey === 'browser')) ||
                   pane?.tabs?.find((t) => {
-                    if (t.content?.type !== 'customView' || t.content.customView?.customPaneKey !== 'browser') {
-                      return false;
-                    }
-                    try {
-                      const inp = JSON.parse(t.content.customView.serializedInputs || '{}');
-                      return inp.initialUrl === url || inp.entryUrl === url;
-                    } catch (_) {
-                      return false;
-                    }
+                    if (t.content?.type !== 'customView' || t.content.customView?.customPaneKey !== 'browser') return false;
+                    try { const inp = JSON.parse(t.content.customView.serializedInputs || '{}'); return inp.initialUrl === url || inp.entryUrl === url; } catch (_) { return false; }
                   });
                 if (matchedTab) {
                   activeTabId = matchedTab.id;
                   if (preferredTabId) logicalTabIdMap.set(preferredTabId, matchedTab.id);
                 }
-
-                reduxStore.dispatch({
-                  type: 'sidePanel/setSidePanelOpen',
-                  payload: { treeId, isOpen: true },
-                });
+                reduxStore.dispatch({ type: 'sidePanel/setSidePanelOpen', payload: { treeId, isOpen: true } });
                 if (hasV2 && treeId?.kind === 'cascadeId' && st.sidePanelV2?.overviewPanelOpen?.[treeId.cascadeId]) {
-                  reduxStore.dispatch({
-                    type: 'sidePanelV2/setOverviewPanelOpen',
-                    payload: { cascadeId: treeId.cascadeId, open: false },
-                  });
+                  reduxStore.dispatch({ type: 'sidePanelV2/setOverviewPanelOpen', payload: { cascadeId: treeId.cascadeId, open: false } });
                 }
                 if (title && matchedTab) {
                   let prevInputs = {};
-                  try {
-                    prevInputs = JSON.parse(matchedTab.content?.customView?.serializedInputs || '{}');
-                  } catch (_) {}
+                  try { prevInputs = JSON.parse(matchedTab.content?.customView?.serializedInputs || '{}'); } catch (_) {}
                   if (prevInputs.pageTitle !== title) {
-                    const nextInputs = JSON.stringify({
-                      ...prevInputs,
-                      tabId: matchedTab.id,
-                      initialUrl: prevInputs.initialUrl || url,
-                      entryUrl: prevInputs.entryUrl || url,
-                      pageTitle: title,
-                    });
-                    reduxStore.dispatch({
-                      type: hasV2 ? 'sidePanelV2/setContent' : 'sidePanel/setContent',
-                      payload: {
-                        panelScope: treeId,
-                        treeId,
-                        tabId: matchedTab.id,
-                        keepOpen: true,
-                        background: false,
-                        content: {
-                          type: 'customView',
-                          customView: { customPaneKey: 'browser', serializedInputs: nextInputs },
-                        },
-                      },
-                    });
+                    const nextInputs = JSON.stringify({ ...prevInputs, tabId: matchedTab.id, initialUrl: prevInputs.initialUrl || url, entryUrl: prevInputs.entryUrl || url, pageTitle: title });
+                    dispatchBrowserTabContent(reduxStore, hasV2, treeId, matchedTab.id, nextInputs);
                   }
                 }
               } catch (_) {}
             }
-            recordNativeTabOpen({
-              method: 'context',
-              url,
-              tabId: activeTabId || 'host-browser-tab',
-              title,
-              treeId,
-            });
+            recordNativeTabOpen({ method: 'context', url, tabId: activeTabId || 'host-browser-tab', title, treeId });
             return true;
           }
         } catch (_) {}
       }
 
-      // 2. Fallback path: Direct Redux `store.dispatch` (`sidePanelV2/*` & legacy `sidePanel/*`)
       if (reduxStore && typeof reduxStore.dispatch === 'function') {
         try {
           const st = reduxStore.getState?.() || {};
           const hasV2 = Boolean(st.sidePanelV2);
           const pane = getSidePanelPaneSlice(hasV2 ? st.sidePanelV2 : st.sidePanel, treeId);
-
           let tabId = preferredTabId;
           let existingInputs = null;
           if (pane && Array.isArray(pane.tabs)) {
             const existing = pane.tabs.find((t) => {
-              if (t.content?.type !== 'customView' || t.content.customView?.customPaneKey !== 'browser') {
-                return false;
-              }
+              if (t.content?.type !== 'customView' || t.content.customView?.customPaneKey !== 'browser') return false;
               if (tabId && t.id === tabId) return true;
               if (!tabId) {
-                try {
-                  const inp = JSON.parse(t.content.customView.serializedInputs || '{}');
-                  return inp.initialUrl === url;
-                } catch (_) {}
+                try { return JSON.parse(t.content.customView.serializedInputs || '{}').initialUrl === url; } catch (_) {}
               }
               return false;
             });
             if (existing) {
               tabId = existing.id;
-              try {
-                existingInputs = JSON.parse(existing.content.customView.serializedInputs || '{}');
-              } catch (_) {}
+              try { existingInputs = JSON.parse(existing.content.customView.serializedInputs || '{}'); } catch (_) {}
             }
           }
-          if (!tabId) {
-            tabId = `browser__${Date.now()}_${(++tabSeq).toString(36)}`;
+          if (!tabId) tabId = `browser__${Date.now()}_${(++tabSeq).toString(36)}`;
+          const serializedInputs = JSON.stringify({ ...(existingInputs || {}), tabId, initialUrl: url, entryUrl: url, ...(title ? { pageTitle: title } : {}) });
+          reduxStore.dispatch({ type: 'sidePanel/setSidePanelOpen', payload: { treeId, isOpen: true } });
+          if (hasV2 && treeId?.kind === 'cascadeId' && st.sidePanelV2?.overviewPanelOpen?.[treeId.cascadeId]) {
+            reduxStore.dispatch({ type: 'sidePanelV2/setOverviewPanelOpen', payload: { cascadeId: treeId.cascadeId, open: false } });
           }
-
-          const serializedInputs = JSON.stringify({
-            ...(existingInputs || {}),
-            tabId,
-            initialUrl: url,
-            entryUrl: url,
-            ...(title ? { pageTitle: title } : {}),
-          });
-
+          dispatchBrowserTabContent(reduxStore, hasV2, treeId, tabId, serializedInputs);
           reduxStore.dispatch({
-            type: 'sidePanel/setSidePanelOpen',
-            payload: { treeId, isOpen: true },
+            type: hasV2 ? 'sidePanelV2/setActiveTab' : 'sidePanel/setActiveTab',
+            payload: { ...(hasV2 ? { panelScope: treeId } : {}), treeId, tabId },
           });
-
-          if (hasV2) {
-            if (treeId?.kind === 'cascadeId' && st.sidePanelV2?.overviewPanelOpen?.[treeId.cascadeId]) {
-              reduxStore.dispatch({
-                type: 'sidePanelV2/setOverviewPanelOpen',
-                payload: { cascadeId: treeId.cascadeId, open: false },
-              });
-            }
-            reduxStore.dispatch({
-              type: 'sidePanelV2/setContent',
-              payload: {
-                panelScope: treeId,
-                treeId,
-                tabId,
-                keepOpen: true,
-                background: false,
-                content: {
-                  type: 'customView',
-                  customView: { customPaneKey: 'browser', serializedInputs },
-                },
-              },
-            });
-            reduxStore.dispatch({
-              type: 'sidePanelV2/setActiveTab',
-              payload: { panelScope: treeId, treeId, tabId },
-            });
-          } else {
-            reduxStore.dispatch({
-              type: 'sidePanel/setContent',
-              payload: {
-                treeId,
-                tabId,
-                keepOpen: true,
-                background: false,
-                content: {
-                  type: 'customView',
-                  customView: { customPaneKey: 'browser', serializedInputs },
-                },
-              },
-            });
-            reduxStore.dispatch({
-              type: 'sidePanel/setActiveTab',
-              payload: { treeId, tabId },
-            });
-          }
-
           recordNativeTabOpen({ method: 'redux', url, tabId, title, treeId });
           return true;
         } catch (_) {}
@@ -1383,7 +1288,7 @@
       if (!ce) return false;
 
       const wsRoot = discoverWorkspaceRoot();
-      const rel = computeRelativePath(splitPathAndLineRange(filePath).pathPart, wsRoot);
+      const rel = computeRelativePath(splitPathAndLineRange(filePath).pathPart, wsRoot, W?.navigator?.platform);
       const tokenPath = rel && !rel.startsWith('..') ? rel : normalizeSlashes(splitPathAndLineRange(filePath).pathPart);
       const existing = String(ce.textContent || '');
       const needsLeadSpace = existing.length > 0 && !/\s$/.test(existing);
@@ -1688,7 +1593,8 @@
         const absBase = meta.filePath;
         const relWithRange = computeRelativePath(
           absBase + (meta.lineStart ? (meta.lineEnd ? `#L${meta.lineStart}-L${meta.lineEnd}` : `#L${meta.lineStart}`) : ''),
-          wsRoot
+          wsRoot,
+          W?.navigator?.platform
         );
 
         entries.push({
@@ -1807,7 +1713,9 @@
       return false;
     }
 
-    function hitTestHighlightedToken(clientX, clientY) {
+    function hitTestHighlightedToken(clientX, clientY, targetEl) {
+      if (!urlHighlight?.size && !pathHighlight?.size) return null;
+      if (targetEl && (!targetEl.isConnected || !highlightedParentCount.get(targetEl))) return null;
       const pt = resolveCaretPoint(clientX, clientY);
       if (!pt || pt.node.nodeType !== 3) return null;
       const rec = textNodeTokenMap.get(pt.node);
@@ -1935,11 +1843,11 @@
       }
 
       // 3. Check zero-DOM-mutation CSS Highlight token at click coordinates
-      if (urlHighlight || pathHighlight) {
+      if ((urlHighlight?.size || pathHighlight?.size) && el.isConnected && highlightedParentCount.get(el)) {
         let sel = '';
         try { sel = String(W?.getSelection?.()?.toString?.() || '').trim(); } catch (_) {}
         if (!sel) {
-          const hit = hitTestHighlightedToken(ev.clientX, ev.clientY);
+          const hit = hitTestHighlightedToken(ev.clientX, ev.clientY, el);
           if (hit) {
             ev.preventDefault();
             ev.stopPropagation();
@@ -1961,33 +1869,17 @@
       if (!enabled) return;
       const el = ev.target && ev.target.nodeType === 1 ? ev.target : ev.target?.parentElement;
       if (!el) return;
-
-      if (findClosest(el, '[data-testid="agent-input-box"] [contenteditable="true"]')) {
-        closeContextMenu();
-        return;
-      }
-
+      if (findClosest(el, '[data-testid="agent-input-box"] [contenteditable="true"]')) { closeContextMenu(); return; }
       const nativeAnchor = findClosest(el, 'a[href]');
       if (nativeAnchor && !findClosest(nativeAnchor, '.ag-prism-thought-overlay')) {
-        const nativeHref = String(nativeAnchor.getAttribute('href') || '').trim();
-        if (isHttpUrl(nativeHref)) {
-          closeContextMenu();
-          return;
-        }
+        if (isHttpUrl(String(nativeAnchor.getAttribute('href') || '').trim())) { closeContextMenu(); return; }
       }
-
+      const meta = extractTargetMeta(el, getStrings().omniMermaidDiagram, W) || hitTestHighlightedToken(ev.clientX, ev.clientY, el);
+      if (!meta) { closeContextMenu(); return; }
       let selectedText = '';
       try { selectedText = String(W?.getSelection?.()?.toString?.() || '').trim(); } catch (_) {}
-
-      const meta = extractTargetMeta(el, getStrings().omniMermaidDiagram) || hitTestHighlightedToken(ev.clientX, ev.clientY);
-      if (!meta) {
-        closeContextMenu();
-        return;
-      }
-
       const built = buildMenuForTarget(meta, selectedText);
       if (!built || !built.entries.length) return;
-
       ev.preventDefault();
       ev.stopPropagation();
       openContextMenuAt(ev.clientX || 0, ev.clientY || 0, built.header, built.entries);
@@ -2332,11 +2224,12 @@
           ev.preventDefault();
           ev.stopPropagation();
           const svgEl = box.tagName === 'SVG' ? box : box.querySelector?.('svg');
-          if (!svgEl) return;
+          const rawSvg = serializeSvgNode(svgEl, W);
+          if (!rawSvg) return;
           void openFile('', {
             kind: 'mermaid',
             mode: 'workbench',
-            rawContent: svgEl.outerHTML,
+            rawContent: rawSvg,
             title: getStrings().omniZoomDiagram,
           });
         });
@@ -2595,13 +2488,11 @@
       const autoShells = [];
       for (const sh of shellPool) {
         if (sh.querySelector?.(AUX_FILE_VIEW_SELECTOR)) continue;
-        const txt = String(sh.textContent || '');
+        const isHeavy = (sh.childElementCount ?? sh.children?.length ?? 0) > 28 || Boolean(sh.querySelector?.('.monaco-editor, .xterm, pre'));
+        const txt = isHeavy ? '' : String(sh.textContent || '');
         const hasHostError = txt.length > 0 && txt.length < 4096 && HOST_AUX_ERROR_RE.test(txt);
-        if (hasHostError) {
-          pushUnique(sh);
-        } else if (isAutoPreviewAuxShell(sh)) {
-          autoShells.push(sh);
-        }
+        if (hasHostError) pushUnique(sh);
+        else if (isAutoPreviewAuxShell(sh)) autoShells.push(sh);
       }
       for (const sh of autoShells) {
         const hasMoreSpecificDescendant = autoShells.some((other) => other !== sh && isNodeAncestorOf(sh, other));
@@ -3173,6 +3064,7 @@ broadcastThemeAndLocaleSync();
       }
       pendingRpc.clear();
       logicalTabIdMap.clear();
+      cachedBridge = { root: null, browserCtx: null, reduxStore: null };
       detachRuntime(true);
     }
 

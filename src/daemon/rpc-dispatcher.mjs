@@ -133,15 +133,20 @@ export function resolveTrustedBroadcastContextId(other) {
   return { ok: true, contextId: other.sidebarHostContextId };
 }
 
-function isVerifiedHostForLegacyBinding(entry) {
+async function isVerifiedHostForLegacyBinding(entry) {
   if (!entry || entry.session?.closed) return false;
   if (entry.sidebarHostVerified === true) return true;
+  if (entry._ch1VerifyPromise) {
+    try { await entry._ch1VerifyPromise; } catch {}
+    if (!entry || entry.session?.closed) return false;
+    if (entry.sidebarHostVerified === true) return true;
+  }
   if (entry.sidebarHostVerified === false) return false;
   return isAutomatedTestRuntime();
 }
 
 async function handleSettingBinding(rpc, entry, payload, executionContextId) {
-  if (!isVerifiedHostForLegacyBinding(entry)) return;
+  if (!(await isVerifiedHostForLegacyBinding(entry))) return;
   if (typeof payload !== 'string' || payload.length > 8192) return;
   try {
     const parsed = JSON.parse(payload);
@@ -172,7 +177,7 @@ async function handleSettingBinding(rpc, entry, payload, executionContextId) {
 }
 
 async function handleRepoBinding(rpc, entry, payload, executionContextId) {
-  if (!isVerifiedHostForLegacyBinding(entry)) return;
+  if (!(await isVerifiedHostForLegacyBinding(entry))) return;
   if (typeof payload !== 'string' || payload.length > 4096) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }
@@ -217,6 +222,7 @@ async function handleRepoBinding(rpc, entry, payload, executionContextId) {
 }
 
 async function handleMetricsBinding(rpc, entry, payload, executionContextId) {
+  if (!(await isVerifiedHostForLegacyBinding(entry))) return;
   if (typeof payload !== 'string' || payload.length > 4096) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }
@@ -288,30 +294,32 @@ async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
     } else if (action === 'translate-stream') {
       let lastSent = '';
       let pendingPartial = null;
-      let sendingPartial = false;
+      let activeFlushPromise = null;
       let coalesceTimer = null;
-      const flushPartial = async () => {
-        if (sendingPartial) return;
-        sendingPartial = true;
-        try {
-          while (pendingPartial !== null) {
-            if (!entry || entry.session.closed) { pendingPartial = null; break; }
-            const target = pendingPartial;
-            pendingPartial = null;
-            if (target === lastSent) continue;
-            const frame = lastSent.length > 0 && target.startsWith(lastSent) ? { a: target.slice(lastSent.length), o: lastSent.length } : target;
-            const safeId = Number(reqId) | 0;
-            const chunkExpr = `window.__agPrismThoughtOnChunk && window.__agPrismThoughtOnChunk(${safeId}, ${serializeJsonForEval(frame)})`;
-            try {
-              await sendFireAndForgetEval(entry.session, chunkExpr, executionContextId, 0, { rethrow: true });
-              lastSent = target;
-            } catch {
-              lastSent = '';
+      const flushPartial = () => {
+        if (activeFlushPromise) return activeFlushPromise;
+        activeFlushPromise = (async () => {
+          try {
+            while (pendingPartial !== null) {
+              if (!entry || entry.session.closed) { pendingPartial = null; break; }
+              const target = pendingPartial;
+              pendingPartial = null;
+              if (target === lastSent) continue;
+              const frame = lastSent.length > 0 && target.startsWith(lastSent) ? { a: target.slice(lastSent.length), o: lastSent.length } : target;
+              const safeId = Number(reqId) | 0;
+              const chunkExpr = `window.__agPrismThoughtOnChunk && window.__agPrismThoughtOnChunk(${safeId}, ${serializeJsonForEval(frame)})`;
+              try {
+                await sendFireAndForgetEval(entry.session, chunkExpr, executionContextId, 0, { rethrow: true });
+                lastSent = target;
+              } catch {
+                lastSent = '';
+              }
             }
+          } finally {
+            activeFlushPromise = null;
           }
-        } finally {
-          sendingPartial = false;
-        }
+        })();
+        return activeFlushPromise;
       };
       result = await svc.translateThought({
         text: input.text || '',
@@ -331,7 +339,9 @@ async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
         },
       });
       if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
-      if (pendingPartial !== null) await flushPartial();
+      while (pendingPartial !== null || activeFlushPromise) {
+        await (activeFlushPromise || flushPartial());
+      }
     } else {
       result = { ok: false, error: `Unknown thought action: ${action}` };
     }
@@ -364,6 +374,7 @@ async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
 }
 
 async function handleUsageBinding(rpc, entry, payload, executionContextId) {
+  if (!(await isVerifiedHostForLegacyBinding(entry))) return;
   if (typeof payload !== 'string' || payload.length > 65536) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }
@@ -373,7 +384,9 @@ async function handleUsageBinding(rpc, entry, payload, executionContextId) {
   tel.beginActivity();
   let result;
   try {
-    const reqScopeKey = typeof parsed.scopeKey === 'string' && parsed.scopeKey.trim() ? parsed.scopeKey.trim() : '';
+    const serverScope = typeof entry?.detectedScopeKey === 'string' && entry.detectedScopeKey ? entry.detectedScopeKey : '';
+    const clientScope = typeof parsed.scopeKey === 'string' && parsed.scopeKey.trim() ? parsed.scopeKey.trim() : '';
+    const reqScopeKey = serverScope || clientScope;
     result = await tel.fetchUsageRollupBatch(parsed.items, {
       action: parsed.action || 'fetch-batch',
       includeSummaries: Boolean(parsed.includeSummaries),

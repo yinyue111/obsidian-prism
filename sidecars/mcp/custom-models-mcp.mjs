@@ -217,6 +217,9 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
   const callWithDaemonPriority = async (action, payload) => {
     if (useBridge) {
       const viaDaemon = await tryForwardViaDaemonBridge(action, payload, { homeDir: opts.homeDir });
+      if (viaDaemon?.__bridgeError) {
+        throw new Error(viaDaemon.__bridgeError);
+      }
       if (viaDaemon && typeof viaDaemon === 'object' && !/Unknown custom-models action/i.test(String(viaDaemon.error || ''))) {
         return viaDaemon;
       }
@@ -343,6 +346,8 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
   };
 }
 
+const MAX_STDIO_BUFFER_BYTES = 16 * 1024 * 1024;
+
 export function startStdioMcpServer(service = new CustomModelsService()) {
   const handle = createMcpRequestHandler(service);
   let rawBuf = Buffer.alloc(0);
@@ -377,6 +382,11 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
         const m = /Content-Length:\s*(\d+)/i.exec(rawBuf.subarray(0, headerEnd).toString('utf8'));
         if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
         const bodyLen = Number(m[1]);
+        if (bodyLen > MAX_STDIO_BUFFER_BYTES) {
+          rawBuf = Buffer.alloc(0);
+          writeResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Stdio frame exceeded 16MB buffer cap' } });
+          return;
+        }
         const totalNeeded = headerEnd + sepLen + bodyLen;
         if (rawBuf.length < totalNeeded) return;
         const bodyStr = rawBuf.subarray(headerEnd + sepLen, totalNeeded).toString('utf8');
@@ -394,7 +404,13 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
   };
 
   process.stdin.on('data', (chunk) => {
-    rawBuf = Buffer.concat([rawBuf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (rawBuf.length + bufChunk.length > MAX_STDIO_BUFFER_BYTES) {
+      rawBuf = Buffer.alloc(0);
+      writeResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Stdio buffer exceeded 16MB cap' } });
+      return;
+    }
+    rawBuf = Buffer.concat([rawBuf, bufChunk]);
     drainBuffer();
   });
   process.stdin.on('end', () => process.exit(0));
