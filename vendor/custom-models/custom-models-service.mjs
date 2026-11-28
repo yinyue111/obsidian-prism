@@ -87,6 +87,7 @@ export class CustomModelsService {
     this._homeDir = opts.homeDir || os.homedir();
     this._logger = typeof opts.logger === 'function' ? opts.logger : () => {};
     this._store = null;
+    this._storeStatSig = '';
     this._activeStreams = new Map();
     this._pendingApprovals = new Map();
     this._undoManager = new UndoSnapshotManager();
@@ -108,11 +109,15 @@ export class CustomModelsService {
     try {
       const resolved = assertNoSymlink(this._configPath);
       if (!fs.existsSync(resolved)) {
+        this._storeStatSig = 'missing';
         this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: '', providers: [] };
         return this._store;
       }
+      const st = fs.statSync(resolved);
+      const statSig = `${st.mtimeMs}:${st.size}`;
       const raw = fs.readFileSync(resolved, 'utf8').replace(/^\uFEFF/, '').trim();
       if (!raw) {
+        this._storeStatSig = statSig;
         this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: '', providers: [] };
         return this._store;
       }
@@ -124,6 +129,7 @@ export class CustomModelsService {
         activeId = flat.find((m) => m.enabled)?.id || '';
       }
       this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: activeId, providers };
+      this._storeStatSig = statSig;
       if (migrated) {
         try { this._persistStoreSync(); } catch {}
       }
@@ -152,10 +158,25 @@ export class CustomModelsService {
       2
     );
     atomicWriteFileExclusiveSync(this._configPath, `${payload}\n`, 0o600);
+    try {
+      const st = fs.statSync(this._configPath);
+      this._storeStatSig = `${st.mtimeMs}:${st.size}`;
+    } catch { this._storeStatSig = ''; }
   }
 
   reloadFromDisk() {
+    if (this._store && this._storeStatSig) {
+      try {
+        if (!fs.existsSync(this._configPath)) {
+          if (this._storeStatSig === 'missing') return this.getPublicState();
+        } else {
+          const st = fs.statSync(this._configPath);
+          if (`${st.mtimeMs}:${st.size}` === this._storeStatSig) return this.getPublicState();
+        }
+      } catch {}
+    }
     this._store = null;
+    this._storeStatSig = '';
     return this.getPublicState();
   }
 
@@ -652,6 +673,7 @@ export class CustomModelsService {
         writeMode: input.writeMode === 'auto' ? 'auto' : 'confirm',
         undoManager: this._undoManager,
         waitForApproval: (approvalId, sig) => this._waitForToolApproval(approvalId, sig),
+        maxToolSteps: input.maxToolSteps,
         signal: ac.signal,
         maxTotalTimeoutMs: input.maxTotalTimeoutMs,
         onChunk,
@@ -666,7 +688,7 @@ export class CustomModelsService {
   }
 
   cancelStream(input = {}) {
-    const streamKey = String(input.streamId || '').trim();
+    const streamKey = String(input?.streamId || '').trim();
     if (streamKey) {
       const ac = this._activeStreams.get(streamKey);
       if (ac) {
@@ -676,6 +698,11 @@ export class CustomModelsService {
       }
       return { ok: true, cancelled: 0 };
     }
+    if (input?.all !== true) return { ok: true, cancelled: 0 };
+    return this.cancelAllStreams();
+  }
+
+  cancelAllStreams() {
     let count = 0;
     for (const ac of this._activeStreams.values()) { try { ac.abort(new Error('Cancelled by user')); } catch {} count += 1; }
     this._activeStreams.clear();
@@ -727,7 +754,7 @@ export class CustomModelsService {
 
   async dispose() {
     this._disposed = true;
-    this.cancelStream();
+    this.cancelAllStreams();
   }
 }
 

@@ -289,6 +289,7 @@ async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
       let lastSent = '';
       let pendingPartial = null;
       let sendingPartial = false;
+      let coalesceTimer = null;
       const flushPartial = async () => {
         if (sendingPartial) return;
         sendingPartial = true;
@@ -323,9 +324,14 @@ async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
         onPartial: (partialText) => {
           if (!entry || entry.session.closed) return;
           pendingPartial = String(partialText || '');
-          void flushPartial();
+          if (!coalesceTimer) {
+            coalesceTimer = setTimeout(() => { coalesceTimer = null; void flushPartial(); }, 28);
+            if (typeof coalesceTimer.unref === 'function') coalesceTimer.unref();
+          }
         },
       });
+      if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
+      if (pendingPartial !== null) await flushPartial();
     } else {
       result = { ok: false, error: `Unknown thought action: ${action}` };
     }

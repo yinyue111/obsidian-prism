@@ -86,8 +86,46 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
       svc._hasDaemonUiBroadcaster = true;
       let dispatchTimer = null;
       let pendingEv = null;
+      const taskStreamState = new Map();
       const pushEv = (evObj) => {
-        const evExpr = `try { window.__agPrismCustomModels?.onDispatchedTaskEvent?.(${serializeJsonForEval(evObj)}); } catch {}`;
+        if (!evObj) return;
+        let wireEv = evObj;
+        const tid = evObj.taskId || '';
+        if (tid && evObj.type === 'chunk') {
+          let st = taskStreamState.get(tid);
+          if (!st) { st = { c: '', r: '', tv: -1 }; taskStreamState.set(tid, st); }
+          const fullC = typeof evObj.content === 'string' ? evObj.content : st.c;
+          const fullR = typeof evObj.reasoning === 'string' ? evObj.reasoning : st.r;
+          const frame = { taskId: tid, type: 'chunk' };
+          if (st.c.length > 0 && fullC.startsWith(st.c)) {
+            if (fullC.length > st.c.length) { frame.cDelta = fullC.slice(st.c.length); frame.cOff = st.c.length; }
+          } else if (fullC !== st.c) {
+            frame.content = fullC;
+          }
+          if (st.r.length > 0 && fullR.startsWith(st.r)) {
+            if (fullR.length > st.r.length) { frame.rDelta = fullR.slice(st.r.length); frame.rOff = st.r.length; }
+          } else if (fullR !== st.r) {
+            frame.reasoning = fullR;
+          }
+          st.c = fullC;
+          st.r = fullR;
+          const nextTv = typeof evObj.toolEventsVersion === 'number' ? evObj.toolEventsVersion : -1;
+          if (Array.isArray(evObj.toolEvents) && (nextTv < 0 || nextTv !== st.tv)) {
+            frame.toolEvents = evObj.toolEvents;
+            st.tv = nextTv;
+          }
+          if (evObj.usage) frame.usage = evObj.usage;
+          if (frame.cDelta === undefined && frame.content === undefined && frame.rDelta === undefined && frame.reasoning === undefined && !frame.toolEvents && !frame.usage) {
+            return;
+          }
+          wireEv = frame;
+        } else if (tid && evObj.type === 'done') {
+          taskStreamState.delete(tid);
+        } else if (tid && evObj.type === 'start') {
+          if (taskStreamState.size > 48) taskStreamState.clear();
+          taskStreamState.set(tid, { c: '', r: '', tv: -1 });
+        }
+        const evExpr = `try { window.__agPrismCustomModels?.onDispatchedTaskEvent?.(${serializeJsonForEval(wireEv)}); } catch {}`;
         for (const sess of rpc.sessionRegistry.sessions.values()) {
           if (!sess || sess.customModelsSkipped) continue;
           const target = resolveTrustedBroadcastContextId(sess);
@@ -98,15 +136,21 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
         const urgent = ev.type !== 'chunk' || (Array.isArray(ev.toolEvents) && ev.toolEvents.some((t) => t?.status === 'pending-approval'));
         if (urgent) {
           if (dispatchTimer) { clearTimeout(dispatchTimer); dispatchTimer = null; }
-          pendingEv = null;
+          if (pendingEv && pendingEv.taskId === ev.taskId) pendingEv = null;
+          else if (pendingEv) { const prev = pendingEv; pendingEv = null; pushEv(prev); }
           pushEv(ev);
         } else {
+          if (pendingEv && pendingEv.taskId !== ev.taskId) {
+            const prev = pendingEv;
+            pendingEv = null;
+            pushEv(prev);
+          }
           pendingEv = ev;
           if (!dispatchTimer) {
             dispatchTimer = setTimeout(() => {
               dispatchTimer = null;
               if (pendingEv) { const snap = pendingEv; pendingEv = null; pushEv(snap); }
-            }, 35);
+            }, 36);
             if (typeof dispatchTimer.unref === 'function') dispatchTimer.unref();
           }
         }
@@ -116,31 +160,57 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
       result = { ok: false, error: 'custom_models_service_unavailable' };
     } else if (action === 'chat-stream') {
       let throttledTimer = null;
-      let latestFrame = null;
+      let latestChunk = null;
+      let sentContent = '';
+      let sentReasoning = '';
+      let sentToolsVer = -1;
       const flushChunk = () => {
         throttledTimer = null;
-        if (!latestFrame || !checkCtx()) return;
-        const frameSnap = latestFrame;
-        latestFrame = null;
-        const chunkExpr = `window.__agPrismCustomModelsOnChunk && window.__agPrismCustomModelsOnChunk(${safeId}, ${serializeJsonForEval(frameSnap)})`;
+        if (!latestChunk || !checkCtx()) return;
+        const snap = latestChunk;
+        latestChunk = null;
+        const fullC = snap.content || '';
+        const fullR = snap.reasoning || '';
+        const wire = {};
+        if (sentContent.length > 0 && fullC.startsWith(sentContent)) {
+          if (fullC.length > sentContent.length) { wire.cDelta = fullC.slice(sentContent.length); wire.cOff = sentContent.length; }
+        } else if (fullC !== sentContent) {
+          wire.content = fullC;
+        }
+        if (sentReasoning.length > 0 && fullR.startsWith(sentReasoning)) {
+          if (fullR.length > sentReasoning.length) { wire.rDelta = fullR.slice(sentReasoning.length); wire.rOff = sentReasoning.length; }
+        } else if (fullR !== sentReasoning) {
+          wire.reasoning = fullR;
+        }
+        sentContent = fullC;
+        sentReasoning = fullR;
+        const nextTv = typeof snap.toolEventsVersion === 'number' ? snap.toolEventsVersion : -1;
+        if (Array.isArray(snap.toolEvents) && (nextTv < 0 || nextTv !== sentToolsVer)) {
+          wire.toolEvents = snap.toolEvents;
+          sentToolsVer = nextTv;
+        }
+        if (snap.usage) wire.usage = snap.usage;
+        if (wire.cDelta === undefined && wire.content === undefined && wire.rDelta === undefined && wire.reasoning === undefined && !wire.toolEvents && !wire.usage) {
+          return;
+        }
+        const chunkExpr = `window.__agPrismCustomModelsOnChunk && window.__agPrismCustomModelsOnChunk(${safeId}, ${serializeJsonForEval(wire)})`;
         void sendEval(entry.session, chunkExpr, executionContextId);
       };
       result = await svc.handleAction(action, actionPayload, {
         onChunk: (chunk) => {
-          latestFrame = {
-            content: chunk.content || '',
-            reasoning: chunk.reasoning || '',
-            toolEvents: Array.isArray(chunk.toolEvents) ? chunk.toolEvents : undefined,
-          };
-          const hasPendingApproval = Array.isArray(chunk.toolEvents) && chunk.toolEvents.some((ev) => ev?.status === 'pending-approval');
-          if (hasPendingApproval) {
+          latestChunk = chunk;
+          const nextTv = typeof chunk?.toolEventsVersion === 'number' ? chunk.toolEventsVersion : -1;
+          const urgent =
+            (Array.isArray(chunk?.toolEvents) && chunk.toolEvents.some((ev) => ev?.status === 'pending-approval')) ||
+            (nextTv >= 0 && nextTv !== sentToolsVer && Array.isArray(chunk?.toolEvents));
+          if (urgent) {
             if (throttledTimer) {
               clearTimeout(throttledTimer);
               throttledTimer = null;
             }
             flushChunk();
           } else if (!throttledTimer) {
-            throttledTimer = setTimeout(flushChunk, 28);
+            throttledTimer = setTimeout(flushChunk, 32);
             if (typeof throttledTimer.unref === 'function') throttledTimer.unref();
           }
         },

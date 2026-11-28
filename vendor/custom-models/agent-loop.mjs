@@ -21,7 +21,9 @@ import {
   matchesAllowedWorkspacePaths,
 } from './workspace-tools.mjs';
 
-const MAX_AGENT_TOOL_STEPS = 16;
+const DEFAULT_MAX_AGENT_TOOL_STEPS = 16;
+const MIN_AGENT_TOOL_STEPS = 2;
+const MAX_AGENT_TOOL_STEPS_CAP = 40;
 const NON_WORKSPACE_TOOLS = new Set(['load_skill', 'fetch_web_url', 'call_mcp_tool']);
 const SAFE_MCP_READONLY_TOOLS = new Set([
   'list_workspace_files',
@@ -71,6 +73,7 @@ export async function runCustomModelAgentLoop({
   writeMode = 'confirm',
   undoManager,
   waitForApproval,
+  maxToolSteps = DEFAULT_MAX_AGENT_TOOL_STEPS,
   signal,
   maxTotalTimeoutMs,
   onChunk,
@@ -78,6 +81,10 @@ export async function runCustomModelAgentLoop({
   dnsLookup,
   skipDnsLookup,
 }) {
+  const stepCap = Math.max(
+    MIN_AGENT_TOOL_STEPS,
+    Math.min(MAX_AGENT_TOOL_STEPS_CAP, Math.trunc(Number(maxToolSteps) || DEFAULT_MAX_AGENT_TOOL_STEPS))
+  );
   let validWorkspace = '';
   if (workspaceRoot) {
     try {
@@ -98,18 +105,38 @@ export async function runCustomModelAgentLoop({
 
   const workingMessages = Array.isArray(messages) ? [...messages] : [];
   const toolEvents = [];
+  let toolEventsVersion = 0;
+  let lastNotifiedToolsVer = -1;
   let aggregatedContent = '';
   let aggregatedReasoning = '';
   let totalLatencyMs = 0;
+  const totalUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  const addUsage = (u) => {
+    if (!u) return;
+    if (typeof u.inputTokens === 'number') totalUsage.inputTokens += u.inputTokens;
+    if (typeof u.outputTokens === 'number') totalUsage.outputTokens += u.outputTokens;
+    if (typeof u.cachedTokens === 'number') totalUsage.cachedTokens += u.cachedTokens;
+  };
+  const getUsageOut = () =>
+    totalUsage.inputTokens > 0 || totalUsage.outputTokens > 0
+      ? {
+          inputTokens: totalUsage.inputTokens,
+          outputTokens: totalUsage.outputTokens,
+          ...(totalUsage.cachedTokens > 0 ? { cachedTokens: totalUsage.cachedTokens } : {}),
+        }
+      : undefined;
 
-  const notifyProgress = () => {
-    if (typeof onChunk === 'function') {
-      onChunk({
-        content: aggregatedContent,
-        reasoning: aggregatedReasoning,
-        toolEvents: toolEvents.map((ev) => ({ ...ev })),
-      });
-    }
+  const notifyProgress = (forceTools = false) => {
+    if (typeof onChunk !== 'function') return;
+    const includeTools = forceTools || toolEventsVersion !== lastNotifiedToolsVer;
+    if (includeTools) lastNotifiedToolsVer = toolEventsVersion;
+    onChunk({
+      content: aggregatedContent,
+      reasoning: aggregatedReasoning,
+      toolEventsVersion,
+      toolEvents: includeTools ? toolEvents.map((ev) => ({ ...ev })) : undefined,
+      usage: getUsageOut(),
+    });
   };
 
   const requestUserApprovalIfNeeded = async (evRecord) => {
@@ -121,15 +148,16 @@ export async function runCustomModelAgentLoop({
     const approvalId = `apr-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
     evRecord.approvalId = approvalId;
     evRecord.status = 'pending-approval';
+    toolEventsVersion += 1;
     const approvalPromise = waitForApproval(approvalId, signal);
-    notifyProgress();
+    notifyProgress(true);
     const decision = await approvalPromise;
     return Boolean(decision && decision.approved);
   };
 
   let prevCallsWereReadOnly = true;
 
-  for (let step = 0; step < MAX_AGENT_TOOL_STEPS; step += 1) {
+  for (let step = 0; step < stepCap; step += 1) {
     if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
     const stepBaseContent = aggregatedContent ? `${aggregatedContent}\n\n` : '';
     const stepBaseReasoning = aggregatedReasoning ? `${aggregatedReasoning}\n\n` : '';
@@ -149,23 +177,25 @@ export async function runCustomModelAgentLoop({
       onChunk: (partial) => {
         aggregatedContent = stepBaseContent + (partial.content || '');
         aggregatedReasoning = stepBaseReasoning + (partial.reasoning || '');
-        notifyProgress();
+        notifyProgress(false);
       },
     });
 
     totalLatencyMs += turnRes.latencyMs || 0;
+    addUsage(turnRes.usage);
     aggregatedContent = stepBaseContent + (turnRes.content || '');
     aggregatedReasoning = stepBaseReasoning + (turnRes.reasoning || '');
 
     const calls = Array.isArray(turnRes.toolCalls) ? turnRes.toolCalls : [];
     if (activeTools.length === 0 || calls.length === 0) {
-      notifyProgress();
+      notifyProgress(true);
       return {
         ok: true,
         content: aggregatedContent.trim(),
         reasoning: aggregatedReasoning.trim(),
         toolEvents,
         latencyMs: Math.max(1, totalLatencyMs),
+        usage: getUsageOut(),
         modelId: turnRes.modelId,
         protocol: turnRes.protocol,
         workspaceRoot: validWorkspace,
@@ -199,7 +229,8 @@ export async function runCustomModelAgentLoop({
         status: 'running',
       };
       toolEvents.push(evRecord);
-      notifyProgress();
+      toolEventsVersion += 1;
+      notifyProgress(true);
 
       let toolOutputText = '';
       try {
@@ -252,7 +283,8 @@ export async function runCustomModelAgentLoop({
             toolOutputText = 'User declined running terminal command.';
           } else {
             evRecord.status = 'running';
-            notifyProgress();
+            toolEventsVersion += 1;
+            notifyProgress(true);
             toolOutputText = await executeWorkspaceTerminalCommand({
               command: args.command,
               cwdSubPath: args.cwdSubPath || '',
@@ -301,7 +333,8 @@ export async function runCustomModelAgentLoop({
         toolOutputText = `Tool execution error: ${evRecord.error}`;
       }
 
-      notifyProgress();
+      toolEventsVersion += 1;
+      notifyProgress(true);
       workingMessages.push({
         role: 'tool',
         toolCallId: tc.id,
@@ -312,12 +345,54 @@ export async function runCustomModelAgentLoop({
     prevCallsWereReadOnly = !stepHadError && calls.every((c) => SAFE_MCP_READONLY_TOOLS.has(c.name));
   }
 
+  // Tool budget reached: execute one final synthesis turn with tool calling disabled so the caller always receives a complete summary.
+  if (!signal?.aborted) {
+    try {
+      const synthMessages = [
+        ...buildFoldedTurnMessages(workingMessages),
+        {
+          role: 'user',
+          content: `[System Notice: Tool-call step budget (${stepCap}/${stepCap}) reached. Do NOT invoke any more tools. Synthesize a complete, well-structured final response based on all files, outputs, and context gathered so far.]`,
+        },
+      ];
+      const synthBaseContent = aggregatedContent ? `${aggregatedContent}\n\n` : '';
+      const synthBaseReasoning = aggregatedReasoning ? `${aggregatedReasoning}\n\n` : '';
+      const synthEffort = resolveStepReasoningEffort(reasoningEffort, 1, false);
+      const synthRes = await streamProviderChat(entry, synthMessages, {
+        systemPrompt,
+        reasoningEffort: synthEffort,
+        maxOutputTokens,
+        maxTotalTimeoutMs,
+        tools: activeTools.length > 0 ? activeTools : undefined,
+        toolChoice: 'none',
+        signal,
+        fetchImpl,
+        dnsLookup,
+        skipDnsLookup,
+        onChunk: (partial) => {
+          aggregatedContent = synthBaseContent + (partial.content || '');
+          aggregatedReasoning = synthBaseReasoning + (partial.reasoning || '');
+          notifyProgress(false);
+        },
+      });
+      totalLatencyMs += synthRes.latencyMs || 0;
+      addUsage(synthRes.usage);
+      if (synthRes.content) aggregatedContent = synthBaseContent + synthRes.content;
+      if (synthRes.reasoning) aggregatedReasoning = synthBaseReasoning + synthRes.reasoning;
+      notifyProgress(true);
+    } catch (synthErr) {
+      if (signal?.aborted) throw synthErr;
+    }
+  }
+
   return {
     ok: true,
-    content: (aggregatedContent || 'Reached maximum tool-call steps (16).').trim(),
+    stopReason: 'max_tool_steps',
+    content: (aggregatedContent || `Reached maximum tool-call steps (${stepCap}).`).trim(),
     reasoning: aggregatedReasoning.trim(),
     toolEvents,
     latencyMs: Math.max(1, totalLatencyMs),
+    usage: getUsageOut(),
     modelId: entry.modelId,
     protocol: entry.protocol,
     workspaceRoot: validWorkspace,

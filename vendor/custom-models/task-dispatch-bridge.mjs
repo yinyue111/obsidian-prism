@@ -285,10 +285,12 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   };
   store.set(taskId, rec);
 
+  const hasCjk = /[\u3400-\u9FFF]/.test(`${title} ${taskPrompt.slice(0, 200)}`);
+  const dispatchPrefix = hasCjk ? `[主会话派单 · ${target.displayName}]` : `[Dispatched · ${target.displayName}]`;
   emitUi({
     type: 'start',
     title,
-    promptPreview: `[主会话派单 · ${target.displayName}] ${title}\n\n${taskPrompt.slice(0, 1200)}`,
+    promptPreview: `${dispatchPrefix} ${title}\n\n${taskPrompt.slice(0, 1200)}`,
     modelLabel: target.displayName,
     effort,
   });
@@ -316,33 +318,51 @@ export async function executeServiceDispatchTask(svc, input = {}) {
         writeMode: mode,
         undoManager: svc._undoManager,
         waitForApproval: (approvalId, sig) => svc._waitForToolApproval(approvalId, sig),
+        maxToolSteps: input.maxToolSteps !== undefined ? Number(input.maxToolSteps) : 24,
         signal: taskAc.signal,
         onChunk: (chunk) => {
           rec.content = chunk.content || '';
           rec.reasoning = chunk.reasoning || '';
-          rec.toolEvents = chunk.toolEvents || [];
+          if (Array.isArray(chunk.toolEvents)) rec.toolEvents = chunk.toolEvents;
+          if (chunk.usage) rec.usage = chunk.usage;
           const awaiting = rec.toolEvents.some((e) => e.status === 'pending-approval');
           const prevStatus = rec.status;
           rec.status = awaiting ? 'pending-approval' : 'running';
           if (awaiting && prevStatus !== 'pending-approval') notifyTaskWaiters(rec);
-          emitUi({ type: 'chunk', content: chunk.content, reasoning: chunk.reasoning, toolEvents: chunk.toolEvents });
+          emitUi({
+            type: 'chunk',
+            content: chunk.content,
+            reasoning: chunk.reasoning,
+            toolEventsVersion: chunk.toolEventsVersion,
+            toolEvents: chunk.toolEvents,
+            usage: chunk.usage,
+          });
         },
         fetchImpl: svc._fetchImpl,
         dnsLookup: svc._dnsLookup,
         skipDnsLookup: svc._skipDnsLookup,
       });
 
-      emitUi({ type: 'done', content: res.content, reasoning: res.reasoning, toolEvents: res.toolEvents, latencyMs: res.latencyMs });
+      emitUi({
+        type: 'done',
+        content: res.content,
+        reasoning: res.reasoning,
+        toolEvents: res.toolEvents,
+        latencyMs: res.latencyMs,
+        usage: res.usage,
+      });
       const changedFiles = (res.toolEvents || []).filter((e) => e.relPath && e.status === 'applied');
       const finalResult = {
         ok: true,
         status: 'completed',
+        stopReason: res.stopReason || 'end_turn',
         taskId,
         title,
         model: target.displayName,
         modelId: target.modelId,
         reasoningEffort: effort,
         latencyMs: res.latencyMs,
+        usage: res.usage,
         content: res.content,
         reasoning: res.reasoning,
         changedFiles: changedFiles.map((e) => ({ path: e.relPath, added: e.addedLines || 0, removed: e.removedLines || 0, undoId: e.undoId, diff: e.diffText })),
@@ -484,6 +504,7 @@ export async function executeServiceParallelTasks(svc, input = {}) {
   if (rawTasks.length === 0) throw new Error('tasks array (1 to 4 items) is required');
   const sharedWs = input.workspaceRoot || '';
   const sharedMode = input.writeMode === 'confirm' ? 'confirm' : 'auto';
+  const waitTimeoutMs = Number(input.waitTimeoutMs) || 0;
   const settled = await Promise.allSettled(
     rawTasks.map((t, idx) =>
       executeServiceDispatchTask(svc, {
@@ -495,6 +516,8 @@ export async function executeServiceParallelTasks(svc, input = {}) {
         allowedPaths: t.allowedPaths || null,
         reasoningEffort: t.reasoningEffort,
         allowTerminal: t.allowTerminal !== false,
+        maxToolSteps: t.maxToolSteps,
+        waitTimeoutMs,
         autoOpenDrawer: input.autoOpenDrawer !== false,
       })
     )

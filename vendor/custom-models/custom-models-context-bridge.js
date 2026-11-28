@@ -23,102 +23,92 @@
     custom: 'M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.86L12 17.77 5.82 21 7 14.14 2 9.27l7.1-1.01L12 2Z',
   };
   const CLIENT_CSS = [
-    '.ag-cm-dd-mgr-btn{border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:var(--foreground,#F2F2F5);border-radius:5px;padding:1px 7px;font-size:10.5px;font-weight:500;cursor:pointer;white-space:nowrap;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dd-mgr-btn{background:rgba(15,23,42,.05);color:#0F172A;border-color:rgba(15,23,42,.15);}',
-    '.ag-cm-dd-glyph{width:14px;height:14px;flex:0 0 14px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary,#669DF6);}',
-    '.ag-cm-dd-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-    '.ag-cm-dd-tag{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.14);color:var(--muted-foreground,#94A3B8);flex:0 0 auto;}',
-    '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:200px;white-space:nowrap;transition:background-color .13s ease,border-color .13s ease,color .13s ease;}',
-    '.ag-cm-pill:hover{background:rgba(102,157,246,.16);border-color:rgba(102,157,246,.5);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.26);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-pill:hover{background:rgba(37,99,235,.13);border-color:rgba(37,99,235,.42);}',
-    '.ag-cm-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-    '.ag-cm-drawer{position:fixed;top:40px;right:12px;bottom:12px;width:min(480px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:16px;border:1px solid rgba(148,163,184,.22);background:var(--ag-cs-tonal-2,#12141C);color:var(--foreground,#F2F2F5);box-shadow:0 24px 56px rgba(0,0,0,.5);overflow:hidden;contain:layout paint;}',
-    '.ag-cm-drawer[data-dock="1"]{top:36px;right:0;bottom:0;border-radius:12px 0 0 0;box-shadow:-8px 0 28px rgba(0,0,0,.28);}',
-    '.ag-cm-resize-grip{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;z-index:20;}',
-    '.ag-cm-resize-grip:hover{background:rgba(102,157,246,.35);}',
-    '.ag-cm-img-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}',
-    '.ag-cm-img-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 7px 2px 3px;border-radius:7px;border:1px solid rgba(102,157,246,.35);background:rgba(102,157,246,.1);font-size:11px;cursor:pointer;}',
-    '.ag-cm-img-thumb{width:20px;height:20px;border-radius:4px;object-fit:cover;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-drawer{background:#FAF9F6;color:#111827;border-color:rgba(15,23,42,.13);box-shadow:0 18px 48px rgba(15,23,42,.15);}',
-    '.ag-cm-drawer[hidden]{display:none!important;}',
-    '.ag-cm-dr-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 12px;border-bottom:1px solid rgba(148,163,184,.13);}',
-    '.ag-cm-hd-left,.ag-cm-hd-right{display:flex;align-items:center;gap:5px;min-width:0;}',
-    '.ag-cm-icon-btn,.ag-cm-chip{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.2);background:transparent;color:inherit;font-size:11px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;}',
-    '.ag-cm-icon-btn:hover,.ag-cm-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.09);}',
-    '.ag-cm-chip[data-on="1"]{border-color:rgba(102,157,246,.42);background:rgba(102,157,246,.13);color:var(--primary,#669DF6);font-weight:600;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-chip[data-on="1"]{color:#2563EB;background:rgba(37,99,235,.09);}',
-    '.ag-cm-dr-body{flex:1 1 auto;overflow-y:auto;padding:14px 14px 8px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.58;}',
-    '.ag-cm-empty{margin:auto;text-align:center;padding:28px 18px;color:var(--muted-foreground,#94A3B8);font-size:12px;max-width:340px;line-height:1.6;}',
-    '.ag-cm-msg{display:flex;flex-direction:column;gap:6px;word-break:break-word;}',
-    '.ag-cm-msg[data-role="user"]{align-self:flex-end;max-width:86%;padding:8px 12px;border-radius:14px 14px 4px 14px;background:rgba(102,157,246,.16);border:1px solid rgba(102,157,246,.26);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-msg[data-role="user"]{background:#EEF2FF;border-color:rgba(37,99,235,.2);color:#1E293B;}',
-    '.ag-cm-msg[data-role="assistant"]{align-self:stretch;padding:4px 2px;}',
-    '.ag-cm-msg-meta{font-size:10.5px;color:var(--muted-foreground,#94A3B8);display:flex;align-items:center;justify-content:space-between;gap:8px;}',
-    '.ag-cm-think{border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(148,163,184,.05);padding:5px 9px;font-size:11.5px;color:var(--muted-foreground,#94A3B8);}',
-    '.ag-cm-think summary{cursor:pointer;user-select:none;font-weight:500;}',
-    '.ag-cm-think-body{white-space:pre-wrap;margin-top:5px;max-height:190px;overflow-y:auto;padding-top:4px;border-top:1px solid rgba(148,163,184,.12);}',
-    '.ag-cm-tools{display:flex;flex-direction:column;gap:5px;}',
-    '.ag-cm-tool-row{font-size:11px;padding:4px 8px;border-radius:7px;border:1px solid rgba(148,163,184,.14);background:rgba(148,163,184,.05);color:var(--muted-foreground,#94A3B8);display:flex;align-items:center;justify-content:space-between;gap:8px;}',
-    '.ag-cm-diff-card{border:1px solid rgba(148,163,184,.24);border-radius:9px;overflow:hidden;background:rgba(0,0,0,.22);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-diff-card{background:#FFFFFF;border-color:rgba(15,23,42,.14);}',
-    '.ag-cm-diff-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 9px;font-size:11px;font-weight:600;border-bottom:1px solid rgba(148,163,184,.14);background:rgba(148,163,184,.06);}',
-    '.ag-cm-diff-pre{max-height:180px;overflow:auto;padding:5px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.2px;line-height:1.42;}',
-    '.ag-cm-dl{padding:0 9px;white-space:pre;}',
-    '.ag-cm-dl[data-k="add"]{background:rgba(34,197,94,.15);color:#86EFAC;}',
-    '.ag-cm-dl[data-k="del"]{background:rgba(239,68,68,.15);color:#FCA5A5;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="add"]{background:rgba(22,163,74,.11);color:#15803D;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="del"]{background:rgba(220,38,38,.1);color:#B91C1C;}',
-    '.ag-cm-dl[data-k="hunk"]{color:var(--muted-foreground,#94A3B8);}',
-    '.ag-cm-diff-acts{display:flex;align-items:center;gap:6px;padding:6px 9px;border-top:1px solid rgba(148,163,184,.13);}',
-    '.ag-cm-btn-ok{height:24px;padding:0 10px;border-radius:6px;border:0;background:#22C55E;color:#052E16;font-size:11px;font-weight:600;cursor:pointer;}',
-    '.ag-cm-btn-no{height:24px;padding:0 9px;border-radius:6px;border:1px solid rgba(239,68,68,.4);background:transparent;color:#EF4444;font-size:11px;cursor:pointer;}',
-    '.ag-cm-text{white-space:pre-wrap;}',
-    '.ag-cm-md-p{margin:3px 0;white-space:pre-wrap;line-height:1.55;}',
-    '.ag-cm-md-h{margin:7px 0 3px;font-weight:700;line-height:1.35;}.ag-cm-md-h[data-lv="1"]{font-size:14.5px;}.ag-cm-md-h[data-lv="2"]{font-size:13.5px;}',
-    '.ag-cm-md-list{margin:3px 0;padding-left:18px;display:flex;flex-direction:column;gap:2px;}',
-    '.ag-cm-md-code{padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.16);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;}',
-    '.ag-cm-md-quote{margin:4px 0;padding-left:9px;border-left:2px solid var(--primary,#669DF6);opacity:.88;}',
-    '.ag-cm-md-hr{border:0;border-top:1px solid rgba(148,163,184,.2);margin:6px 0;}',
-    '.ag-cm-md-a{color:var(--primary,#669DF6);text-decoration:underline;text-underline-offset:2px;}',
-    '.ag-cm-tbl-wrap{margin:5px 0;overflow-x:auto;border-radius:7px;border:1px solid rgba(148,163,184,.2);}',
-    '.ag-cm-tbl{width:100%;border-collapse:collapse;font-size:11.8px;line-height:1.45;}',
-    '.ag-cm-tbl th,.ag-cm-tbl td{padding:4px 8px;border-bottom:1px solid rgba(148,163,184,.14);text-align:left;}',
-    '.ag-cm-tbl th{background:rgba(148,163,184,.08);font-weight:600;}',
-    '.ag-cm-u-acts{display:flex;justify-content:flex-end;gap:4px;opacity:.65;transition:opacity .12s;}.ag-cm-msg:hover .ag-cm-u-acts{opacity:1;}',
-    '.ag-cm-undo-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(102,157,246,.12);border:1px solid rgba(102,157,246,.28);font-size:11.5px;}',
-    '.ag-cm-code-wrap{margin:4px 0;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(0,0,0,.26);overflow:hidden;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-code-wrap{background:#F1F5F9;border-color:rgba(15,23,42,.11);}',
-    '.ag-cm-code-hd{display:flex;align-items:center;justify-content:space-between;padding:3px 9px;font-size:10.5px;color:var(--muted-foreground,#94A3B8);border-bottom:1px solid rgba(148,163,184,.13);}',
-    '.ag-cm-code-pre{margin:0;padding:8px 10px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.8px;line-height:1.45;white-space:pre;}',
-    '.ag-cm-relay-bar{display:flex;align-items:center;gap:6px;padding-top:4px;flex-wrap:wrap;}',
-    // Unified Claude / Codex Composer Box
-    '.ag-cm-comp-wrap{padding:8px 12px 12px;position:relative;}',
-    '.ag-cm-comp-box{display:flex;flex-direction:column;gap:6px;padding:9px 10px 8px;border-radius:14px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-1,#181B26);box-shadow:0 4px 16px rgba(0,0,0,.18);transition:border-color .15s ease;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-comp-box{background:#FFFFFF;border-color:rgba(15,23,42,.16);box-shadow:0 4px 14px rgba(15,23,42,.06);}',
-    '.ag-cm-comp-box:focus-within{border-color:var(--primary,#669DF6);}',
-    '.ag-cm-ctx-bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap;}',
-    '.ag-cm-ta{width:100%;min-height:48px;max-height:150px;resize:none;padding:2px 2px;border:0;background:transparent;color:inherit;font-size:13px;line-height:1.5;font-family:inherit;outline:0;box-sizing:border-box;}',
-    '.ag-cm-comp-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:2px;}',
-    '.ag-cm-bar-left{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;}',
-    '.ag-cm-sel-pill{height:26px;padding:0 9px;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(148,163,184,.07);color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;max-width:175px;transition:background-color .12s ease,border-color .12s ease;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-sel-pill{background:#F1F5F9;border-color:rgba(15,23,42,.12);}',
-    '.ag-cm-sel-pill:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.1);}',
-    '.ag-cm-send-round{width:28px;height:28px;border-radius:999px;border:0;background:var(--primary,#669DF6);color:#090D16;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-send-round{background:#111827;color:#FFFFFF;}',
-    '.ag-cm-send-round[data-stop="true"]{background:#EF4444;color:#FFFFFF;}',
-    // Upward Claude / Codex Popover Menus
+    '.ag-cm-dd-mgr-btn{border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:var(--foreground,#F2F2F5);border-radius:5px;padding:1px 7px;font-size:10.5px;font-weight:500;cursor:pointer;white-space:nowrap}',
+    'html[data-ag-cs-theme="light"] .ag-cm-dd-mgr-btn{background:rgba(15,23,42,.05);color:#0F172A;border-color:rgba(15,23,42,.15)}',
+    '.ag-cm-dd-glyph{width:14px;height:14px;flex:0 0 14px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary,#669DF6)}',
+    '.ag-cm-dd-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ag-cm-dd-tag{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.14);color:var(--muted-foreground,#94A3B8);flex:0 0 auto}',
+    '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:200px;white-space:nowrap;transition:background-color .13s ease,border-color .13s ease,color .13s ease}',
+    '.ag-cm-pill:hover{background:rgba(102,157,246,.16);border-color:rgba(102,157,246,.5)}',
+    'html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.26)}',
+    'html[data-ag-cs-theme="light"] .ag-cm-pill:hover{background:rgba(37,99,235,.13);border-color:rgba(37,99,235,.42)}',
+    '.ag-cm-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ag-cm-drawer{position:fixed;top:40px;right:12px;bottom:12px;width:min(480px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:16px;border:1px solid rgba(148,163,184,.22);background:var(--ag-cs-tonal-2,#12141C);color:var(--foreground,#F2F2F5);box-shadow:0 24px 56px rgba(0,0,0,.5);overflow:hidden;contain:layout paint}',
+    '.ag-cm-drawer[data-dock="1"]{top:36px;right:0;bottom:0;border-radius:12px 0 0 0;box-shadow:-8px 0 28px rgba(0,0,0,.28)}',
+    '.ag-cm-resize-grip{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;z-index:20;touch-action:none}',
+    '.ag-cm-resize-grip:hover{background:rgba(102,157,246,.35)}',
+    '.ag-cm-img-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+    '.ag-cm-img-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 7px 2px 3px;border-radius:7px;border:1px solid rgba(102,157,246,.35);background:rgba(102,157,246,.1);font-size:11px;cursor:pointer}',
+    '.ag-cm-img-thumb{width:20px;height:20px;border-radius:4px;object-fit:cover}',
+    'html[data-ag-cs-theme="light"] .ag-cm-drawer{background:#FAF9F6;color:#111827;border-color:rgba(15,23,42,.13);box-shadow:0 18px 48px rgba(15,23,42,.15)}',
+    '.ag-cm-drawer[hidden],.ag-cm-pop[hidden]{display:none!important}',
+    '.ag-cm-dr-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 12px;border-bottom:1px solid rgba(148,163,184,.13)}',
+    '.ag-cm-hd-left,.ag-cm-hd-right{display:flex;align-items:center;gap:5px;min-width:0}',
+    '.ag-cm-icon-btn,.ag-cm-chip{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.2);background:transparent;color:inherit;font-size:11px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}',
+    '.ag-cm-icon-btn:hover,.ag-cm-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.09)}',
+    '.ag-cm-chip[data-on="1"]{border-color:rgba(102,157,246,.42);background:rgba(102,157,246,.13);color:var(--primary,#669DF6);font-weight:600}',
+    'html[data-ag-cs-theme="light"] .ag-cm-chip[data-on="1"]{color:#2563EB;background:rgba(37,99,235,.09)}',
+    '.ag-cm-dr-body{flex:1 1 auto;overflow-y:auto;padding:14px 14px 8px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.58}',
+    '.ag-cm-empty{margin:auto;text-align:center;padding:28px 18px;color:var(--muted-foreground,#94A3B8);font-size:12px;max-width:340px;line-height:1.6}',
+    '.ag-cm-msg{display:flex;flex-direction:column;gap:6px;word-break:break-word}',
+    '.ag-cm-msg[data-role="user"]{align-self:flex-end;max-width:86%;padding:8px 12px;border-radius:14px 14px 4px 14px;background:rgba(102,157,246,.16);border:1px solid rgba(102,157,246,.26)}',
+    'html[data-ag-cs-theme="light"] .ag-cm-msg[data-role="user"]{background:#EEF2FF;border-color:rgba(37,99,235,.2);color:#1E293B}',
+    '.ag-cm-msg[data-role="assistant"]{align-self:stretch;padding:4px 2px}',
+    '.ag-cm-msg-meta{font-size:10.5px;color:var(--muted-foreground,#94A3B8);display:flex;align-items:center;justify-content:space-between;gap:8px}',
+    '.ag-cm-think{border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(148,163,184,.05);padding:5px 9px;font-size:11.5px;color:var(--muted-foreground,#94A3B8)}',
+    '.ag-cm-think summary{cursor:pointer;user-select:none;font-weight:500}',
+    '.ag-cm-think-body{white-space:pre-wrap;margin-top:5px;max-height:190px;overflow-y:auto;padding-top:4px;border-top:1px solid rgba(148,163,184,.12)}',
+    '.ag-cm-tools{display:flex;flex-direction:column;gap:5px}',
+    '.ag-cm-tool-row{font-size:11px;padding:4px 8px;border-radius:7px;border:1px solid rgba(148,163,184,.14);background:rgba(148,163,184,.05);color:var(--muted-foreground,#94A3B8);display:flex;align-items:center;justify-content:space-between;gap:8px}',
+    '.ag-cm-diff-card{border:1px solid rgba(148,163,184,.24);border-radius:9px;overflow:hidden;background:rgba(0,0,0,.22)}',
+    'html[data-ag-cs-theme="light"] .ag-cm-diff-card{background:#FFF;border-color:rgba(15,23,42,.14)}',
+    '.ag-cm-diff-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 9px;font-size:11px;font-weight:600;border-bottom:1px solid rgba(148,163,184,.14);background:rgba(148,163,184,.06)}',
+    '.ag-cm-diff-pre{max-height:180px;overflow:auto;padding:5px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.2px;line-height:1.42}',
+    '.ag-cm-dl{padding:0 9px;white-space:pre}.ag-cm-dl[data-k="add"]{background:rgba(34,197,94,.15);color:#86EFAC}.ag-cm-dl[data-k="del"]{background:rgba(239,68,68,.15);color:#FCA5A5}',
+    'html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="add"]{background:rgba(22,163,74,.11);color:#15803D}html[data-ag-cs-theme="light"] .ag-cm-dl[data-k="del"]{background:rgba(220,38,38,.1);color:#B91C1C}',
+    '.ag-cm-dl[data-k="hunk"]{color:var(--muted-foreground,#94A3B8)}',
+    '.ag-cm-diff-acts{display:flex;align-items:center;gap:6px;padding:6px 9px;border-top:1px solid rgba(148,163,184,.13)}',
+    '.ag-cm-btn-ok{height:24px;padding:0 10px;border-radius:6px;border:0;background:#22C55E;color:#052E16;font-size:11px;font-weight:600;cursor:pointer}',
+    '.ag-cm-btn-no{height:24px;padding:0 9px;border-radius:6px;border:1px solid rgba(239,68,68,.4);background:transparent;color:#EF4444;font-size:11px;cursor:pointer}',
+    '.ag-cm-text{white-space:pre-wrap}.ag-cm-md-p{margin:3px 0;white-space:pre-wrap;line-height:1.55}',
+    '.ag-cm-md-h{margin:7px 0 3px;font-weight:700;line-height:1.35}.ag-cm-md-h[data-lv="1"]{font-size:14.5px}.ag-cm-md-h[data-lv="2"]{font-size:13.5px}',
+    '.ag-cm-md-list{margin:3px 0;padding-left:18px;display:flex;flex-direction:column;gap:2px}',
+    '.ag-cm-md-code{padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.16);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}',
+    '.ag-cm-md-quote{margin:4px 0;padding-left:9px;border-left:2px solid var(--primary,#669DF6);opacity:.88}',
+    '.ag-cm-md-hr{border:0;border-top:1px solid rgba(148,163,184,.2);margin:6px 0}',
+    '.ag-cm-md-a{color:var(--primary,#669DF6);text-decoration:underline;text-underline-offset:2px}',
+    '.ag-cm-tbl-wrap{margin:5px 0;overflow-x:auto;border-radius:7px;border:1px solid rgba(148,163,184,.2)}',
+    '.ag-cm-tbl{width:100%;border-collapse:collapse;font-size:11.8px;line-height:1.45}',
+    '.ag-cm-tbl th,.ag-cm-tbl td{padding:4px 8px;border-bottom:1px solid rgba(148,163,184,.14);text-align:left}.ag-cm-tbl th{background:rgba(148,163,184,.08);font-weight:600}',
+    '.ag-cm-u-acts{display:flex;justify-content:flex-end;gap:4px;opacity:.65;transition:opacity .12s}.ag-cm-msg:hover .ag-cm-u-acts{opacity:1}',
+    '.ag-cm-undo-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(102,157,246,.12);border:1px solid rgba(102,157,246,.28);font-size:11.5px}',
+    '.ag-cm-code-wrap{margin:4px 0;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(0,0,0,.26);overflow:hidden}',
+    'html[data-ag-cs-theme="light"] .ag-cm-code-wrap{background:#F1F5F9;border-color:rgba(15,23,42,.11)}',
+    '.ag-cm-code-hd{display:flex;align-items:center;justify-content:space-between;padding:3px 9px;font-size:10.5px;color:var(--muted-foreground,#94A3B8);border-bottom:1px solid rgba(148,163,184,.13)}',
+    '.ag-cm-code-pre{margin:0;padding:8px 10px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.8px;line-height:1.45;white-space:pre}',
+    '.ag-cm-relay-bar{display:flex;align-items:center;gap:6px;padding-top:4px;flex-wrap:wrap}',
+    '.ag-cm-comp-wrap{padding:8px 12px 12px;position:relative}',
+    '.ag-cm-comp-box{display:flex;flex-direction:column;gap:6px;padding:9px 10px 8px;border-radius:14px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-1,#181B26);box-shadow:0 4px 16px rgba(0,0,0,.18);transition:border-color .15s ease}',
+    'html[data-ag-cs-theme="light"] .ag-cm-comp-box{background:#FFF;border-color:rgba(15,23,42,.16);box-shadow:0 4px 14px rgba(15,23,42,.06)}',
+    '.ag-cm-comp-box:focus-within{border-color:var(--primary,#669DF6)}',
+    '.ag-cm-ctx-bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap}',
+    '.ag-cm-ta{width:100%;min-height:48px;max-height:150px;resize:none;padding:2px;border:0;background:transparent;color:inherit;font-size:13px;line-height:1.5;font-family:inherit;outline:0;box-sizing:border-box}',
+    '.ag-cm-comp-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:2px}',
+    '.ag-cm-bar-left{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}',
+    '.ag-cm-sel-pill{height:26px;padding:0 9px;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(148,163,184,.07);color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;max-width:175px;transition:background-color .12s ease,border-color .12s ease}',
+    'html[data-ag-cs-theme="light"] .ag-cm-sel-pill{background:#F1F5F9;border-color:rgba(15,23,42,.12)}',
+    '.ag-cm-sel-pill:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.1)}',
+    '.ag-cm-send-round{width:28px;height:28px;border-radius:999px;border:0;background:var(--primary,#669DF6);color:#090D16;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px}',
+    'html[data-ag-cs-theme="light"] .ag-cm-send-round{background:#111827;color:#FFF}.ag-cm-send-round[data-stop="true"]{background:#EF4444;color:#FFF}',
     '@keyframes ag-cm-pop-in{0%{opacity:0;transform:translate3d(0,4px,0) scale(.985)}to{opacity:1;transform:none}}',
-    '.ag-cm-pop{position:absolute;left:12px;right:12px;bottom:calc(100% - 4px);z-index:30;max-height:300px;overflow-y:auto;padding:6px;border-radius:12px;border:1px solid rgba(148,163,184,.28);background:var(--ag-cs-tonal-2,#151822);box-shadow:0 16px 40px rgba(0,0,0,.48);display:flex;flex-direction:column;gap:2px;contain:content;transform-origin:16px 100%;animation:ag-cm-pop-in .11s cubic-bezier(.22,1,.36,1) both;}',
-    'html[data-ag-cs-motion="off"] .ag-cm-pop{animation:none!important;}',
-    'html[data-ag-cs-theme="light"] .ag-cm-pop{background:#FFFFFF;border-color:rgba(15,23,42,.15);box-shadow:0 12px 32px rgba(15,23,42,.16);}',
-    '.ag-cm-pop[hidden]{display:none!important;}',
-    '.ag-cm-pop-grp{padding:4px 8px 2px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground,#94A3B8);}',
-    '.ag-cm-pop-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:12px;cursor:pointer;text-align:left;}',
-    '.ag-cm-pop-item:hover,.ag-cm-pop-item[data-kb="1"]{background:rgba(148,163,184,.14);}',
-    '.ag-cm-pop-item[data-active="1"]{background:rgba(102,157,246,.15);font-weight:600;color:var(--primary,#669DF6);}',
-    'html[data-ag-cs-theme="light"] .ag-cm-pop-item[data-active="1"]{color:#2563EB;}',
-  ].join('\n');
+    '.ag-cm-pop{position:absolute;left:12px;right:12px;bottom:calc(100% - 4px);z-index:30;max-height:300px;overflow-y:auto;padding:6px;border-radius:12px;border:1px solid rgba(148,163,184,.28);background:var(--ag-cs-tonal-2,#151822);box-shadow:0 16px 40px rgba(0,0,0,.48);display:flex;flex-direction:column;gap:2px;contain:content;transform-origin:16px 100%;animation:ag-cm-pop-in .11s cubic-bezier(.22,1,.36,1) both}',
+    'html[data-ag-cs-motion="off"] .ag-cm-pop{animation:none!important}',
+    'html[data-ag-cs-theme="light"] .ag-cm-pop{background:#FFF;border-color:rgba(15,23,42,.15);box-shadow:0 12px 32px rgba(15,23,42,.16)}',
+    '.ag-cm-pop-grp{padding:4px 8px 2px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground,#94A3B8)}',
+    '.ag-cm-pop-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:12px;cursor:pointer;text-align:left}',
+    '.ag-cm-pop-item:hover,.ag-cm-pop-item[data-kb="1"]{background:rgba(148,163,184,.14)}',
+    '.ag-cm-pop-item[data-active="1"]{background:rgba(102,157,246,.15);font-weight:600;color:var(--primary,#669DF6)}html[data-ag-cs-theme="light"] .ag-cm-pop-item[data-active="1"]{color:#2563EB}',
+  ].join('');
 
   const UI_COPY = {
     'zh-CN': {
@@ -164,69 +154,27 @@
       rejectedLbl: '已拒绝',
       relayInsert: '填入主输入框',
       relayExec: '交给主会话执行',
+      dispatchedTag: '派单',
+      imgTooLarge: '图片过大，压缩后仍超限',
       effLabels: { off: '思考: 关', low: '思考: 低', medium: '思考: 中', high: '思考: 高', xhigh: '思考: 极高', max: '思考: Max' },
-      effDescs: {
-        off: '不开启推理预算，极速直出',
-        low: '轻量推理 (~2K tokens)',
-        medium: '均衡思考 (~8K tokens)',
-        high: '深度推理 (~16K tokens · 推荐)',
-        xhigh: '高阶思考 (~32K / xhigh)',
-        max: '满血无上限思考 (~64K / max)',
-      },
+      effDescs: { off: '不开启推理预算，极速直出', low: '轻量推理 (~2K tokens)', medium: '均衡思考 (~8K tokens)', high: '深度推理 (~16K · 推荐)', xhigh: '高阶思考 (~32K / xhigh)', max: '满血思考 (~64K / max)' },
       relayPrefix: '请根据以下方案修改当前项目代码并完成验证：\n\n',
     },
     en: {
-      secTitle: 'Custom Models',
-      manage: 'Settings',
-      addPrompt: '+ Add Provider & Models...',
-      modelFilterPh: 'Filter models...',
-      newChat: 'New Chat',
-      histBtn: 'History',
-      histEmpty: 'No archived sessions yet',
-      archivedToast: 'Previous chat archived',
-      undoChat: 'Undo',
-      editBtn: 'Edit',
-      insertCode: 'Insert',
-      wsBindBtn: 'Bind',
-      wsAutoBtn: 'Auto-follow',
+      secTitle: 'Custom Models', manage: 'Settings', addPrompt: '+ Add Provider & Models...', modelFilterPh: 'Filter models...',
+      newChat: 'New Chat', histBtn: 'History', histEmpty: 'No archived sessions yet', archivedToast: 'Previous chat archived',
+      undoChat: 'Undo', editBtn: 'Edit', insertCode: 'Insert', wsBindBtn: 'Bind', wsAutoBtn: 'Auto-follow',
       emptyHint: 'Claude/Codex 6-level Thinking (Opt+Cmd+L), Antigravity Prompt + Skills reuse, workspace tools, and main chat sync.',
       placeholder: 'Ask, paste screenshots (Cmd+V), type / for Skills or @ for files (Enter to send)...',
-      thinking: 'Thinking',
-      thinkingLive: 'Thinking... ({0}c)',
-      thinkingDone: 'Thinking ({0}c)',
-      copy: 'Copy',
-      copied: 'Copied',
-      retryBtn: 'Retry',
-      noModels: 'Select Model',
-      wsUnset: 'Dir: Unset',
-      wsPrompt: 'Set workspace root path:',
-      agyOn: 'AGY+Skills({0})',
-      agyOff: 'AGY Prompt: Off',
-      pickSkill: '+ Skill',
-      skillSearchPh: 'Filter Antigravity Skills to attach...',
-      modeConfirm: 'Ask First',
-      modeAuto: 'Auto Run',
-      ctxOff: 'Host Sync: Off',
-      ctxOn: 'Host: {0}({1})',
-      quoteSel: '+ Quote({0}c)',
-      quotedTag: 'Quoted({0}c) x',
-      approveBtn: 'Approve & Run',
-      rejectBtn: 'Reject',
-      undoBtn: 'Undo Edit',
-      undoneLbl: 'Reverted',
-      appliedLbl: 'Done',
-      rejectedLbl: 'Rejected',
-      relayInsert: 'Insert to Composer',
-      relayExec: 'Send to Main Agent',
+      thinking: 'Thinking', thinkingLive: 'Thinking... ({0}c)', thinkingDone: 'Thinking ({0}c)', copy: 'Copy', copied: 'Copied',
+      retryBtn: 'Retry', noModels: 'Select Model', wsUnset: 'Dir: Unset', wsPrompt: 'Set workspace root path:',
+      agyOn: 'AGY+Skills({0})', agyOff: 'AGY Prompt: Off', pickSkill: '+ Skill', skillSearchPh: 'Filter Antigravity Skills to attach...',
+      modeConfirm: 'Ask First', modeAuto: 'Auto Run', ctxOff: 'Host Sync: Off', ctxOn: 'Host: {0}({1})',
+      quoteSel: '+ Quote({0}c)', quotedTag: 'Quoted({0}c) x', approveBtn: 'Approve & Run', rejectBtn: 'Reject',
+      undoBtn: 'Undo Edit', undoneLbl: 'Reverted', appliedLbl: 'Done', rejectedLbl: 'Rejected',
+      relayInsert: 'Insert to Composer', relayExec: 'Send to Main Agent', dispatchedTag: 'Task', imgTooLarge: 'Image exceeds size limit',
       effLabels: { off: 'Think: Off', low: 'Think: Low', medium: 'Think: Med', high: 'Think: High', xhigh: 'Think: XHigh', max: 'Think: Max' },
-      effDescs: {
-        off: 'Fast direct response',
-        low: 'Light reasoning (~2K)',
-        medium: 'Balanced reasoning (~8K)',
-        high: 'Deep reasoning (~16K)',
-        xhigh: 'Extra high (~32K / xhigh)',
-        max: 'Max effort (~64K / max)',
-      },
+      effDescs: { off: 'Fast direct response', low: 'Light (~2K)', medium: 'Balanced (~8K)', high: 'Deep (~16K)', xhigh: 'Extra high (~32K)', max: 'Max effort (~64K)' },
       relayPrefix: 'Please apply and verify the following changes in the workspace:\n\n',
     },
   };
@@ -235,48 +183,38 @@
 
   function getCopy(doc) {
     try {
-      const raw = String(
-        doc?.documentElement?.getAttribute?.('data-ag-cs-lang') ||
-          doc?.documentElement?.getAttribute?.('data-ag-prism-lang') ||
-          G.navigator?.language ||
-          'en'
-      ).toLowerCase();
+      const raw = String(doc?.documentElement?.getAttribute?.('data-ag-cs-lang') || doc?.documentElement?.getAttribute?.('data-ag-prism-lang') || G.navigator?.language || 'en').toLowerCase();
       if (raw.startsWith('zh')) return UI_COPY['zh-CN'];
     } catch {}
     return UI_COPY.en;
   }
-
   function markOwned(el) {
-    if (!el || typeof el.setAttribute !== 'function') return el;
-    for (let i = 0; i < NO_TR_ATTRS.length; i++) el.setAttribute(NO_TR_ATTRS[i][0], NO_TR_ATTRS[i][1]);
+    if (!el?.setAttribute) return el;
+    for (const [k, v] of NO_TR_ATTRS) el.setAttribute(k, v);
     el.setAttribute('data-ag-prism-cm-owned', '1');
     return el;
   }
-
   function mk(doc, tag, cls, txt) {
     const el = doc.createElement(tag);
     if (cls) el.className = cls;
     if (txt !== undefined && txt !== null) el.textContent = String(txt);
     return markOwned(el);
   }
-
   function createBrandSvg(doc, brandKey, size = 14) {
     const d = BRAND_SVG_PATHS[brandKey] || BRAND_SVG_PATHS.custom;
     if (typeof doc.createElementNS !== 'function') return mk(doc, 'span', 'ag-cm-dd-glyph', '*');
-    const wrap = mk(doc, 'span', 'ag-cm-dd-glyph'), svg = doc.createElementNS(SVG_NS, 'svg'), p = doc.createElementNS(SVG_NS, 'path');
+    const w = mk(doc, 'span', 'ag-cm-dd-glyph'), svg = doc.createElementNS(SVG_NS, 'svg'), p = doc.createElementNS(SVG_NS, 'path');
     for (const [k, v] of [['width', String(size)], ['height', String(size)], ['viewBox', '0 0 24 24'], ['fill', 'currentColor'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
-    p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd');
-    svg.appendChild(p); wrap.appendChild(svg);
-    return wrap;
+    p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd'); svg.appendChild(p); w.appendChild(svg);
+    return w;
   }
-
   function renderFormattedContent(doc, container, rawText, copyStrings, onInsertCode) {
     const rich = G.__agPrismCustomModelsComposerExtras?.renderRichMessageContent;
     if (rich) return rich(doc, container, rawText, copyStrings, mk, onInsertCode);
     container.replaceChildren(); container.appendChild(mk(doc, 'div', 'ag-cm-text', String(rawText || '')));
   }
 
-  function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}) {
+  function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}, ownerMsg = null) {
     if (!Array.isArray(toolEvents) || !toolEvents.length) return;
     const wrap = mk(doc, 'div', 'ag-cm-tools');
     for (const ev of toolEvents) {
@@ -288,26 +226,25 @@
         card.appendChild(hd);
         if (ev.diffText) {
           const pre = mk(doc, 'div', 'ag-cm-diff-pre');
-          for (const line of String(ev.diffText).split('\n')) {
-            const dl = mk(doc, 'div', 'ag-cm-dl', line);
-            if (line.startsWith('+') && !line.startsWith('+++')) dl.setAttribute('data-k', 'add');
-            else if (line.startsWith('-') && !line.startsWith('---')) dl.setAttribute('data-k', 'del');
-            else if (line.startsWith('@@')) dl.setAttribute('data-k', 'hunk');
+          for (const ln of String(ev.diffText).split('\n')) {
+            const dl = mk(doc, 'div', 'ag-cm-dl', ln);
+            if (ln.startsWith('+') && !ln.startsWith('+++')) dl.setAttribute('data-k', 'add');
+            else if (ln.startsWith('-') && !ln.startsWith('---')) dl.setAttribute('data-k', 'del');
+            else if (ln.startsWith('@@')) dl.setAttribute('data-k', 'hunk');
             pre.appendChild(dl);
           }
           card.appendChild(pre);
         } else if (ev.outputPreview) card.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', ev.outputPreview));
-
         if (ev.status === 'pending-approval' && ev.approvalId && typeof onApprove === 'function') {
-          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), okBtn = mk(doc, 'button', 'ag-cm-btn-ok', copy.approveBtn), noBtn = mk(doc, 'button', 'ag-cm-btn-no', copy.rejectBtn);
-          okBtn.type = noBtn.type = 'button';
-          okBtn.addEventListener('click', () => { okBtn.disabled = true; onApprove(ev, true); });
-          noBtn.addEventListener('click', () => { noBtn.disabled = true; onApprove(ev, false); });
-          acts.appendChild(okBtn); acts.appendChild(noBtn); card.appendChild(acts);
+          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), okB = mk(doc, 'button', 'ag-cm-btn-ok', copy.approveBtn), noB = mk(doc, 'button', 'ag-cm-btn-no', copy.rejectBtn);
+          okB.type = noB.type = 'button';
+          okB.addEventListener('click', () => { okB.disabled = true; onApprove(ev, true); });
+          noB.addEventListener('click', () => { noB.disabled = true; onApprove(ev, false); });
+          acts.appendChild(okB); acts.appendChild(noB); card.appendChild(acts);
         } else if (ev.status === 'applied' && ev.undoId && !ev.undone && typeof onUndo === 'function') {
-          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), undoBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.undoBtn);
-          undoBtn.type = 'button'; undoBtn.addEventListener('click', () => onUndo(ev));
-          acts.appendChild(undoBtn); card.appendChild(acts);
+          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), ub = mk(doc, 'button', 'ag-cm-icon-btn', copy.undoBtn);
+          ub.type = 'button'; ub.addEventListener('click', () => onUndo(ev, ownerMsg));
+          acts.appendChild(ub); card.appendChild(acts);
         }
         wrap.appendChild(card);
       } else {
@@ -324,8 +261,7 @@
     if (!el || el.hidden === true || el.isConnected === false) return false;
     const st = el.style;
     if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
-    if (el.closest?.('[hidden], .hidden')) return false;
-    return typeof el.checkVisibility !== 'function' || el.checkVisibility();
+    return !el.closest?.('[hidden], .hidden') && (typeof el.checkVisibility !== 'function' || el.checkVisibility());
   }
 
   const isExcluded = (el) => Boolean(el?.closest?.(EXCLUDED_PANE_SEL));
@@ -341,7 +277,7 @@
       if (tag === 'BR') return '\n';
       let acc = '';
       if (n.firstChild) { for (let c = n.firstChild; c; c = c.nextSibling) acc += walk(c); }
-      else if (Array.isArray(n.children) && n.children.length) { for (let i = 0; i < n.children.length; i++) acc += walk(n.children[i]); }
+      else if (Array.isArray(n.children) && n.children.length) { for (const ch of n.children) acc += walk(ch); }
       else if (typeof n.textContent === 'string') acc = n.textContent;
       if (tag === 'PRE' || tag === 'CODE') return tag === 'PRE' ? `\n\`\`\`\n${acc.trim()}\n\`\`\`\n` : acc;
       return /^(?:P|DIV|LI|H[1-6]|BLOCKQUOTE|SECTION|ARTICLE)$/.test(tag) ? `${acc}\n` : acc;
@@ -363,58 +299,49 @@
   function findActiveCascadeIdAndWorkspace(doc, win, activeView) {
     let cascadeId = '';
     if (activeView) {
-      const host = activeView.getAttribute?.('data-cascade-id') ? activeView : activeView.closest?.('[data-cascade-id]');
-      if (host) cascadeId = String(host.getAttribute?.('data-cascade-id') || '').trim();
+      const h = activeView.getAttribute?.('data-cascade-id') ? activeView : activeView.closest?.('[data-cascade-id]');
+      if (h) cascadeId = String(h.getAttribute?.('data-cascade-id') || '').trim();
     }
     if (!cascadeId) { const m = UUID_RE.exec(String(win?.location?.href || '')); if (m) cascadeId = m[0]; }
     if (!cascadeId && doc?.querySelectorAll) {
-      const rows = doc.querySelectorAll('[data-testid="conversation-row-sidebar"]');
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i];
+      for (const r of doc.querySelectorAll('[data-testid="conversation-row-sidebar"]')) {
         if (r.getAttribute?.('aria-selected') === 'true' || r.getAttribute?.('data-active') === 'true' || r.getAttribute?.('data-selected') === 'true') {
           cascadeId = String(r.getAttribute?.('data-cascade-id') || '').trim();
           if (cascadeId) break;
         }
       }
     }
-    const cacheKey = cascadeId || '__default__';
-    if (_cachedFiberWsByCascade.has(cacheKey)) return { cascadeId, candidateWorkspace: _cachedFiberWsByCascade.get(cacheKey) || '' };
-    let candidateWorkspace = '';
+    const ck = cascadeId || '__default__';
+    if (_cachedFiberWsByCascade.has(ck)) return { cascadeId, candidateWorkspace: _cachedFiberWsByCascade.get(ck) || '' };
+    let ws = '';
     try {
       const rootEl = doc?.getElementById?.('root');
       if (rootEl && !_cachedFiberKey) _cachedFiberKey = Object.keys(rootEl).find((k) => k.startsWith('__reactFiber$')) || '';
-      let cur = rootEl && _cachedFiberKey ? rootEl[_cachedFiberKey] : null;
-      for (let step = 0; cur && step < 18 && !candidateWorkspace; step++) {
-        const val = cur.memoizedProps?.value, summaries = val?.store?.getState?.()?.trajectorySummaries?.summaries;
-        if (summaries) {
-          const ts = (cascadeId && summaries[cascadeId]) || Object.values(summaries)[0];
-          const wl = ts?.workspaces || ts?.workspaceUris || [];
+      for (let step = 0, cur = rootEl && _cachedFiberKey ? rootEl[_cachedFiberKey] : null; cur && step < 18 && !ws; step++, cur = cur.sibling || cur.child) {
+        const val = cur.memoizedProps?.value, sums = val?.store?.getState?.()?.trajectorySummaries?.summaries;
+        if (sums) {
+          const ts = (cascadeId && sums[cascadeId]) || Object.values(sums)[0], wl = ts?.workspaces || ts?.workspaceUris || [];
           if (Array.isArray(wl) && wl.length) {
-            const f = wl[0], uri = typeof f === 'string' ? f : f?.workspaceFolderAbsoluteUri || f?.uri || '';
-            if (uri.startsWith('file://')) candidateWorkspace = decodeURIComponent(uri.replace(/^file:\/\//i, ''));
+            const f = wl[0], u = typeof f === 'string' ? f : f?.workspaceFolderAbsoluteUri || f?.uri || '';
+            if (u.startsWith('file://')) ws = decodeURIComponent(u.replace(/^file:\/\//i, ''));
           }
         }
         const ps = val?.core?.projectManagementService?.projectsStateProvider?.getState?.();
-        if (!candidateWorkspace && Array.isArray(ps) && ps.length) {
-          const p0 = ps.find((p) => p?.active) || ps[0], pUri = p0?.uri || p0?.path || p0?.rootUri || '';
-          if (typeof pUri === 'string' && pUri.trim()) candidateWorkspace = decodeURIComponent(pUri.replace(/^file:\/\//i, ''));
+        if (!ws && Array.isArray(ps) && ps.length) {
+          const p0 = ps.find((p) => p?.active) || ps[0], u = p0?.uri || p0?.path || p0?.rootUri || '';
+          if (typeof u === 'string' && u.trim()) ws = decodeURIComponent(u.replace(/^file:\/\//i, ''));
         }
-        cur = cur.sibling || cur.child;
       }
     } catch {}
-    if (candidateWorkspace) {
-      if (_cachedFiberWsByCascade.size > 24) _cachedFiberWsByCascade.clear();
-      _cachedFiberWsByCascade.set(cacheKey, candidateWorkspace);
-    }
-    return { cascadeId, candidateWorkspace };
+    if (ws) { if (_cachedFiberWsByCascade.size > 24) _cachedFiberWsByCascade.clear(); _cachedFiberWsByCascade.set(ck, ws); }
+    return { cascadeId, candidateWorkspace: ws };
   }
 
   function probeHostConversationMeta(doc, win) {
     const windowTitle = String(doc?.title || ''), href = String(win?.location?.href || ''), now = Date.now();
     if (_metaCache.value && now - _metaCache.ts < 1500 && _metaCache.title === windowTitle && _metaCache.href === href) return _metaCache.value;
-    const activeView = findActiveConversationView(doc);
-    const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, activeView);
-    const nodes = activeView?.querySelectorAll?.('[data-testid="user-message-content"], [data-testid="agent-response"]');
+    const v = findActiveConversationView(doc), { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, v);
+    const nodes = v?.querySelectorAll?.('[data-testid="user-message-content"], [data-testid="agent-response"]');
     const res = { cascadeId, candidateWorkspace, windowTitle, turnCount: Math.min(20, nodes ? nodes.length : 0) };
     _metaCache = { ts: now, title: windowTitle, href, value: res };
     return res;
@@ -422,17 +349,14 @@
 
   function extractMainConversationSnapshot(doc, win, maxTurns = 8) {
     const windowTitle = String(doc?.title || '');
-    if (!doc || typeof doc.querySelectorAll !== 'function') return { cascadeId: '', candidateWorkspace: '', windowTitle, turns: [] };
-    const activeView = findActiveConversationView(doc);
-    const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, activeView);
-    if (!activeView || maxTurns <= 0) return { cascadeId, candidateWorkspace, windowTitle, turns: [] };
+    if (!doc?.querySelectorAll) return { cascadeId: '', candidateWorkspace: '', windowTitle, turns: [] };
+    const v = findActiveConversationView(doc), { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, v);
+    if (!v || maxTurns <= 0) return { cascadeId, candidateWorkspace, windowTitle, turns: [] };
     const q = '[data-testid="user-message-content"],[data-testid="user-message-bubble"],[data-testid="planner-response-text"],[data-testid="agent-response"]';
-    const rawNodes = Array.from(activeView.querySelectorAll(q)).slice(-Math.max(12, maxTurns * 3 + 6)).filter((el) => !isExcluded(el));
-    const leafNodes = rawNodes.filter((n) => !rawNodes.some((o) => o !== n && n.contains?.(o)));
-    const turns = [];
-    for (const el of leafNodes) {
-      const role = String(el.getAttribute?.('data-testid') || '').startsWith('user-') ? 'user' : 'assistant';
-      const content = extractCleanText(el);
+    const raw = Array.from(v.querySelectorAll(q)).slice(-Math.max(12, maxTurns * 3 + 6)).filter((el) => !isExcluded(el));
+    const leaf = raw.filter((n) => !raw.some((o) => o !== n && n.contains?.(o))), turns = [];
+    for (const el of leaf) {
+      const role = String(el.getAttribute?.('data-testid') || '').startsWith('user-') ? 'user' : 'assistant', content = extractCleanText(el);
       if (!content) continue;
       const prev = turns[turns.length - 1];
       if (prev && prev.role === role) prev.content = `${prev.content}\n\n${content}`.slice(-3200);
@@ -455,81 +379,64 @@
   function injectIntoHostComposer(doc, win, text, autoSubmit = false) {
     if (!doc || !text) return false;
     const cands = doc.querySelectorAll?.('.surface-composer [data-lexical-editor="true"], .surface-composer [contenteditable="true"], [data-testid="agent-input-box"] [contenteditable="true"], .surface-composer textarea') || [];
-    let editor = null;
-    for (let i = 0; i < cands.length; i++) if (!isExcluded(cands[i]) && isVisible(cands[i])) { editor = cands[i]; break; }
-    if (!editor) return false;
-    const maybeSubmit = () => {
+    let ed = null;
+    for (let i = 0; i < cands.length; i++) if (!isExcluded(cands[i]) && isVisible(cands[i])) { ed = cands[i]; break; }
+    if (!ed) return false;
+    const submit = () => {
       if (!autoSubmit) return;
       setTimeout(() => {
         try {
-          const scope = editor.closest?.('.surface-composer') || doc;
-          const sendBtn = scope.querySelector?.('[data-testid="send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="发送"]');
-          if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true') sendBtn.click?.();
+          const btn = (ed.closest?.('.surface-composer') || doc).querySelector?.('[data-testid="send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="发送"]');
+          if (btn && !btn.disabled && btn.getAttribute?.('aria-disabled') !== 'true') btn.click?.();
         } catch {}
       }, 45);
     };
-    try { editor.focus?.(); } catch {}
-    if (typeof editor.value === 'string' && editor.tagName === 'TEXTAREA') {
-      editor.value = editor.value ? `${editor.value}\n\n${text}` : text;
-      try { editor.dispatchEvent(new (win?.Event || Event)('input', { bubbles: true })); } catch {}
-      maybeSubmit(); return true;
+    try { ed.focus?.(); } catch {}
+    if (typeof ed.value === 'string' && ed.tagName === 'TEXTAREA') {
+      ed.value = ed.value ? `${ed.value}\n\n${text}` : text;
+      try { ed.dispatchEvent(new (win?.Event || Event)('input', { bubbles: true })); } catch {}
+      submit(); return true;
     }
     try {
-      const lex = editor.__lexicalEditor;
-      if (lex?._commands && typeof lex._commands.keys === 'function' && typeof lex.dispatchCommand === 'function') {
+      const lex = ed.__lexicalEditor;
+      if (lex?._commands?.keys && typeof lex.dispatchCommand === 'function') {
         try { lex.focus?.(); } catch {}
-        for (const k of lex._commands.keys()) if (k?.type === 'CONTROLLED_TEXT_INSERTION_COMMAND') { lex.dispatchCommand(k, text); maybeSubmit(); return true; }
+        for (const k of lex._commands.keys()) if (k?.type === 'CONTROLLED_TEXT_INSERTION_COMMAND') { lex.dispatchCommand(k, text); submit(); return true; }
       }
     } catch {}
-    try { if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)) { maybeSubmit(); return true; } } catch {}
+    try { if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)) { submit(); return true; } } catch {}
     try {
-      editor.textContent = text;
+      ed.textContent = text;
       const Ev = win?.InputEvent || win?.Event;
-      if (typeof Ev === 'function') editor.dispatchEvent(new Ev('input', { bubbles: true, data: text, inputType: 'insertText' }));
-      maybeSubmit(); return true;
+      if (typeof Ev === 'function') ed.dispatchEvent(new Ev('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      submit(); return true;
     } catch { return false; }
   }
 
   function upsertMessageCard(doc, existingCard, msg, copy, callbacks = {}) {
     const card = existingCard || mk(doc, 'div', 'ag-cm-msg');
     card.setAttribute('data-role', msg.role);
-
     if (msg.role === 'user') {
       card.replaceChildren();
-      if (Array.isArray(msg.images) && msg.images.length > 0) {
-        const imgBar = mk(doc, 'div', 'ag-cm-img-bar');
-        for (const im of msg.images) {
-          const thumb = mk(doc, 'img', 'ag-cm-img-thumb');
-          thumb.src = im.dataUrl || `data:${im.mimeType};base64,${im.data}`;
-          imgBar.appendChild(thumb);
-        }
-        card.appendChild(imgBar);
+      if (Array.isArray(msg.images) && msg.images.length) {
+        const bar = mk(doc, 'div', 'ag-cm-img-bar');
+        for (const im of msg.images) { const th = mk(doc, 'img', 'ag-cm-img-thumb'); th.src = im.dataUrl || `data:${im.mimeType};base64,${im.data}`; bar.appendChild(th); }
+        card.appendChild(bar);
       }
       card.appendChild(mk(doc, 'div', 'ag-cm-text', msg.content || ''));
       if (msg.content && (typeof callbacks.onEditUser === 'function' || G.navigator?.clipboard)) {
         const uActs = mk(doc, 'div', 'ag-cm-u-acts');
         if (typeof callbacks.onEditUser === 'function') {
           const edBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.editBtn || 'Edit');
-          edBtn.type = 'button';
-          edBtn.addEventListener('click', () => callbacks.onEditUser(msg));
-          uActs.appendChild(edBtn);
+          edBtn.type = 'button'; edBtn.addEventListener('click', () => callbacks.onEditUser(msg)); uActs.appendChild(edBtn);
         }
         const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.copy);
         cpBtn.type = 'button';
-        cpBtn.addEventListener('click', () => {
-          try {
-            G.navigator?.clipboard?.writeText?.(msg.content);
-            cpBtn.textContent = copy.copied;
-            setTimeout(() => { cpBtn.textContent = copy.copy; }, 1200);
-          } catch {}
-        });
-        uActs.appendChild(cpBtn);
-        card.appendChild(uActs);
+        cpBtn.addEventListener('click', () => { try { G.navigator?.clipboard?.writeText?.(msg.content); cpBtn.textContent = copy.copied; setTimeout(() => { cpBtn.textContent = copy.copy; }, 1200); } catch {} });
+        uActs.appendChild(cpBtn); card.appendChild(uActs);
       }
       return card;
     }
-
-    // Incremental in-place DOM patching for assistant messages
     if (!card.__slots) {
       const meta = mk(doc, 'div', 'ag-cm-msg-meta'), thinkDet = mk(doc, 'details', 'ag-cm-think');
       thinkDet.hidden = true; thinkDet.addEventListener('toggle', () => { thinkDet.__userToggled = true; });
@@ -542,9 +449,19 @@
 
     const s = card.__slots;
     const effTag = msg.effort ? ` · ${copy.effLabels[msg.effort] || msg.effort}` : '';
-    s.meta.replaceChildren();
-    s.meta.appendChild(mk(doc, 'span', '', `${msg.modelLabel || 'Assistant'}${effTag}`));
-    if (msg.latencyMs) s.meta.appendChild(mk(doc, 'span', '', `${msg.latencyMs}ms`));
+    const fmtTok = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+    const u = msg.usage;
+    const uStr = u && (u.inputTokens || u.outputTokens)
+      ? `${fmtTok(u.inputTokens || 0)}↑${u.cachedTokens ? `(${fmtTok(u.cachedTokens)}⚡)` : ''}/${fmtTok(u.outputTokens || 0)}↓`
+      : '';
+    const rightMeta = [uStr, msg.latencyMs ? `${msg.latencyMs}ms` : ''].filter(Boolean).join(' · ');
+    const metaSig = `${msg.modelLabel || ''}|${effTag}|${rightMeta}`;
+    if (s.meta.__sig !== metaSig) {
+      s.meta.__sig = metaSig;
+      s.meta.replaceChildren();
+      s.meta.appendChild(mk(doc, 'span', '', `${msg.modelLabel || 'Assistant'}${effTag}`));
+      if (rightMeta) s.meta.appendChild(mk(doc, 'span', '', ` ${rightMeta}`));
+    }
 
     if (msg.reasoning) {
       s.thinkDet.hidden = false;
@@ -553,16 +470,28 @@
         ? fmt(copy.thinkingLive || copy.thinking, [rLen])
         : fmt(copy.thinkingDone || copy.thinking, [rLen]);
       if (!s.thinkDet.__userToggled) s.thinkDet.open = Boolean(msg.streaming && !msg.content);
-      if (s.thinkBody.textContent !== msg.reasoning) s.thinkBody.textContent = msg.reasoning;
+      const prevR = s.thinkBody.__raw || '';
+      if (prevR !== msg.reasoning) {
+        const tn = s.thinkBody.firstChild;
+        if (prevR && msg.reasoning.startsWith(prevR) && tn && typeof tn.appendData === 'function') {
+          tn.appendData(msg.reasoning.slice(prevR.length));
+        } else if (typeof doc.createTextNode === 'function' && typeof s.thinkBody.replaceChildren === 'function') {
+          s.thinkBody.replaceChildren(doc.createTextNode(msg.reasoning));
+        } else {
+          s.thinkBody.textContent = msg.reasoning;
+        }
+        s.thinkBody.__raw = msg.reasoning;
+      }
     } else {
       s.thinkDet.hidden = true;
     }
 
-    const toolsSig = JSON.stringify(msg.toolEvents || []);
+    const evArr = Array.isArray(msg.toolEvents) ? msg.toolEvents : [];
+    const toolsSig = `${msg.__toolsVer || 0}:${evArr.length}:${evArr.map((e) => `${e.id || e.name}:${e.status}:${e.undone ? 1 : 0}:${e.approvalId || ''}:${(e.diffText || '').length}:${(e.outputPreview || '').length}`).join(',')}`;
     if (s.toolsSlot.__sig !== toolsSig) {
       s.toolsSlot.__sig = toolsSig;
       s.toolsSlot.replaceChildren();
-      if (msg.toolEvents?.length) renderToolEvents(doc, s.toolsSlot, msg.toolEvents, copy, callbacks);
+      if (evArr.length) renderToolEvents(doc, s.toolsSlot, evArr, copy, callbacks, msg);
     }
 
     const dispText = msg.content || (msg.streaming ? '...' : '');

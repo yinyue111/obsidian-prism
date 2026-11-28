@@ -7,10 +7,14 @@ import { verifyOutboundUrlSafety } from '../../src/security/net-guard.mjs';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 import {
   normalizeBaseUrl,
-  normalizeReasoningEffort,
   MAX_CHAT_MESSAGES,
   MAX_CHAT_CONTENT_LEN,
 } from './providers-catalog.mjs';
+import {
+  buildProtocolPayload,
+  extractChunkUsage,
+  mergeStreamUsage,
+} from './protocol-payloads.mjs';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 20000;
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 90000;
@@ -19,9 +23,6 @@ const DEFAULT_MAX_TOTAL_TIMEOUT_MS = 900000;
 const MAX_IMAGES_PER_MESSAGE = 4;
 const MAX_IMAGE_BASE64_LEN = 3600000; // ~2.6 MB binary
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-
-const ANTHROPIC_THINK_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 31999, max: 56000 };
-const GEMINI_THINK_BUDGETS = { off: 0, low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 };
 
 function createTimeoutController(timeoutMs, externalSignal = null) {
   const ac = new AbortController();
@@ -228,185 +229,6 @@ async function consumeLineStream(body, onLine) {
   }
 }
 
-function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, tools, effort, opts = {}) {
-  const hasTools = Array.isArray(tools) && tools.length > 0;
-  const normEffort = effort ? normalizeReasoningEffort(effort, 'off') : null;
-
-  if (protocol === 'anthropic-messages') {
-    const chatMsgs = [];
-    const sysParts = system ? [system] : [];
-    let hasUnsignedToolTurn = false;
-    for (const m of messages) {
-      if (m.role === 'system') {
-        sysParts.push(m.content);
-      } else if (m.role === 'assistant' && m.toolCalls?.length) {
-        const blocks = [];
-        const signedThinking = (m.thinkingBlocks || []).filter(
-          (b) => (b.type === 'thinking' && b.thinking && b.signature) || (b.type === 'redacted_thinking' && b.data)
-        );
-        if (signedThinking.length > 0) blocks.push(...signedThinking);
-        else hasUnsignedToolTurn = true;
-        if (m.content) blocks.push({ type: 'text', text: m.content });
-        for (const tc of m.toolCalls) blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args || {} });
-        chatMsgs.push({ role: 'assistant', content: blocks });
-      } else if (m.role === 'tool') {
-        const trBlock = { type: 'tool_result', tool_use_id: m.toolCallId, content: m.content || '' };
-        const prev = chatMsgs[chatMsgs.length - 1];
-        if (prev && prev.role === 'user' && Array.isArray(prev.content)) prev.content.push(trBlock);
-        else chatMsgs.push({ role: 'user', content: [trBlock] });
-      } else if (m.role === 'user' && m.images?.length) {
-        const blocks = m.images.map((img) => ({
-          type: 'image',
-          source: { type: 'base64', media_type: img.mimeType, data: img.data },
-        }));
-        if (m.content) blocks.push({ type: 'text', text: m.content });
-        chatMsgs.push({ role: 'user', content: blocks });
-      } else {
-        chatMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
-      }
-    }
-    if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
-    // Anthropic rejects enabling thinking on a tool continuation if an earlier assistant tool_use lacked a signed thinking block
-    const thinkBudget = !hasUnsignedToolTurn && normEffort && normEffort !== 'off' ? ANTHROPIC_THINK_BUDGETS[normEffort] : 0;
-    const effectiveMaxTokens = thinkBudget > 0 ? Math.max(maxTokens, thinkBudget + 8000) : maxTokens;
-    const bodyObj = { model: modelId, max_tokens: effectiveMaxTokens, messages: chatMsgs, stream: true };
-    if (thinkBudget > 0) bodyObj.thinking = { type: 'enabled', budget_tokens: thinkBudget };
-    const sysJoined = sysParts.join('\n\n');
-    if (sysJoined) {
-      bodyObj.system =
-        sysJoined.length >= 1024
-          ? [{ type: 'text', text: sysJoined, cache_control: { type: 'ephemeral' } }]
-          : sysJoined;
-    }
-    if (hasTools) {
-      const enableToolCache = sysJoined.length >= 1024 || tools.length >= 4;
-      bodyObj.tools = tools.map((t, idx) => {
-        const item = { name: t.name, description: t.description, input_schema: t.parameters };
-        if (enableToolCache && idx === tools.length - 1) item.cache_control = { type: 'ephemeral' };
-        return item;
-      });
-    }
-    return { endpoint: `${baseUrl}/messages`, bodyObj };
-  }
-
-  if (protocol === 'google-gemini') {
-    const cleanModel = encodeURIComponent(modelId.replace(/^models\//, ''));
-    const contents = [];
-    const sysParts = system ? [system] : [];
-    for (const m of messages) {
-      if (m.role === 'system') sysParts.push(m.content);
-      else if (m.role === 'assistant' && m.toolCalls?.length) {
-        const parts = [];
-        if (m.content) parts.push({ text: m.content });
-        for (const tc of m.toolCalls) {
-          const fcPart = { functionCall: { name: tc.name, args: tc.args || {} } };
-          if (tc.thoughtSignature) fcPart.thoughtSignature = tc.thoughtSignature;
-          parts.push(fcPart);
-        }
-        contents.push({ role: 'model', parts });
-      } else if (m.role === 'tool') {
-        const frPart = { functionResponse: { name: m.toolName || 'tool', response: { result: m.content || '' } } };
-        const prev = contents[contents.length - 1];
-        if (prev && prev.role === 'user' && Array.isArray(prev.parts) && prev.parts[0]?.functionResponse) prev.parts.push(frPart);
-        else contents.push({ role: 'user', parts: [frPart] });
-      } else if (m.role === 'user' && m.images?.length) {
-        const parts = m.images.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.data } }));
-        if (m.content) parts.push({ text: m.content });
-        contents.push({ role: 'user', parts });
-      } else {
-        contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
-      }
-    }
-    const gemBudget = normEffort && GEMINI_THINK_BUDGETS[normEffort] !== undefined ? GEMINI_THINK_BUDGETS[normEffort] : undefined;
-    const gemMaxTokens = gemBudget && gemBudget > 0 && maxTokens > 512 ? Math.max(maxTokens, gemBudget + 8192) : maxTokens;
-    const generationConfig = { maxOutputTokens: gemMaxTokens };
-    if (gemBudget !== undefined) {
-      generationConfig.thinkingConfig = { thinkingBudget: gemBudget };
-    }
-    const bodyObj = { contents, generationConfig };
-    if (sysParts.length > 0) bodyObj.systemInstruction = { parts: [{ text: sysParts.join('\n\n') }] };
-    if (hasTools) {
-      bodyObj.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }];
-    }
-    return { endpoint: `${baseUrl}/models/${cleanModel}:streamGenerateContent?alt=sse`, bodyObj };
-  }
-
-  if (protocol === 'ollama') {
-    const ollamaMsgs = [];
-    if (system) ollamaMsgs.push({ role: 'system', content: system });
-    for (const m of messages) {
-      if (m.role === 'assistant' && m.toolCalls?.length) {
-        ollamaMsgs.push({
-          role: 'assistant',
-          content: m.content || '',
-          tool_calls: m.toolCalls.map((tc) => ({ function: { name: tc.name, arguments: tc.args || {} } })),
-        });
-      } else if (m.role === 'tool') {
-        ollamaMsgs.push({ role: 'tool', content: m.content || '', name: m.toolName || '' });
-      } else {
-        const msgObj = { role: m.role, content: m.content || '' };
-        if (m.images?.length) msgObj.images = m.images.map((img) => img.data);
-        ollamaMsgs.push(msgObj);
-      }
-    }
-    const bodyObj = { model: modelId, messages: ollamaMsgs, stream: true, options: { num_predict: maxTokens } };
-    if (normEffort) bodyObj.think = normEffort !== 'off';
-    if (hasTools) {
-      bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
-    }
-    return { endpoint: `${baseUrl}/api/chat`, bodyObj };
-  }
-
-  // Default: openai-completions
-  const oaiMsgs = [];
-  if (system) oaiMsgs.push({ role: 'system', content: system });
-  for (const m of messages) {
-    if (m.role === 'assistant' && m.toolCalls?.length) {
-      oaiMsgs.push({
-        role: 'assistant',
-        content: m.content || null,
-        tool_calls: m.toolCalls.map((tc) => ({
-          id: tc.id,
-          type: 'function',
-          function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
-        })),
-      });
-    } else if (m.role === 'tool') {
-      oaiMsgs.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content || '' });
-    } else if (m.role === 'user' && m.images?.length) {
-      const parts = [];
-      if (m.content) parts.push({ type: 'text', text: m.content });
-      for (const img of m.images) {
-        parts.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.data}` } });
-      }
-      oaiMsgs.push({ role: 'user', content: parts });
-    } else {
-      oaiMsgs.push({ role: m.role, content: m.content });
-    }
-  }
-  const isOfficialOpenAiReasoning =
-    opts.useMaxCompletionTokens !== undefined
-      ? opts.useMaxCompletionTokens
-      : /api\.openai\.com/i.test(baseUrl) && /^(?:o[134]|gpt-[56]|codex)/i.test(modelId);
-  let effOaiMaxTokens = maxTokens;
-  if (!isOfficialOpenAiReasoning && maxTokens > 512 && normEffort && normEffort !== 'off') {
-    if (normEffort === 'max') effOaiMaxTokens = Math.max(maxTokens, 64000);
-    else if (normEffort === 'xhigh') effOaiMaxTokens = Math.max(maxTokens, 40960);
-    else if (normEffort === 'high' && /claude/i.test(modelId)) effOaiMaxTokens = Math.max(maxTokens, 24576);
-  }
-  const bodyObj = { model: modelId, messages: oaiMsgs, stream: true };
-  if (isOfficialOpenAiReasoning) bodyObj.max_completion_tokens = effOaiMaxTokens;
-  else bodyObj.max_tokens = effOaiMaxTokens;
-
-  if (normEffort && normEffort !== 'off') {
-    bodyObj.reasoning_effort = normEffort;
-  }
-  if (hasTools) {
-    bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
-  }
-  return { endpoint: `${baseUrl}/chat/completions`, bodyObj };
-}
-
 export async function fetchProviderModels(entry, opts = {}) {
   const protocol = entry.protocol || 'openai-completions';
   const baseUrl = normalizeBaseUrl(entry.baseUrl, protocol);
@@ -459,7 +281,9 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   const maxTokens = Number(opts.maxOutputTokens ?? entry.maxOutputTokens ?? 32000) || 32000;
   const requestedEffort = opts.reasoningEffort !== undefined ? opts.reasoningEffort : entry.reasoningEffort;
 
-  const firstBuild = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, requestedEffort);
+  const firstBuild = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, requestedEffort, {
+    toolChoice: opts.toolChoice,
+  });
   await verifyOutboundUrlSafety(firstBuild.endpoint, { dnsLookup: opts.dnsLookup, skipDnsLookup: Boolean(opts.skipDnsLookup) });
 
   const headers = {
@@ -483,6 +307,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   let fullReasoning = '';
   let sawTerminal = false;
   let finishReason = '';
+  let streamUsage = null;
   const toolCallAccum = new Map();
   const thinkingBlockAccum = new Map();
 
@@ -523,6 +348,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   try {
     let curEffort = requestedEffort;
     let useMaxComp = firstBuild.bodyObj.max_completion_tokens !== undefined;
+    let omitToolChoice = false;
     let activeBody = firstBuild.bodyObj;
     let res = await fetchImpl(firstBuild.endpoint, {
       method: 'POST',
@@ -532,12 +358,16 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       signal: tc.signal,
     });
 
-    // Adaptive HTTP 400 fallback: handles max_tokens<->max_completion_tokens swap & max->xhigh->high->off downgrade
+    // Adaptive HTTP 400 fallback: handles max_tokens<->max_completion_tokens swap, tool_choice fallback & max->xhigh->high->off downgrade
     for (let retry = 0; !res.ok && res.status === 400 && retry < 5; retry++) {
       const errTxt = await readErrorSnippet(res);
       let changed = false;
       if (protocol === 'openai-completions' && /max_tokens|max_completion_tokens/i.test(errTxt)) {
         useMaxComp = !useMaxComp;
+        changed = true;
+      }
+      if (!omitToolChoice && opts.toolChoice === 'none' && /tool_choice|toolConfig|functionCallingConfig|tools/i.test(errTxt)) {
+        omitToolChoice = true;
         changed = true;
       }
       if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|effort|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) && curEffort && curEffort !== 'off') {
@@ -547,6 +377,8 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       if (!changed) throw new Error(`HTTP ${res.status}: ${errTxt}`);
       const rebuilt = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, curEffort, {
         useMaxCompletionTokens: useMaxComp,
+        toolChoice: opts.toolChoice,
+        omitToolChoice,
       });
       activeBody = rebuilt.bodyObj;
       res = await fetchImpl(rebuilt.endpoint, {
@@ -568,6 +400,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       const json = await res.json();
       tc.touchData();
       sawTerminal = true;
+      streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, json));
       finishReason = String(
         json?.stop_reason || json?.candidates?.[0]?.finishReason || json?.choices?.[0]?.finish_reason || ''
       );
@@ -622,6 +455,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         let obj;
         try { obj = JSON.parse(trimmed); } catch { return; }
         tc.touchData();
+        streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, obj));
         if (obj?.error) throw new Error(sanitizeSecretText(String(obj.error)));
         if (obj?.done) {
           sawTerminal = true;
@@ -655,6 +489,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         let obj;
         try { obj = JSON.parse(dataStr); } catch { return; }
         tc.touchData();
+        streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, obj));
         if (obj?.error) {
           const msg = obj.error?.message || (typeof obj.error === 'string' ? obj.error : 'Stream error');
           throw new Error(sanitizeSecretText(String(msg)));
@@ -779,6 +614,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       finishReason,
       truncated: Boolean((!isJsonNonStream && !sawTerminal) || truncatedByLength),
       latencyMs: Math.max(1, Date.now() - t0),
+      usage: streamUsage || undefined,
       modelId,
       protocol,
     };

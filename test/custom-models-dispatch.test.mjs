@@ -328,10 +328,68 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
       waitTimeoutMs: 15,
     });
     assert.equal(toCancel.asyncPending, true);
+    // Empty cancelStream({}) must NOT kill background dispatched tasks unless all:true
+    assert.deepEqual(slowSvc.cancelStream({}), { ok: true, cancelled: 0 });
+    const stillRunning = await slowSvc.handleAction('get-dispatched-task', { taskId: toCancel.taskId, waitMs: 5 });
+    assert.equal(stillRunning.asyncPending, true, 'Empty cancelStream({}) must not abort dispatched background tasks');
+
     const cancelledRes = await slowSvc.handleAction('cancel-dispatched-task', { taskId: toCancel.taskId });
     assert.equal(cancelledRes.cancelled, true);
     const afterCancel = await slowSvc.handleAction('get-dispatched-task', { taskId: toCancel.taskId, waitMs: 10 });
     assert.equal(afterCancel.status, 'cancelled');
+
+    // 8) Max tool steps auto-triggers final synthesis turn (toolChoice="none") + usage accumulation + incremental block-prefix DOM preservation
+    let synthSawToolChoiceNone = false;
+    const synthLoopRes = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Audit files with small step cap' }],
+      workspaceRoot: wsDir,
+      homeDir: homeTmp,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      maxToolSteps: 2,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const b = JSON.parse(init.body);
+        if (b.tool_choice === 'none') {
+          synthSawToolChoiceNone = true;
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"Final synthesized audit report."}}],"usage":{"prompt_tokens":1200,"completion_tokens":300,"prompt_tokens_details":{"cached_tokens":800}}}',
+            'data: [DONE]',
+          ]);
+        }
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_rd","function":{"name":"list_workspace_files","arguments":"{}"}}]}}],"usage":{"prompt_tokens":500,"completion_tokens":80}}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+    assert.equal(synthSawToolChoiceNone, true, 'Exhausting maxToolSteps must trigger final synthesis call with tool_choice="none"');
+    assert.equal(synthLoopRes.stopReason, 'max_tool_steps');
+    assert.match(synthLoopRes.content, /Final synthesized audit report/);
+    assert.equal(synthLoopRes.usage?.inputTokens, 2200);
+    assert.equal(synthLoopRes.usage?.outputTokens, 460);
+    assert.equal(synthLoopRes.usage?.cachedTokens, 800);
+
+    // Verify incremental Markdown block-prefix reuse keeps completed blocks untouched & applyWireChunkToMsg reconstructs deltas
+    const mkDom = (_d, tag, cls, txt) => ({
+      tag, cls: cls || '', txt: txt ?? '', style: {}, attrs: {}, children: [],
+      setAttribute(k, v) { this.attrs[k] = v; },
+      appendChild(c) { this.children.push(c); return c; },
+      replaceChildren() { this.children = []; },
+    });
+    const dStub = { createTextNode: (t) => ({ tag: '#text', txt: t }) };
+    const incBox = mkDom(dStub, 'div', 'box');
+    const cpStrs = { copy: 'Copy', copied: 'Copied', insertCode: 'Insert' };
+    winObj.__agPrismCustomModelsComposerExtras.renderRichMessageContent(dStub, incBox, '## Intro\n\nStreaming tail 1', cpStrs, mkDom);
+    const introNodeRef = incBox.children[0];
+    winObj.__agPrismCustomModelsComposerExtras.renderRichMessageContent(dStub, incBox, '## Intro\n\nStreaming tail 1 and tail 2', cpStrs, mkDom);
+    assert.strictEqual(incBox.children[0], introNodeRef, 'Completed Markdown block before \\n\\n must retain exact DOM node identity across streaming chunks');
+
+    const deltaMsg = { content: 'Hello', reasoning: 'Step 1' };
+    winObj.__agPrismCustomModelsComposerExtras.applyWireChunkToMsg(deltaMsg, { cDelta: ' world!', cOff: 5, rDelta: ' -> Step 2', rOff: 6 });
+    assert.equal(deltaMsg.content, 'Hello world!');
+    assert.equal(deltaMsg.reasoning, 'Step 1 -> Step 2');
   } finally {
     if (bridgeSrv) await bridgeSrv.stop();
     if (prevBridgeEnv === undefined) delete process.env.PRISM_CM_BRIDGE_STATE_PATH;

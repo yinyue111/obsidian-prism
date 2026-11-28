@@ -82,6 +82,7 @@ export const MCP_TOOLS = Object.freeze([
           description: 'Optional relative path/glob allowlist (e.g. ["src/ui/**", "test/ui.test.mjs"]) restricting file mutations.',
         },
         allowTerminal: { type: 'boolean', description: 'Allow running verification shell commands (default true).' },
+        maxToolSteps: { type: 'number', description: 'Optional max tool-calling steps before final synthesis (4 to 40, default 24).' },
       },
       required: ['task', 'workspaceRoot'],
       additionalProperties: false,
@@ -177,8 +178,12 @@ function formatTaskResultMarkdown(r) {
     );
     return lines.join('\n');
   }
+  const usageStr = r.usage && (r.usage.inputTokens || r.usage.outputTokens)
+    ? ` · tokens=${r.usage.inputTokens || 0}in${r.usage.cachedTokens ? `(${r.usage.cachedTokens}cached)` : ''}/${r.usage.outputTokens || 0}out`
+    : '';
+  const stepNote = r.stopReason === 'max_tool_steps' ? ' · synthesized-at-step-cap' : '';
   const lines = [
-    `### [DONE] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms`,
+    `### [DONE] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms${usageStr}${stepNote}`,
   ];
   if (r.changedFiles?.length) {
     lines.push(
@@ -243,9 +248,10 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
       if (method === 'tools/call') {
         const toolName = String(msg.params?.name || '');
         const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
-        const state = service.reloadFromDisk();
 
         if (toolName === 'list_custom_models') {
+          const daemonState = await callWithDaemonPriority('get-state', {});
+          const state = daemonState && Array.isArray(daemonState.models) ? daemonState : service.reloadFromDisk();
           const summary = (state.models || []).map((m) => ({
             id: m.id,
             displayName: m.displayName,
@@ -267,7 +273,10 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         if (toolName === 'ask_custom_model') {
           const res = await callWithDaemonPriority('ask-model', { ...args, maxTotalTimeoutMs: 145000 });
           if (!res || !res.ok) throw new Error(res?.error || 'Consultation failed');
-          const header = `[${res.displayName} (${res.modelId}) · effort=${res.reasoningEffort || 'high'} · ${res.latencyMs}ms]`;
+          const uTag = res.usage && (res.usage.inputTokens || res.usage.outputTokens)
+            ? ` · tokens=${res.usage.inputTokens || 0}in/${res.usage.outputTokens || 0}out`
+            : '';
+          const header = `[${res.displayName} (${res.modelId}) · effort=${res.reasoningEffort || 'high'} · ${res.latencyMs}ms${uTag}]`;
           const thinkBlock = res.reasoning ? `\n<thinking>\n${res.reasoning.trim()}\n</thinking>\n` : '';
           return {
             jsonrpc: '2.0',
@@ -288,13 +297,13 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         }
 
         if (toolName === 'dispatch_coding_task') {
-          const res = await callWithDaemonPriority('dispatch-task', { waitTimeoutMs: 130000, ...args });
+          const res = await callWithDaemonPriority('dispatch-task', { waitTimeoutMs: 110000, ...args });
           if (!res || !res.ok) throw new Error(res?.error || 'Task dispatch failed');
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
         }
 
         if (toolName === 'dispatch_parallel_tasks') {
-          const res = await callWithDaemonPriority('dispatch-parallel', args);
+          const res = await callWithDaemonPriority('dispatch-parallel', { waitTimeoutMs: 115000, ...args });
           if (!res || !Array.isArray(res.results)) throw new Error(res?.error || 'Parallel dispatch failed');
           const report = [
             `## Parallel Multi-Model Dispatch Report (${res.results.filter((x) => x.ok).length}/${res.results.length} succeeded)`,
