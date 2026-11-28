@@ -1950,23 +1950,18 @@ if (hb) dirtyAddedRoots.add(el);
       if (!hasA && !blurTm) return;
       const t = performance.now();
       if (!hasA && blurTm && t - lbr < 400) return;
-      lbr = t;
-      clearWinBlur();
+      lbr = t; clearWinBlur();
       if (typeof document.hasFocus === 'function' && !document.hasFocus()) onWinBlur();
     } catch {}
   };
   function onWinBlur() {
     try {
-      if (splitDragActive) {
-        splitDragActive = false;
-        scheduleResizingEnd();
-      }
+      if (splitDragActive) { splitDragActive = false; scheduleResizingEnd(); }
       if (destroyed || blurTm) return;
       lbr = performance.now();
       blurTm = ST(() => {
         try {
-          blurTm = 0;
-          const h = de();
+          blurTm = 0; const h = de();
           if (!destroyed && (!D.hasFocus || !D.hasFocus()) && ga(h, BLUR_ATTR) !== '1') {
             runGuardedMut(() => sa(h, BLUR_ATTR, '1'));
             try { msRig?.syncPowerState?.(); } catch {}
@@ -1975,29 +1970,9 @@ if (hb) dirtyAddedRoots.add(el);
       }, 1200);
     } catch {}
   }
-  const onWinPointerMove = (ev) => {
-    try {
-      wakeWinBlur();
-      if (isDragSuspendedRoot()) return;
-      prismRimCtl.onPointerMove(ev);
-    } catch {}
-  };
-  const onWinPointerUp = () => {
-    try {
-      if (destroyed || !splitDragActive) return;
-      splitDragActive = false;
-      scheduleResizingEnd();
-    } catch {}
-  };
-
-  const onWinResize = () => {
-    try {
-      if (destroyed) return;
-      prismRimCtl.markDirty();
-      smoothCaretCtl.bumpMetricsEpoch();
-      smoothCaretCtl.queue(false, false, true);
-    } catch {}
-  };
+  const onWinPointerMove = (ev) => { try { wakeWinBlur(); if (!isDragSuspendedRoot()) prismRimCtl.onPointerMove(ev); } catch {} };
+  const onWinPointerUp = () => { try { if (!destroyed && splitDragActive) { splitDragActive = false; scheduleResizingEnd(); } } catch {} };
+  const onWinResize = () => { try { if (!destroyed) { prismRimCtl.markDirty(); smoothCaretCtl.bumpMetricsEpoch(); smoothCaretCtl.queue(false, false, true); } } catch {} };
 
   const onWinStorage = (ev) => {
     try { if (!destroyed && (ev?.key === STORAGE_PRISM_KEY || ev?.key === STORAGE_FILE_CFG_KEY)) { cfg = loadSettings(currentBaseConfig); markAllDirty(); applyRootAttrs(); scheduleSync(); } } catch {}
@@ -2020,8 +1995,7 @@ if (hb) dirtyAddedRoots.add(el);
   };
 
   const SLASH_CMD_RE = /^\/(plan|goal|boost|teamwork|swarm|browser|compact|schedule|grill-me|learn)(?:\s|$)/i;
-  let lastSlashNotifyAt = 0;
-  let lastSlashNotifyCmd = '';
+  let lastSlashNotifyAt = 0, lastSlashNotifyCmd = '';
   const dispatchComposerSubmit = (scopeEl) => {
     const box = cl(scopeEl, `${S_IB}, .surface-composer-card, [data-testid="${T_SQ}"], [data-side-panel-focus-scope="true"]`);
     const ed = (box && qs(box, '[contenteditable="true"], textarea, input')) || scopeEl;
@@ -2034,6 +2008,19 @@ if (hb) dirtyAddedRoots.add(el);
     notifyMascot('send', {});
   };
 
+  const SB_COL_A = 'data-ag-cs-sidebar-collapsed';
+  const isNativeSidebarOpen = () => {
+    const sw = String(qs(D, '[data-testid="sidebar-split"]')?.firstElementChild?.getAttribute?.('style') || '');
+    return !/(?:^|;\s*)width\s*:\s*0(?:px|%)?(?:;|$|\s)/i.test(sw);
+  };
+  const exitSbRail = (ev) => {
+    const h = de();
+    if (!h || ga(h, SB_COL_A) !== '1') return false;
+    bumpResizingPulse(); ra(h, SB_COL_A);
+    if (isNativeSidebarOpen()) { ev?.preventDefault?.(); ev?.stopPropagation?.(); }
+    return true;
+  };
+
   const onWinKeyDown = (ev) => {
     try {
       if (destroyed || !ev) return;
@@ -2043,15 +2030,14 @@ if (hb) dirtyAddedRoots.add(el);
         if (sm && (!sm.getClientRects || sm.getClientRects().length > 0)) return;
         trackActivePaneFromTarget(ev.target, false);
         if (cl(ev.target, '.agy-home')) streamChoreoCtl.triggerHomeLiftoffRippleBurst();
-        convAuraCtl.triggerStart(findConvForTarget(ev.target));
-        dispatchComposerSubmit(ev.target);
-        return;
+        convAuraCtl.triggerStart(findConvForTarget(ev.target)); dispatchComposerSubmit(ev.target); return;
       }
+      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && (ev.key === 'b' || ev.key === 'B') && exitSbRail(ev)) return;
       if (ev.key === '[' && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !isEditableTarget(ev.target) && !cl(ev.target, '[role="dialog"], .monaco-editor, #ag-prism-custom-models-drawer, .ag-cm-backdrop, .ag-cs-ctx-menu')) {
-        const html = de(), k = 'data-ag-cs-sidebar-collapsed';
-        if (!html || cfg.sidebarRestyle === false || ga(html, 'data-ag-pp-open') === '1' || qs(D, '.ag-cm-backdrop, .ag-cs-ctx-menu')) return;
-        bumpResizingPulse();
-        ga(html, k) === '1' ? ra(html, k) : sa(html, k, '1');
+        const h = de();
+        if (!h || cfg.sidebarRestyle === false || ga(h, 'data-ag-pp-open') === '1' || qs(D, '#ag-prism-custom-models-drawer:not([hidden]), .ag-cm-backdrop, .ag-cs-ctx-menu, [role="dialog"]')) return;
+        if (!isNativeSidebarOpen()) { ra(h, SB_COL_A); return; }
+        bumpResizingPulse(); ga(h, SB_COL_A) === '1' ? ra(h, SB_COL_A) : sa(h, SB_COL_A, '1');
       }
     } catch {}
   };
@@ -2062,6 +2048,7 @@ if (hb) dirtyAddedRoots.add(el);
     try {
       if (destroyed || !ev?.target?.closest || isThoughtIsolatedNode(ev.target)) return;
       const t = ev.target;
+      if (cl(t, '[data-testid="sidebar-toggle"], [data-testid="toggle-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="toggle-sidebar-button"]') && exitSbRail(ev)) return;
       const hitPulse = isPulseHostNode(t) ? t : cl(t, PULSE_HOST_SEL) || (isFn(ev.composedPath) ? ev.composedPath().find(isPulseHostNode) : null);
       if (hitPulse) {
         try { W.__agPrismTelemetry?.setActiveBar?.(hitPulse); } catch {}
@@ -2111,7 +2098,9 @@ if (hb) dirtyAddedRoots.add(el);
         if (sbRow) streamChoreoCtl.lockSidebarRowRunningOnPointerDown?.(sbRow);
         if (isSplitResizeHandle(t)) {
           splitDragActive = true;
-          const h = de(); if (h && ga(h, RESIZE_ATTR) !== '1') runGuardedMut(() => sa(h, RESIZE_ATTR, '1'));
+          const h = de();
+          if (h && ga(h, SB_COL_A) === '1' && cl(t, '[data-testid="sidebar-split"]')) ra(h, SB_COL_A);
+          if (h && ga(h, RESIZE_ATTR) !== '1') runGuardedMut(() => sa(h, RESIZE_ATTR, '1'));
           if (resizeEndTm) CT(resizeEndTm); resizeEndTm = ST(() => finishResizing(true), 10000);
         }
         if (isMotionStandardOrUltra()) {
