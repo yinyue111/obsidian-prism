@@ -23,8 +23,8 @@
       latencyMs: m.latencyMs, usage: m.usage, error: m.error,
       toolEvents: Array.isArray(m.toolEvents)
         ? m.toolEvents.slice(-10).map((e) => ({
-            name: e.name, summary: e.summary, relPath: e.relPath, status: e.status,
-            addedLines: e.addedLines, removedLines: e.removedLines,
+            name: e.name, summary: redactVaultTxt(String(e.summary || '').slice(0, 240)), relPath: e.relPath, status: e.status,
+            addedLines: e.addedLines, removedLines: e.removedLines, undoId: e.undoId,
             diffText: e.diffText ? redactVaultTxt(String(e.diffText).slice(0, 3200)) : undefined,
             commandPreview: e.commandPreview ? redactVaultTxt(e.commandPreview) : undefined,
             outputPreview: e.outputPreview ? redactVaultTxt(String(e.outputPreview).slice(0, 500)) : undefined,
@@ -36,7 +36,7 @@
 
   function deriveThreadTitle(msgs) {
     const firstUser = (msgs || []).find((m) => m && m.role === 'user' && String(m.content || '').trim());
-    const raw = String(firstUser?.content || (msgs?.[0]?.content) || 'Session').replace(/\s+/g, ' ').trim();
+    const raw = redactVaultTxt(String(firstUser?.content || (msgs?.[0]?.content) || 'Session')).replace(/\s+/g, ' ').trim();
     return raw.length > 44 ? `${raw.slice(0, 43)}…` : raw;
   }
 
@@ -216,6 +216,8 @@
       doc?.addEventListener?.('pointercancel', finishDrag);
     });
     grip.addEventListener('lostpointercapture', finishDrag);
+    const onWinResize = () => { if (!drawerEl?.hidden && docked) applyLayout(false); };
+    win?.addEventListener?.('resize', onWinResize);
     drawerEl.appendChild(grip);
     applyLayout(false);
 
@@ -230,6 +232,7 @@
       syncVisibility: () => applyLayout(false),
       cleanup() {
         finishDrag();
+        win?.removeEventListener?.('resize', onWinResize);
         if (doc?.body?.style) doc.body.style.marginRight = '';
       },
     };

@@ -648,7 +648,7 @@ export function isToolSummaryTranslatable(text, targetLang = 'zh-CN') {
   if (tl === 'ko') {
     return latinWords >= 2 || (latinWords === 1 && tokens.length > 0 && TOOL_SUMMARY_ACTION_VERB_RE.test(prose)) || cjk >= 3 || kana >= 3;
   }
-  if (tl === 'es' || tl === 'fr' || tl === 'de') {
+  if (tl === 'es' || tl === 'fr' || tl === 'de' || tl === 'tr') {
     return latinWords >= 2 || (latinWords === 1 && tokens.length > 0 && TOOL_SUMMARY_ACTION_VERB_RE.test(prose)) || cjk + kana + hangul >= 2;
   }
   if (latinWords >= 2) return true;
@@ -1119,16 +1119,15 @@ export function resolveSystemProxy(targetUrl, opts = {}) {
 function normalizeProxyRequestHeaders(rawHeaders) {
   const out = {};
   if (!rawHeaders) return out;
-  const entries =
-    typeof rawHeaders.forEach === 'function'
-      ? (() => {
-          const arr = [];
-          rawHeaders.forEach((v, k) => arr.push([k, v]));
-          return arr;
-        })()
-      : Array.isArray(rawHeaders)
-      ? rawHeaders
-      : Object.entries(rawHeaders);
+  const entries = Array.isArray(rawHeaders)
+    ? rawHeaders
+    : typeof rawHeaders.forEach === 'function'
+    ? (() => {
+        const arr = [];
+        rawHeaders.forEach((v, k) => arr.push([k, v]));
+        return arr;
+      })()
+    : Object.entries(rawHeaders);
 
   for (const [k, v] of entries) {
     if (v === undefined || v === null) continue;

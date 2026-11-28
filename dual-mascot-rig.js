@@ -1,5 +1,5 @@
 (function (root, factory) {
-  const api = factory();
+  const api = factory(root);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   } else {
@@ -9,7 +9,7 @@
       window.__agPrismMascotArt = api.mascotArt;
     }
   }
-})(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (G) {
   'use strict';
 
   /**

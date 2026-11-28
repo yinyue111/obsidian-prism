@@ -2243,6 +2243,7 @@
         }
         try { qs(existing, `[data-testid="${K_WP}"]`)?.__agPrismWpUiHandle?.destroy?.(); } catch {}
         try { qs(existing, `[data-testid="${K_SG}"]`)?.__agPrismSgUiHandle?.destroy?.(); } catch {}
+        try { existing.__prismThoughtUiHandle?.destroy?.(); } catch {}
         try { existing.__agMascotStageApi?.dispose?.(); } catch {}
         existing.remove();
       }

@@ -1705,23 +1705,14 @@
 
     function clearBentoSessionSwitchFade(bentoRefs, rt) {
       if (!bentoRefs) return;
-      var clrRaf =
-        (rt && typeof rt.cancelAnimationFrame === 'function' ? rt.cancelAnimationFrame.bind(rt) : null) ||
-        (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null);
-      var clrT =
-        (rt && typeof rt.clearTimeout === 'function' ? rt.clearTimeout.bind(rt) : clearTimeout);
+      var clrRaf = (rt && typeof rt.cancelAnimationFrame === 'function' ? rt.cancelAnimationFrame.bind(rt) : null) || (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null);
+      var clrT = rt && typeof rt.clearTimeout === 'function' ? rt.clearTimeout.bind(rt) : clearTimeout;
       if (bentoRefs._sessionFadeRaf) {
-        if (clrRaf) {
-          try {
-            clrRaf(bentoRefs._sessionFadeRaf);
-          } catch (e) {}
-        }
+        if (clrRaf) { try { clrRaf(bentoRefs._sessionFadeRaf); } catch (e) {} }
         bentoRefs._sessionFadeRaf = 0;
       }
       if (bentoRefs._sessionFadeTimer) {
-        try {
-          clrT(bentoRefs._sessionFadeTimer);
-        } catch (e2) {}
+        try { clrT(bentoRefs._sessionFadeTimer); } catch (e2) {}
         bentoRefs._sessionFadeTimer = 0;
       }
     }
@@ -1730,32 +1721,19 @@
       if (!bentoRefs || isReducedMotion(doc, rt)) return;
       clearBentoSessionSwitchFade(bentoRefs, rt);
       var cards = [bentoRefs.specCard, bentoRefs.telePod];
-      for (var i = 0; i < cards.length; i += 1) {
-        var c = cards[i];
-        if (!c || !c.classList) continue;
-        c.classList.remove('is-session-switching');
-      }
-      var reqRaf =
-        (rt && typeof rt.requestAnimationFrame === 'function' ? rt.requestAnimationFrame.bind(rt) : null) ||
-        (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
-      var setT = (rt && typeof rt.setTimeout === 'function' ? rt.setTimeout.bind(rt) : setTimeout);
+      for (var i = 0; i < cards.length; i += 1) { if (cards[i] && cards[i].classList) cards[i].classList.remove('is-session-switching'); }
+      var reqRaf = (rt && typeof rt.requestAnimationFrame === 'function' ? rt.requestAnimationFrame.bind(rt) : null) || (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
+      var setT = rt && typeof rt.setTimeout === 'function' ? rt.setTimeout.bind(rt) : setTimeout;
       var applySessionFade = function () {
         bentoRefs._sessionFadeRaf = 0;
-        for (var k = 0; k < cards.length; k += 1) {
-          if (cards[k] && cards[k].classList) cards[k].classList.add('is-session-switching');
-        }
+        for (var k = 0; k < cards.length; k += 1) { if (cards[k] && cards[k].classList) cards[k].classList.add('is-session-switching'); }
         bentoRefs._sessionFadeTimer = setT(function () {
           bentoRefs._sessionFadeTimer = 0;
-          for (var j = 0; j < cards.length; j += 1) {
-            if (cards[j] && cards[j].classList) cards[j].classList.remove('is-session-switching');
-          }
+          for (var j = 0; j < cards.length; j += 1) { if (cards[j] && cards[j].classList) cards[j].classList.remove('is-session-switching'); }
         }, 180);
       };
-      if (reqRaf) {
-        bentoRefs._sessionFadeRaf = reqRaf(applySessionFade);
-      } else {
-        applySessionFade();
-      }
+      if (reqRaf) bentoRefs._sessionFadeRaf = reqRaf(applySessionFade);
+      else applySessionFade();
     }
 
     function buildBentoTwinCards(doc, handlers, opts) {
@@ -1806,27 +1784,18 @@
       compactStageBtn.type = 'button';
       var compactModeIcon = buildStageModeIconSvg(doc);
       compactStageBtn.appendChild(compactModeIcon.svg);
-      compactStageBtn.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        if (activeHandlers && typeof activeHandlers.onToggleStageMode === 'function') activeHandlers.onToggleStageMode();
-      });
+      compactStageBtn.addEventListener('click', function (ev) { ev.stopPropagation(); activeHandlers?.onToggleStageMode?.(); });
 
       var compactMuteBtn = mkEl(doc, 'button', 'ag-pp-machined-btn');
       compactMuteBtn.type = 'button';
       compactMuteBtn.setAttribute('data-muted', '0');
       compactMuteBtn.appendChild(buildHudMuteSvg(doc));
-      compactMuteBtn.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        if (activeHandlers && typeof activeHandlers.onToggleMute === 'function') activeHandlers.onToggleMute();
-      });
+      compactMuteBtn.addEventListener('click', function (ev) { ev.stopPropagation(); activeHandlers?.onToggleMute?.(); });
 
       var compactCloseBtn = mkEl(doc, 'button', 'ag-pp-machined-btn');
       compactCloseBtn.type = 'button';
       compactCloseBtn.appendChild(buildHudCloseSvg(doc));
-      compactCloseBtn.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        if (activeHandlers && typeof activeHandlers.onConfirmClose === 'function') activeHandlers.onConfirmClose();
-      });
+      compactCloseBtn.addEventListener('click', function (ev) { ev.stopPropagation(); activeHandlers?.onConfirmClose?.(); });
 
       compactCtrls.appendChild(compactStageBtn);
       compactCtrls.appendChild(compactMuteBtn);
@@ -1840,6 +1809,13 @@
       compactLeft.addEventListener('click', function (ev) {
         ev.stopPropagation();
         if (activeHandlers && typeof activeHandlers.onToggleCompactExpand === 'function') activeHandlers.onToggleCompactExpand();
+      });
+      compactLeft.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (activeHandlers && typeof activeHandlers.onToggleCompactExpand === 'function') activeHandlers.onToggleCompactExpand();
+        }
       });
       compactBar.addEventListener('click', function (ev) {
         ev.stopPropagation();
@@ -2550,6 +2526,16 @@
       }
       if (bentoRefs.compactToggleLbl) {
         bentoRefs.compactToggleLbl.textContent = compactExpanded ? pack.detailsClose : pack.detailsOpen;
+      }
+      if (bentoRefs.compactLeft) {
+        var isNarrowDock = dockTier === 'narrow';
+        bentoRefs.compactLeft.setAttribute('tabindex', isNarrowDock ? '0' : '-1');
+        if (isNarrowDock) {
+          bentoRefs.compactLeft.setAttribute('role', 'button');
+          bentoRefs.compactLeft.setAttribute('aria-expanded', compactExpanded ? 'true' : 'false');
+        } else {
+          bentoRefs.compactLeft.removeAttribute('aria-expanded');
+        }
       }
 
       if (bentoRefs.cardFlipBtn && bentoRefs.cardFlipLabel) {

@@ -81,12 +81,17 @@
     const attach = (d, w) => { toggleLs(true, d, w); attachDv(d); };
     const detach = () => { toggleLs(false); detachDv(); };
     const setStreaming = (a) => { stBusy = Boolean(a); syncBusy(); };
+    function armBusyClear() {
+      const rem = mUntil - nowMs();
+      if (rem <= 0) { mUntil = 0; mTmr = 0; syncBusy(); return; }
+      mTmr = setTimeout(() => { mTmr = 0; armBusyClear(); }, Math.max(16, rem + 4));
+    }
     function bumpBusy(ms) {
       const d = typeof ms === 'number' && ms > 0 ? ms : SCROLL_HOLD_MS, u = nowMs() + d;
       if (u > mUntil) mUntil = u;
       syncBusy();
       if (mTmr) clearTimeout(mTmr);
-      mTmr = setTimeout(() => { mTmr = 0; if (nowMs() >= mUntil) { mUntil = 0; syncBusy(); } }, d + 4);
+      armBusyClear();
     }
     const isBusy = () => scBusy || isStreaming() || mUntil > nowMs();
 
@@ -114,7 +119,10 @@
       const t = m.type;
       if (t === 'childList' ? !s.wC : t === 'characterData' ? !s.wD : t === 'attributes' && (!s.wA || (s.aS && m.attributeName && !s.aS.has(m.attributeName)))) return false;
       if (s.rO && m.target && obsTgt && m.target !== obsTgt) return false;
-      return s.f ? Boolean(s.f(m)) : true;
+      return s.f ? Boolean(T(() => s.f(m))) : true;
+    }
+    function appendQueue(q, hit) {
+      for (let i = 0; i < hit.length && q.length < 4096; i++) q.push(hit[i]);
     }
     function flushSub(s) {
       if (s.tm) { clearTimeout(s.tm); s.tm = 0; }
@@ -139,11 +147,11 @@
         if (!hit?.length) continue;
         if (s.p === 'low' && (hi || s.th > 0)) {
           const wMs = hi ? Math.max(s.th || 0, caps.lowPriorityThrottleMs || LOW_STREAM_THROTTLE_MS) : s.th;
-          s.q.push(...hit);
+          appendQueue(s.q, hit);
           const el = now - s.at;
           if (el >= wMs && !s.tm) flushSub(s);
           else if (!s.tm) s.tm = setTimeout(() => flushSub(s), Math.max(16, wMs - el));
-        } else if (s.q.length) { s.q.push(...hit); flushSub(s); }
+        } else if (s.q.length) { appendQueue(s.q, hit); flushSub(s); }
         else { s.at = now; T(() => s.h(hit)); }
       }
     }

@@ -254,7 +254,7 @@ async function handleMetricsBinding(rpc, entry, payload, executionContextId) {
 }
 
 async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
-  if (!isVerifiedHostForLegacyBinding(entry)) return;
+  if (!(await isVerifiedHostForLegacyBinding(entry))) return;
   if (typeof payload !== 'string' || payload.length > 131072) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }
@@ -298,8 +298,9 @@ async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
       let coalesceTimer = null;
       const flushPartial = () => {
         if (activeFlushPromise) return activeFlushPromise;
-        activeFlushPromise = (async () => {
-          try {
+        let runPromise;
+        runPromise = Promise.resolve()
+          .then(async () => {
             while (pendingPartial !== null) {
               if (!entry || entry.session.closed) { pendingPartial = null; break; }
               const target = pendingPartial;
@@ -315,30 +316,34 @@ async function handleThoughtBinding(rpc, entry, payload, executionContextId) {
                 lastSent = '';
               }
             }
-          } finally {
-            activeFlushPromise = null;
-          }
-        })();
-        return activeFlushPromise;
+          })
+          .finally(() => {
+            if (activeFlushPromise === runPromise) activeFlushPromise = null;
+          });
+        activeFlushPromise = runPromise;
+        return runPromise;
       };
-      result = await svc.translateThought({
-        text: input.text || '',
-        mode: input.mode || 'ai',
-        priority: Number(input.priority || 0),
-        requestId: input.requestId ? String(input.requestId) : '',
-        force: Boolean(input.force),
-        bypassCache: Boolean(input.bypassCache),
-        targetLang: input.targetLang || input.lang || '',
-        onPartial: (partialText) => {
-          if (!entry || entry.session.closed) return;
-          pendingPartial = String(partialText || '');
-          if (!coalesceTimer) {
-            coalesceTimer = setTimeout(() => { coalesceTimer = null; void flushPartial(); }, 28);
-            if (typeof coalesceTimer.unref === 'function') coalesceTimer.unref();
-          }
-        },
-      });
-      if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
+      try {
+        result = await svc.translateThought({
+          text: input.text || '',
+          mode: input.mode || 'ai',
+          priority: Number(input.priority || 0),
+          requestId: input.requestId ? String(input.requestId) : '',
+          force: Boolean(input.force),
+          bypassCache: Boolean(input.bypassCache),
+          targetLang: input.targetLang || input.lang || '',
+          onPartial: (partialText) => {
+            if (!entry || entry.session.closed) return;
+            pendingPartial = String(partialText || '');
+            if (!coalesceTimer) {
+              coalesceTimer = setTimeout(() => { coalesceTimer = null; void flushPartial(); }, 28);
+              if (typeof coalesceTimer.unref === 'function') coalesceTimer.unref();
+            }
+          },
+        });
+      } finally {
+        if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
+      }
       while (pendingPartial !== null || activeFlushPromise) {
         await (activeFlushPromise || flushPartial());
       }
@@ -449,7 +454,7 @@ async function handleInlineDiffBinding(_rpc, entry, payload, executionContextId)
 }
 
 async function handleOmniBinding(rpc, entry, payload, executionContextId) {
-  if (!isVerifiedHostForLegacyBinding(entry)) return;
+  if (!(await isVerifiedHostForLegacyBinding(entry))) return;
   if (typeof payload !== 'string' || payload.length > 65536) return;
   let parsed;
   try { parsed = JSON.parse(payload); } catch { return; }

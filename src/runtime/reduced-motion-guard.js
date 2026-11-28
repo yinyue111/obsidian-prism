@@ -70,6 +70,15 @@
           return Boolean(hit.mql.matches);
         }
         const mql = mm.call(win, QUERY);
+        if (mql && typeof mql.addEventListener === 'function') {
+          try {
+            mql.addEventListener('change', () => {
+              const d = resolveDoc(null, win);
+              dispatchChangeEvent(win, d, isIgnoringReducedMotion(d));
+              try { win.__agPrism?.sync?.(); } catch {}
+            });
+          } catch {}
+        }
         mqlCache.set(win, { fn: mm, mql });
         return Boolean(mql && mql.matches);
       }

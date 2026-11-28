@@ -228,7 +228,7 @@ const WALLPAPER_REMOVE_EXPRESSION = `(() => {
       de.removeAttribute?.('data-ag-prism-wallpaper');
       de.removeAttribute?.('data-ag-prism-wallpaper-hole');
       if (de.style && typeof de.style.removeProperty === 'function') {
-        ['--ag-prism-wp-opacity', '--ag-prism-wp-blur', '--ag-prism-wp-blur-pad', '--ag-prism-wp-dim', '--ag-prism-wp-fit'].forEach((p) =>
+        ['--ag-prism-wp-opacity', '--ag-prism-wp-blur', '--ag-prism-wp-blur-pad', '--ag-prism-wp-dim', '--ag-prism-wp-fit', '--ag-prism-wp-filter'].forEach((p) =>
           de.style.removeProperty(p)
         );
       }

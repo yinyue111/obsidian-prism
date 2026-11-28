@@ -14,6 +14,17 @@ import { runCustomModelAgentLoop } from './agent-loop.mjs';
 
 const BRIDGE_HOST = '127.0.0.1';
 const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
+const ALLOWED_BRIDGE_ACTIONS = new Set([
+  'get-state',
+  'ask-model',
+  'compare-models',
+  'dispatch-task',
+  'dispatch-parallel',
+  'get-dispatched-task',
+  'cancel-dispatched-task',
+  'undo-edit',
+  'undo-batch',
+]);
 
 export function resolveTaskBridgeStatePath(homeDir = os.homedir()) {
   const envOverride =
@@ -93,23 +104,42 @@ export class CustomModelsTaskBridgeServer {
     if (req.method !== 'POST' || req.url !== '/v1/dispatch') {
       return sendJson(404, { ok: false, error: 'not_found' });
     }
+    const hostHdr = String(req.headers.host || '').trim().toLowerCase();
+    if (hostHdr && hostHdr !== `${BRIDGE_HOST}:${this._port}` && hostHdr !== BRIDGE_HOST) {
+      return sendJson(403, { ok: false, error: 'forbidden_host' });
+    }
+    const secFetch = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+    if (req.headers.origin || (secFetch && secFetch !== 'none')) {
+      return sendJson(403, { ok: false, error: 'forbidden_origin' });
+    }
     const headerTok = String(req.headers['x-prism-bridge-token'] || '');
     if (!timingSafeMatch(headerTok, this._token)) {
       return sendJson(403, { ok: false, error: 'forbidden' });
     }
 
-    let raw = '';
+    const chunks = [];
     let bytes = 0;
     let parsed;
     try {
       for await (const chunk of req) {
-        bytes += chunk.length;
-        if (bytes > MAX_BRIDGE_BODY_BYTES) return sendJson(413, { ok: false, error: 'payload_too_large' });
-        raw += chunk.toString('utf8');
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += buf.length;
+        if (bytes > MAX_BRIDGE_BODY_BYTES) {
+          sendJson(413, { ok: false, error: 'payload_too_large' });
+          try { req.destroy(); } catch {}
+          return;
+        }
+        chunks.push(buf);
       }
+      const raw = Buffer.concat(chunks, bytes).toString('utf8');
       parsed = JSON.parse(raw || '{}');
     } catch (err) {
       return sendJson(400, { ok: false, error: sanitizeSecretText(err?.message || String(err)) });
+    }
+
+    const action = String(parsed?.action || '').trim();
+    if (!ALLOWED_BRIDGE_ACTIONS.has(action)) {
+      return sendJson(403, { ok: false, error: 'action_not_allowed_on_bridge' });
     }
 
     let svc;
@@ -123,7 +153,7 @@ export class CustomModelsTaskBridgeServer {
     }
 
     try {
-      const result = await svc.handleAction(String(parsed.action || ''), parsed.payload || {});
+      const result = await svc.handleAction(action, parsed.payload || {});
       return sendJson(200, result);
     } catch (err) {
       return sendJson(200, {
@@ -176,6 +206,7 @@ export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir 
         'X-Prism-Bridge-Token': token,
       },
       body: JSON.stringify({ action, payload }),
+      redirect: 'error',
       signal: ac.signal,
     });
     if (!res.ok) return null;
@@ -224,10 +255,25 @@ function waitForTaskSettleOrWindow(rec, waitMs) {
   });
 }
 
+function extractAppliedRollbacks(toolEvents = []) {
+  const applied = (toolEvents || []).filter((e) => e.relPath && e.status === 'applied');
+  return {
+    changedFiles: applied.map((e) => ({
+      path: e.relPath,
+      added: e.addedLines || 0,
+      removed: e.removedLines || 0,
+      undoId: e.undoId,
+      diff: e.diffText,
+    })),
+    undoIds: applied.map((e) => e.undoId).filter(Boolean),
+  };
+}
+
 function formatPendingTaskSnapshot(rec) {
   const pendingApprovalIds = (rec.toolEvents || [])
     .filter((e) => e.status === 'pending-approval' && e.approvalId)
     .map((e) => e.approvalId);
+  const rb = extractAppliedRollbacks(rec.toolEvents);
   return {
     ok: true,
     asyncPending: true,
@@ -242,8 +288,8 @@ function formatPendingTaskSnapshot(rec) {
     reasoning: rec.reasoning || '',
     toolEvents: rec.toolEvents || [],
     pendingApprovalIds,
-    changedFiles: [],
-    undoIds: [],
+    changedFiles: rb.changedFiles,
+    undoIds: rb.undoIds,
   };
 }
 
@@ -253,9 +299,15 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   if (!taskPrompt) throw new Error('task description is required');
   const target = svc._findTargetModelFlexible(input.model || input.id || '');
   if (!target) throw new Error('No matching enabled custom model found in Obsidian Prism');
+  if (!target.apiKey && !target.keylessAllowed) {
+    throw new Error(`API key not set for "${target.providerName || target.displayName}". Open Provider Manager to enter your key.`);
+  }
   const ws = svc.resolveWorkspace({ explicitWorkspace: input.workspaceRoot || '', windowTitle: input.windowTitle || '' });
   if (!ws.ok || !ws.workspaceRoot) throw new Error('Valid workspaceRoot directory is required for dispatch_coding_task');
 
+  if (input.writeMode !== undefined && input.writeMode !== 'auto' && input.writeMode !== 'confirm') {
+    throw new Error(`Invalid writeMode "${input.writeMode}" (expected "auto" or "confirm")`);
+  }
   const mode = input.writeMode === 'confirm' ? 'confirm' : 'auto';
   if (mode === 'confirm' && typeof svc._liveBroadcaster !== 'function') {
     throw new Error(
@@ -380,7 +432,7 @@ export async function executeServiceDispatchTask(svc, input = {}) {
         latencyMs: res.latencyMs,
         usage: res.usage,
       });
-      const changedFiles = (res.toolEvents || []).filter((e) => e.relPath && e.status === 'applied');
+      const rb = extractAppliedRollbacks(res.toolEvents);
       const finalResult = {
         ok: true,
         status: 'completed',
@@ -394,13 +446,15 @@ export async function executeServiceDispatchTask(svc, input = {}) {
         usage: res.usage,
         content: res.content,
         reasoning: res.reasoning,
-        changedFiles: changedFiles.map((e) => ({ path: e.relPath, added: e.addedLines || 0, removed: e.removedLines || 0, undoId: e.undoId, diff: e.diffText })),
-        undoIds: changedFiles.map((e) => e.undoId).filter(Boolean),
+        changedFiles: rb.changedFiles,
+        undoIds: rb.undoIds,
         toolEvents: res.toolEvents,
       };
-      rec.done = true;
-      rec.status = 'completed';
-      rec.result = finalResult;
+      if (rec.status !== 'cancelled') {
+        rec.done = true;
+        rec.status = 'completed';
+        rec.result = finalResult;
+      }
       notifyTaskWaiters(rec);
       return finalResult;
     } catch (err) {
@@ -435,6 +489,7 @@ export async function getServiceDispatchedTask(svc, input = {}) {
   }
   if (!rec.done) return formatPendingTaskSnapshot(rec);
   if (rec.result) return rec.result;
+  const rb = extractAppliedRollbacks(rec.toolEvents);
   return {
     ok: false,
     status: rec.status,
@@ -442,6 +497,8 @@ export async function getServiceDispatchedTask(svc, input = {}) {
     title: rec.title,
     model: rec.model,
     error: rec.error || `Task ${rec.status}`,
+    changedFiles: rb.changedFiles,
+    undoIds: rb.undoIds,
   };
 }
 

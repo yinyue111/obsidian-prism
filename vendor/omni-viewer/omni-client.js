@@ -831,10 +831,13 @@
     }
 
     // ── Bridge / RPC Client (`__agPrismOmniBridge` + `__agPrismOmniCall`) ────
+    let installedOmniResolver = null;
+    let prevOmniResolver = null;
     function installRpcResolver() {
       if (!W) return;
-      const prevResolve = typeof W.__agPrismOmniResolve === 'function' ? W.__agPrismOmniResolve : null;
-      W.__agPrismOmniResolve = (id, res) => {
+      if (installedOmniResolver && W.__agPrismOmniResolve === installedOmniResolver) return;
+      prevOmniResolver = typeof W.__agPrismOmniResolve === 'function' ? W.__agPrismOmniResolve : null;
+      installedOmniResolver = (id, res) => {
         const entry = pendingRpc.get(id);
         if (entry) {
           clearTimeout(entry.timer);
@@ -842,10 +845,11 @@
           entry.resolve(res);
           return;
         }
-        if (prevResolve && prevResolve !== W.__agPrismOmniResolve) {
-          try { prevResolve(id, res); } catch (_) {}
+        if (prevOmniResolver && prevOmniResolver !== installedOmniResolver) {
+          try { prevOmniResolver(id, res); } catch (_) {}
         }
       };
+      W.__agPrismOmniResolve = installedOmniResolver;
     }
 
     function callOmniRpc(action, params = {}, timeoutMs = 6000) {
@@ -1250,10 +1254,10 @@
       }
       const rpcRes = await callOmniRpc('openExternal', { target: raw });
       if (rpcRes && rpcRes.ok) return true;
-      if (typeof W?.electronNative?.openExternal === 'function') {
+      if (rpcRes && rpcRes.blocked) return false;
+      if (isHttpUrl(raw) && typeof W?.electronNative?.openExternal === 'function') {
         try {
-          const uri = isHttpUrl(raw) ? raw : toFileUri(raw) || raw;
-          await W.electronNative.openExternal(uri);
+          await W.electronNative.openExternal(raw);
           return true;
         } catch (_) {}
       }

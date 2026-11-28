@@ -174,9 +174,14 @@ export async function runCustomModelAgentLoop({
   let prevCallsWereReadOnly = true;
   let hasReadWorkspaceFile = false;
   const isAnthropicProto = entry?.protocol === 'anthropic-messages';
+  const loopDeadline = Number(maxTotalTimeoutMs) > 0 ? Date.now() + Number(maxTotalTimeoutMs) : 0;
+  const remainingLoopMs = () => (loopDeadline > 0 ? Math.max(1000, loopDeadline - Date.now()) : maxTotalTimeoutMs);
 
   for (let step = 0; step < stepCap; step += 1) {
     if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
+    if (loopDeadline > 0 && Date.now() >= loopDeadline) {
+      throw new Error(`Agent loop exceeded max wall time (${maxTotalTimeoutMs}ms)`);
+    }
     const stepBaseContent = aggregatedContent ? `${aggregatedContent}\n\n` : '';
     const stepBaseReasoning = aggregatedReasoning ? `${aggregatedReasoning}\n\n` : '';
     const stepEffort = isAnthropicProto
@@ -188,7 +193,7 @@ export async function runCustomModelAgentLoop({
       systemPrompt,
       reasoningEffort: stepEffort,
       maxOutputTokens,
-      maxTotalTimeoutMs,
+      maxTotalTimeoutMs: remainingLoopMs(),
       tools: activeTools.length > 0 ? activeTools : undefined,
       signal,
       fetchImpl,
@@ -254,7 +259,12 @@ export async function runCustomModelAgentLoop({
 
       let toolOutputText = '';
       try {
-        if (!allowedToolNames.has(tc.name)) {
+        if (tc.argsParseError) {
+          stepHadError = true;
+          evRecord.status = 'error';
+          evRecord.error = tc.argsParseError;
+          toolOutputText = `Tool execution error: ${tc.argsParseError}`;
+        } else if (!allowedToolNames.has(tc.name)) {
           stepHadError = true;
           evRecord.status = 'error';
           evRecord.error = `Tool "${tc.name}" is disabled by session policy`;
@@ -361,6 +371,7 @@ export async function runCustomModelAgentLoop({
               toolOutputText = `User declined applying ${tc.name} to ${prepared.relPath}.`;
             } else {
               const applyConfirmed = async () => {
+                if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
                 const undoId = undoManager.applyAndRecord(prepared, { verifyUnchanged: true });
                 evRecord.status = 'applied';
                 evRecord.undoId = undoId;
@@ -372,6 +383,7 @@ export async function runCustomModelAgentLoop({
             }
           } else {
             const runAutoMutation = async () => {
+              if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
               const prepared = prepareWorkspaceMutation(tc.name, args, validWorkspace);
               if (!matchesAllowedWorkspacePaths(prepared.relPath, allowedPaths)) {
                 throw new Error(
@@ -432,7 +444,7 @@ export async function runCustomModelAgentLoop({
         systemPrompt,
         reasoningEffort: synthEffort,
         maxOutputTokens,
-        maxTotalTimeoutMs,
+        maxTotalTimeoutMs: remainingLoopMs(),
         tools: activeTools.length > 0 ? activeTools : undefined,
         toolChoice: 'none',
         signal,

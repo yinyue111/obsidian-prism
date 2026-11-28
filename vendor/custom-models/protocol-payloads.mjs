@@ -54,7 +54,12 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
           chatMsgs.push({ role: 'user', content: blocks });
         }
       } else if (m.role === 'assistant') {
-        chatMsgs.push({ role: 'assistant', content: m.content });
+        const prev = chatMsgs[chatMsgs.length - 1];
+        if (prev && prev.role === 'assistant' && typeof prev.content === 'string') {
+          prev.content = m.content ? (prev.content ? `${prev.content}\n\n${m.content}` : m.content) : prev.content;
+        } else {
+          chatMsgs.push({ role: 'assistant', content: m.content });
+        }
       } else {
         const prev = chatMsgs[chatMsgs.length - 1];
         if (prev && prev.role === 'user') {
@@ -127,7 +132,7 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
       } else {
         const role = m.role === 'assistant' ? 'model' : 'user';
         const prev = contents[contents.length - 1];
-        if (role === 'user' && prev && prev.role === 'user' && Array.isArray(prev.parts)) {
+        if (prev && prev.role === role && Array.isArray(prev.parts) && !prev.parts.some((p) => p?.functionCall)) {
           prev.parts.push({ text: m.content });
         } else {
           contents.push({ role, parts: [{ text: m.content }] });

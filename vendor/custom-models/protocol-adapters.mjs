@@ -137,15 +137,41 @@ function normalizeImagesArray(rawImages) {
 
 export function sanitizeMessages(messages, systemPrompt = '') {
   const sys = typeof systemPrompt === 'string' ? systemPrompt.trim() : '';
-  const list = Array.isArray(messages) ? messages.slice(-MAX_CHAT_MESSAGES) : [];
+  const rawList = Array.isArray(messages) ? messages : [];
+  let list = rawList;
+  if (rawList.length > MAX_CHAT_MESSAGES) {
+    const sysHead = [];
+    let firstUser = null;
+    for (const m of rawList) {
+      if (!m || typeof m !== 'object') continue;
+      const r = String(m.role || '').trim().toLowerCase();
+      if (r === 'system') sysHead.push(m);
+      else if (r === 'user' && !firstUser) { firstUser = m; break; }
+    }
+    let tailStart = Math.max(0, rawList.length - MAX_CHAT_MESSAGES + sysHead.length + (firstUser ? 1 : 0));
+    while (tailStart < rawList.length) {
+      const r = String(rawList[tailStart]?.role || '').trim().toLowerCase();
+      if (r === 'tool' || (!firstUser && r === 'assistant')) tailStart += 1;
+      else break;
+    }
+    const tail = rawList.slice(tailStart);
+    list = [
+      ...sysHead.filter((m) => !tail.includes(m)),
+      ...(firstUser && !tail.includes(firstUser) ? [firstUser] : []),
+      ...tail,
+    ];
+  }
   const normalized = [];
+  const validToolIds = new Set();
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const roleRaw = String(item.role || '').trim().toLowerCase();
     if (roleRaw === 'tool') {
+      const tcId = String(item.toolCallId || item.tool_call_id || '');
+      if (tcId && !validToolIds.has(tcId)) continue;
       normalized.push({
         role: 'tool',
-        toolCallId: String(item.toolCallId || item.tool_call_id || ''),
+        toolCallId: tcId,
         toolName: String(item.toolName || item.name || ''),
         content: String(item.content ?? '').slice(0, MAX_CHAT_CONTENT_LEN),
       });
@@ -158,10 +184,24 @@ export function sanitizeMessages(messages, systemPrompt = '') {
     const images = roleRaw === 'user' ? normalizeImagesArray(item.images) : null;
     if (!content.trim() && (!toolCalls || toolCalls.length === 0) && !images) continue;
     const entry = { role: roleRaw, content };
-    if (toolCalls && toolCalls.length > 0) entry.toolCalls = toolCalls;
+    if (toolCalls && toolCalls.length > 0) {
+      entry.toolCalls = toolCalls;
+      for (const tc of toolCalls) { if (tc?.id) validToolIds.add(String(tc.id)); }
+    }
     if (thinkingBlocks && thinkingBlocks.length > 0) entry.thinkingBlocks = thinkingBlocks;
     if (images) entry.images = images;
     normalized.push(entry);
+  }
+  while (normalized.length > 0 && normalized[0].role !== 'user' && normalized[0].role !== 'system') {
+    if (normalized[0].role === 'assistant' && normalized[0].toolCalls) {
+      const dropIds = new Set(normalized[0].toolCalls.map((tc) => String(tc?.id || '')).filter(Boolean));
+      normalized.shift();
+      while (normalized.length > 0 && normalized[0].role === 'tool' && dropIds.has(normalized[0].toolCallId)) {
+        normalized.shift();
+      }
+      continue;
+    }
+    normalized.shift();
   }
   if (normalized.length === 0) throw new Error('At least one non-empty message is required');
   return { system: sys, messages: normalized };
@@ -204,6 +244,8 @@ export function createThinkTagStreamSplitter(onDelta) {
   };
 }
 
+const STOP_STREAM = Symbol('stop_stream');
+
 async function consumeLineStream(body, onLine) {
   if (!body || typeof body.getReader !== 'function') return;
   const reader = body.getReader();
@@ -218,7 +260,10 @@ async function consumeLineStream(body, onLine) {
       while (nl >= 0) {
         const line = rest.slice(0, nl).replace(/\r$/, '');
         rest = rest.slice(nl + 1);
-        await onLine(line);
+        if ((await onLine(line)) === STOP_STREAM) {
+          try { await reader.cancel(); } catch {}
+          return;
+        }
         nl = rest.indexOf('\n');
       }
     }
@@ -317,7 +362,12 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       slot = { id: '', name: '', rawArgs: '', argsObj: null, thoughtSignature: '' };
       toolCallAccum.set(idxKey, slot);
     }
-    if (id) slot.id = String(id);
+    if (id) {
+      const nextId = String(id);
+      if (!slot.id || (slot.id.startsWith('fc_') && nextId.startsWith('call_'))) {
+        slot.id = nextId;
+      }
+    }
     if (name) slot.name += String(name);
     if (argsChunk) slot.rawArgs += String(argsChunk);
     if (argsObj && typeof argsObj === 'object') slot.argsObj = argsObj;
@@ -450,7 +500,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         if (Array.isArray(choice.tool_calls)) {
           choice.tool_calls.forEach((tcItem, idx) => {
             pushToolCallPart(`oai-${idx}`, {
-              id: tcItem?.id,
+              id: tcItem?.call_id || tcItem?.id,
               name: tcItem?.function?.name,
               argsChunk: tcItem?.function?.arguments,
             });
@@ -483,6 +533,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
             });
           }
         }
+        if (obj?.done) return STOP_STREAM;
       });
       splitter.end();
     } else {
@@ -495,7 +546,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         if (dataStr === '[DONE]') {
           tc.touchData();
           sawTerminal = true;
-          return;
+          return STOP_STREAM;
         }
         let obj;
         try { obj = JSON.parse(dataStr); } catch { return; }
@@ -509,6 +560,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           const bIdx = obj?.index ?? 0;
           if (obj?.type === 'message_stop') {
             sawTerminal = true;
+            return STOP_STREAM;
           } else if (obj?.type === 'message_delta' && obj?.delta?.stop_reason) {
             finishReason = String(obj.delta.stop_reason);
             sawTerminal = true;
@@ -566,7 +618,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           if (Array.isArray(delta.tool_calls)) {
             for (const tcItem of delta.tool_calls) {
               pushToolCallPart(`oai-${tcItem.index ?? 0}`, {
-                id: tcItem.id || '',
+                id: tcItem.call_id || tcItem.id || '',
                 name: tcItem.function?.name || '',
                 argsChunk: tcItem.function?.arguments || '',
               });
@@ -581,11 +633,27 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     for (const slot of toolCallAccum.values()) {
       const name = slot.name.trim();
       if (!name) continue;
+      let parsedArgs = slot.argsObj;
+      let argsParseError = '';
+      if (!parsedArgs) {
+        const rawTrim = slot.rawArgs.trim();
+        if (!rawTrim) parsedArgs = {};
+        else {
+          try {
+            const p = JSON.parse(rawTrim);
+            if (p && typeof p === 'object' && !Array.isArray(p)) parsedArgs = p;
+            else argsParseError = 'Tool arguments must be a JSON object';
+          } catch (e) {
+            argsParseError = `Malformed JSON tool arguments: ${e.message}`;
+          }
+        }
+      }
       const callObj = {
         id: slot.id || `call_${crypto.randomBytes(6).toString('hex')}`,
         name,
-        args: slot.argsObj || safeParseJsonArgs(slot.rawArgs),
+        args: parsedArgs || {},
       };
+      if (argsParseError) callObj.argsParseError = argsParseError;
       if (slot.thoughtSignature) callObj.thoughtSignature = slot.thoughtSignature;
       toolCalls.push(callObj);
     }

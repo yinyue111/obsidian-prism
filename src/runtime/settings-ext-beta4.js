@@ -94,15 +94,28 @@
     return dl;
   }
 
-  function populateDatalist(doc, dl, families) {
+  function populateDatalist(doc, dl, families, prefix = '') {
     if (!dl) return;
+    dl.__rawFamilies = Array.isArray(families) ? families : dl.__rawFamilies || [];
+    dl.__lastPrefix = prefix;
     while (dl.firstChild) dl.removeChild(dl.firstChild);
-    for (let i = 0; i < families.length; i++) {
+    const list = dl.__rawFamilies;
+    for (let i = 0; i < list.length; i++) {
       const opt = doc.createElement('option');
-      opt.value = families[i];
-      sa(opt, 'value', families[i]);
+      const fullVal = prefix ? `${prefix}, ${list[i]}` : list[i];
+      opt.value = fullVal;
+      sa(opt, 'value', fullVal);
       dl.appendChild(opt);
     }
+  }
+
+  function syncDatalistPrefix(doc, rootEl, rawVal) {
+    const dl = typeof doc?.getElementById === 'function' ? doc.getElementById(DATALIST_ID) : qs(rootEl, '#' + DATALIST_ID);
+    if (!dl || !Array.isArray(dl.__rawFamilies) || dl.__rawFamilies.length === 0) return;
+    const str = String(rawVal || '');
+    const lastComma = str.lastIndexOf(',');
+    const prefix = lastComma >= 0 ? str.slice(0, lastComma).trim() : '';
+    if (dl.__lastPrefix !== prefix) populateDatalist(doc, dl, dl.__rawFamilies, prefix);
   }
 
   function readLiveCfg(ctx, key, fallback) {
@@ -193,7 +206,8 @@
       else saveTimer = setTimeout(persist, 180);
     };
 
-    inp.addEventListener('input', () => commitInput(false));
+    inp.addEventListener('focus', () => syncDatalistPrefix(doc, box.__extRootEl, inp.value));
+    inp.addEventListener('input', () => { syncDatalistPrefix(doc, box.__extRootEl, inp.value); commitInput(false); });
     inp.addEventListener('change', () => commitInput(true));
 
     loadBtn.addEventListener('click', async (ev) => {
@@ -327,6 +341,8 @@
     const textCol = mk(doc, 'div', 'flex-1');
     const titleLine = mk(doc, 'div', 'ag-cs-settings-title-line');
     const tSpan = mk(doc, 'span');
+    tSpan.id = 'ag-cs-lbl-ignore-rm';
+    sa(tSpan, 'id', 'ag-cs-lbl-ignore-rm');
     sa(tSpan, 'data-k', 't');
     const dSpan = mk(doc, 'span', 'whitespace-pre-wrap');
     sa(dSpan, 'data-k', 'd');
@@ -337,6 +353,7 @@
     const ctrlWrap = mk(doc, 'div', 'shrink-0');
     const grp = mk(doc, 'div', 'ag-cs-seg-group');
     sa(grp, 'role', 'group');
+    sa(grp, 'aria-labelledby', 'ag-cs-lbl-ignore-rm');
     sa(grp, 'data-ui-kind', 'switch');
     sa(grp, 'data-switch-on', '0');
 
@@ -354,10 +371,15 @@
       sa(btn, 'data-ag-cs-ext-role', roleTag);
       btn.addEventListener('click', (ev) => {
         ev?.stopPropagation?.();
+        const wasFocused = doc && doc.activeElement === btn;
         const applyFn = (ctx.win && ctx.win.__agPrismApplyIgnoreReducedMotion) || G.__agPrismApplyIgnoreReducedMotion;
         if (typeof applyFn === 'function') applyFn(val, doc, ctx.win);
         if (typeof ctx.saveSetting === 'function') ctx.saveSetting('ignoreReducedMotion', val);
         if (typeof row.__extResync === 'function') row.__extResync();
+        if (wasFocused) {
+          const sib = qs(grp, `button[data-ag-cs-ext-role="${roleTag === 'on' ? 'off' : 'on'}"]`);
+          try { sib?.focus?.(); } catch {}
+        }
       });
       grp.appendChild(btn);
     }

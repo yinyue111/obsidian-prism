@@ -360,6 +360,22 @@ export async function readResponseTextBounded(res, maxBytes = 2 * 1024 * 1024) {
       try { reader.releaseLock(); } catch {}
     }
   }
+  if (res?.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let out = '';
+    for await (const rawChunk of res.body) {
+      const chunk = rawChunk instanceof Uint8Array ? rawChunk : Buffer.from(rawChunk);
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        try { res.body.destroy?.(); } catch {}
+        throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+      }
+      out += decoder.decode(chunk, { stream: true });
+    }
+    out += decoder.decode();
+    return out;
+  }
   const text = typeof res?.text === 'function' ? await res.text() : '';
   if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     throw new Error(`Response exceeded ${maxBytes} bytes limit`);

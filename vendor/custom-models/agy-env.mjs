@@ -329,7 +329,10 @@ export async function callLocalStdioMcpServer({ serverName, action = 'list', too
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      try { child.stdin?.end?.(); } catch {}
       try { child.kill(); } catch {}
+      const kt = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1000);
+      if (typeof kt.unref === 'function') kt.unref();
       if (err) reject(err);
       else resolve(sanitizeSecretText(String(val ?? '')));
     };
@@ -368,15 +371,15 @@ export async function callLocalStdioMcpServer({ serverName, action = 'list', too
       }
       rawBuf = Buffer.concat([rawBuf, bufChunk]);
       while (rawBuf.length > 0 && !finished) {
-        const headProbe = rawBuf.subarray(0, Math.min(rawBuf.length, 32)).toString('utf8');
-        if (/^Content-Length:/i.test(headProbe)) {
-          useHeaderFraming = true;
+        const headProbe = rawBuf.subarray(0, Math.min(rawBuf.length, 64)).toString('utf8');
+        if (useHeaderFraming || (headProbe[0] !== '{' && (/^[A-Za-z-]+\s*:/i.test(headProbe) || (rawBuf.length < 32 && /^[A-Za-z-]+$/i.test(headProbe))))) {
           const sepIdx = rawBuf.indexOf('\r\n\r\n');
           const lfIdx = sepIdx < 0 ? rawBuf.indexOf('\n\n') : -1;
           const headerEnd = sepIdx >= 0 ? sepIdx : lfIdx;
           const sepLen = sepIdx >= 0 ? 4 : 2;
           if (headerEnd < 0) break;
-          const m = /Content-Length:\s*(\d+)/i.exec(rawBuf.subarray(0, headerEnd).toString('utf8'));
+          useHeaderFraming = true;
+          const m = /(?:^|\r?\n)Content-Length:\s*(\d+)/i.exec(rawBuf.subarray(0, headerEnd).toString('utf8'));
           if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
           const bodyLen = Number(m[1]);
           if (bodyLen > MAX_MCP_STDIO_BUFFER_BYTES) {

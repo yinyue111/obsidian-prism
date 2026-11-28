@@ -1020,9 +1020,126 @@ test('UI anti-jank & anti-shift guards: scroll-bottom preserves centering transf
   const styleCss = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
   assert.equal(styleCss.includes('translate:0 -1.5px!important'), false, '.agy-scroll-bottom:hover must never clobber CSS translate centering');
   assert.ok(styleCss.includes(':not(.agy-scroll-bottom):not(.agy-selection-pill):not([class*="translate-"]):is(:hover,:active){transform:none !important;}'), 'subtle motion tier must never strip centering transform on .agy-scroll-bottom');
-  assert.ok(styleCss.includes('.agy-overlay[data-ag-cs-model-overlay="1"]{z-index:60!important;backdrop-filter:none!important;contain:layout paint}'), 'model overlay must bypass live GPU blur stall');
+  assert.ok(styleCss.includes('html[data-ag-cs-style] .agy-overlay[data-ag-cs-model-overlay="1"]:not(#_){z-index:60!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;contain:layout paint}'), 'model overlay must bypass live GPU blur stall with higher specificity than core .agy-overlay glass rule');
 
   const upstreamSrc = fs.readFileSync(path.join(ROOT, 'vendor', 'effort-slider', 'upstream-client.js'), 'utf8');
   assert.equal(upstreamSrc.includes("html[data-ces-slider-ready='1'] [data-ces-orch-row='1']>svg"), false, 'SLIDER_CSS must not attach svg subject to html[data-ces-slider-ready] root invalidation set');
   assert.equal(upstreamSrc.includes("html[data-ces-slider-ready='1'] [role='menuitem']:has([data-testid='model-selector-effort-group'])>span"), false, 'SLIDER_CSS must scope effort-group span rule under .ces-ag-panel-enhanced');
+});
+
+test('CustomModels Round-4 (GPT-6.2-Astra + Carbon audit): turn-safe sanitizeMessages, call_id protection, half-open SSE [DONE] cancel, and Bridge security/UTF-8 guards', async () => {
+  const { sanitizeMessages } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { CustomModelsTaskBridgeServer } = await import('../vendor/custom-models/task-dispatch-bridge.mjs');
+  const http = await import('node:http');
+
+  // 1) Turn-safe sanitizeMessages (>200 messages): preserves system + initial user prompt, never splits assistant(toolCalls)+tool, drops orphan tool
+  const longHistory = [
+    { role: 'system', content: 'Core rule' },
+    { role: 'user', content: 'Initial mission goal' },
+    { role: 'tool', toolCallId: 'orphan_0', content: 'should drop' },
+  ];
+  for (let i = 0; i < 105; i++) {
+    longHistory.push({
+      role: 'assistant',
+      content: '',
+      toolCalls: [{ id: `call_${i}`, name: 'read_workspace_file', arguments: { path: `f${i}.js` } }],
+    });
+    longHistory.push({ role: 'tool', toolCallId: `call_${i}`, content: `body_${i}` });
+  }
+  const { messages: sanitized } = sanitizeMessages(longHistory);
+  assert.ok(sanitized.length <= 200);
+  assert.equal(sanitized[0].role, 'system');
+  assert.equal(sanitized[1].role, 'user');
+  assert.equal(sanitized[1].content, 'Initial mission goal');
+  assert.equal(sanitized.some((m) => m.toolCallId === 'orphan_0'), false, 'orphan tool message must be stripped');
+  const keptCallIds = new Set(sanitized.flatMap((m) => (m.toolCalls || []).map((tc) => tc.id)));
+  for (const m of sanitized) {
+    if (m.role === 'tool') assert.equal(keptCallIds.has(m.toolCallId), true, `tool result ${m.toolCallId} must have matching kept assistant toolCall`);
+  }
+
+  // 2) call_... ID preserved over trailing fc_... ID + half-open SSE stream cancelled immediately on [DONE]
+  let streamCancelled = false;
+  const enc = new TextEncoder();
+  const halfOpenRes = await streamProviderChat(
+    { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'gpt-6.2-astra' },
+    [{ role: 'user', content: 'Run tool' }],
+    {
+      idleTimeoutMs: 5000,
+      skipDnsLookup: true,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: new ReadableStream({
+          start(ctl) {
+            ctl.enqueue(enc.encode('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_real_123","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"a.js\\"}"}}]}}]}\n\n'));
+            ctl.enqueue(enc.encode('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"fc_item_999","function":{"arguments":""}}]}}]}\n\n'));
+            ctl.enqueue(enc.encode('data: [DONE]\n\n'));
+            // Intentionally do NOT close controller — simulates keep-alive gateway
+          },
+          cancel() { streamCancelled = true; },
+        }),
+      }),
+    }
+  );
+  assert.equal(streamCancelled, true, 'consumeLineStream must cancel half-open stream immediately upon [DONE]');
+  assert.equal(halfOpenRes.toolCalls[0].id, 'call_real_123', 'fc_... item id must never overwrite call_... id');
+  assert.equal(Boolean(halfOpenRes.toolCalls[0].argsParseError), false);
+
+  // 3) TaskBridge security: Origin header blocked, privileged actions blocked, and split multi-byte UTF-8 CJK preserved
+  const { resolveTaskBridgeStatePath } = await import('../vendor/custom-models/task-dispatch-bridge.mjs');
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-bridge-sec-'));
+  let receivedEcho = null;
+  const fakeService = {
+    async handleAction(action, payload) {
+      if (action === 'get-state') { receivedEcho = payload?.note || ''; return { ok: true, models: [] }; }
+      return { ok: true };
+    },
+  };
+  const bridge = new CustomModelsTaskBridgeServer({ homeDir: tmpCfg, getService: async () => fakeService });
+  try {
+    const started = await bridge.start();
+    const stateJson = JSON.parse(fs.readFileSync(resolveTaskBridgeStatePath(tmpCfg), 'utf8'));
+    const rawPost = (headers, chunks) =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', port: started.port, path: '/v1/dispatch', method: 'POST', headers },
+          (res) => {
+            const bufs = [];
+            res.on('data', (c) => bufs.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(bufs).toString('utf8')) }));
+          }
+        );
+        req.on('error', reject);
+        for (const ch of chunks) req.write(ch);
+        req.end();
+      });
+
+    // Browser Origin header -> 403
+    const originRes = await rawPost(
+      { 'Content-Type': 'application/json', 'x-prism-bridge-token': stateJson.token, Origin: 'https://evil.example' },
+      [Buffer.from(JSON.stringify({ action: 'get-state', payload: {} }))]
+    );
+    assert.equal(originRes.status, 403);
+
+    // Privileged approve-tool over HTTP bridge -> 403
+    const privRes = await rawPost(
+      { 'Content-Type': 'application/json', 'x-prism-bridge-token': stateJson.token },
+      [Buffer.from(JSON.stringify({ action: 'approve-tool', payload: { approvalId: 'x', approved: true } }))]
+    );
+    assert.equal(privRes.status, 403);
+
+    // Split multi-byte UTF-8 CJK ("反重力测试" = 15 UTF-8 bytes, split mid-character at byte index 1)
+    const fullBuf = Buffer.from(JSON.stringify({ action: 'get-state', payload: { note: '反重力测试' } }), 'utf8');
+    const cjkIdx = fullBuf.indexOf(Buffer.from('反', 'utf8'));
+    const splitRes = await rawPost(
+      { 'Content-Type': 'application/json', 'x-prism-bridge-token': stateJson.token, 'Content-Length': String(fullBuf.length) },
+      [fullBuf.subarray(0, cjkIdx + 1), fullBuf.subarray(cjkIdx + 1)]
+    );
+    assert.equal(splitRes.status, 200);
+    assert.equal(receivedEcho, '反重力测试', 'split multi-byte UTF-8 chunks must decode cleanly without U+FFFD corruption');
+  } finally {
+    await bridge.stop();
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+  }
 });

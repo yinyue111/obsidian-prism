@@ -50,36 +50,19 @@ const MIME_BY_EXT = Object.freeze({
   '.ndjson': 'application/x-ndjson; charset=utf-8', '.ttf': 'font/ttf', '.otf': 'font/otf',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.mmd': 'text/plain; charset=utf-8',
   '.mermaid': 'text/plain; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.cjs': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.map': 'application/json; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.xml': 'application/xml; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.log': 'text/plain; charset=utf-8',
-  '.yml': 'text/yaml; charset=utf-8',
-  '.yaml': 'text/yaml; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.cjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8', '.wasm': 'application/wasm', '.xml': 'application/xml; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8',
+  '.yml': 'text/yaml; charset=utf-8', '.yaml': 'text/yaml; charset=utf-8',
 });
 
 const KIND_BY_EXT = Object.freeze({
-  '.mp4': 'video',
-  '.m4v': 'video',
-  '.mov': 'video',
-  '.webm': 'video',
-  '.mkv': 'video',
-  '.ogv': 'video',
-  '.avi': 'video',
-  '.mp3': 'audio',
-  '.wav': 'audio',
-  '.ogg': 'audio',
-  '.opus': 'audio',
-  '.m4a': 'audio',
-  '.aac': 'audio', '.flac': 'audio', '.svg': 'svg', '.png': 'image', '.jpg': 'image', '.jpeg': 'image',
-  '.webp': 'image', '.gif': 'image', '.ico': 'image', '.avif': 'image', '.bmp': 'image', '.html': 'html',
-  '.htm': 'html', '.pdf': 'pdf', '.csv': 'table', '.tsv': 'table', '.jsonl': 'table', '.ndjson': 'table',
-  '.ttf': 'font', '.otf': 'font', '.woff': 'font', '.woff2': 'font', '.mmd': 'mermaid', '.mermaid': 'mermaid',
+  '.mp4': 'video', '.m4v': 'video', '.mov': 'video', '.webm': 'video', '.mkv': 'video', '.ogv': 'video', '.avi': 'video',
+  '.mp3': 'audio', '.wav': 'audio', '.ogg': 'audio', '.opus': 'audio', '.m4a': 'audio', '.aac': 'audio', '.flac': 'audio',
+  '.svg': 'svg', '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.webp': 'image', '.gif': 'image', '.ico': 'image',
+  '.avif': 'image', '.bmp': 'image', '.html': 'html', '.htm': 'html', '.pdf': 'pdf', '.csv': 'table', '.tsv': 'table',
+  '.jsonl': 'table', '.ndjson': 'table', '.ttf': 'font', '.otf': 'font', '.woff': 'font', '.woff2': 'font',
+  '.mmd': 'mermaid', '.mermaid': 'mermaid',
 });
 
 const BLOCKED_EXTERNAL_EXEC_EXTS = new Set([
@@ -93,11 +76,10 @@ const SENSITIVE_BASENAMES = new Set([
   'keys.txt', 'secrets.json', '.npmrc', '.pypirc', '.git-credentials', '.netrc', '.envrc', '.pgpass',
   '.bash_history', 'consolehost_history.txt', 'hosts.yml', 'logins.json', 'key4.db', 'obsidian-prism-sidebar.json',
   'credentials.json', 'kubeconfig', 'cookies', 'cookies-journal', 'login data', 'login data-journal', 'local state', 'web data',
+  'mcp_config.json', 'oauth_creds.json', 'google_accounts.json', 'transcript.jsonl', 'transcript_full.jsonl', 'daemon.log',
 ]);
 
-const SENSITIVE_EXTS = new Set([
-  '.pem', '.key', '.pfx', '.p12', '.kdbx', '.jks', '.keystore', '.ppk', '.ovpn',
-]);
+const SENSITIVE_EXTS = new Set(['.pem', '.key', '.pfx', '.p12', '.kdbx', '.jks', '.keystore', '.ppk', '.ovpn', '.vscdb', '.sqlite', '.sqlite3', '.db']);
 
 const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube']);
 
@@ -143,7 +125,7 @@ export function isBlockedUncPath(rawInput) {
         const uncHost = uncMatch[1].split(/[\\/]/)[0].toLowerCase();
         return uncHost !== 'localhost' && uncHost !== '127.0.0.1' && uncHost !== 'wsl.localhost' && uncHost !== 'wsl$';
       }
-      // 除本地盘符与本地回环 UNC 白名单外，拦截全部 NT 设备路径（如 GLOBALROOT\Device\LanmanRedirector / WebDavRedirector / Mup 等）
+      // 拦截除本地盘符与本地回环 UNC 外的全部 NT 设备路径
       return true;
     }
     const host = rest.split(/[\\/]/)[0].toLowerCase();
@@ -162,7 +144,7 @@ export function isSensitiveFilePath(filePath) {
   const base = path.posix.basename(normalized).toLowerCase();
   if (!base) return false;
   if (base === '.env' || base.startsWith('.env.')) return true;
-  if (/^obsidian-prism-thought.*\.json(?:\.tmp)?$/i.test(base)) return true;
+  if (/^obsidian-prism-.*\.json(?:\.(?:tmp|lock))?$/i.test(base)) return true;
   if (SENSITIVE_BASENAMES.has(base)) return true;
   const ext = path.posix.extname(base);
   if (ext && SENSITIVE_EXTS.has(ext)) return true;
@@ -171,6 +153,7 @@ export function isSensitiveFilePath(filePath) {
   for (let i = 0; i < segs.length; i++) {
     if (SENSITIVE_DIR_SEGMENTS.has(segs[i])) return true;
     if (segs[i] === 'thought-translator' && base.endsWith('.json')) return true;
+    if (segs[i] === '.gemini' && segs[i + 1] === 'config' && (base === 'config.json' || base.startsWith('config.backup'))) return true;
   }
   return false;
 }
@@ -195,21 +178,12 @@ export function lookupMimeType(filePath, isBinary = false) {
   return isBinary ? 'application/octet-stream' : 'text/plain; charset=utf-8';
 }
 
-// 解析本地路径、file:// URI 以及 #L10-L20 / :10:5 / (10,5) 行号定位
 export function parseRawPathInput(rawInput, workspaceHint = '') {
   let raw = String(rawInput || '').trim();
-  if (!raw || raw.includes('\0')) {
-    return { cleanPath: '', blockedUnc: false, lineStart: null, lineEnd: null, col: null };
-  }
-  if (isBlockedUncPath(raw)) {
-    return { cleanPath: '', blockedUnc: true, lineStart: null, lineEnd: null, col: null };
-  }
-  if (raw.startsWith('@') && raw.length > 1 && !raw.startsWith('@/')) {
-    raw = raw.slice(1).trim();
-  }
-  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
-    raw = raw.slice(1, -1).trim();
-  }
+  if (!raw || raw.includes('\0')) return { cleanPath: '', blockedUnc: false, lineStart: null, lineEnd: null, col: null };
+  if (isBlockedUncPath(raw)) return { cleanPath: '', blockedUnc: true, lineStart: null, lineEnd: null, col: null };
+  if (raw.startsWith('@') && raw.length > 1 && !raw.startsWith('@/')) raw = raw.slice(1).trim();
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) raw = raw.slice(1, -1).trim();
 
   let lineStart = null;
   let lineEnd = null;

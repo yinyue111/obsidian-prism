@@ -546,8 +546,10 @@ export class CustomModelsService {
     if (!pending) return { ok: false, error: 'Approval request expired or already handled' };
     this._pendingApprovals.delete(approvalId);
     clearTimeout(pending.timer);
-    pending.resolve({ approved: Boolean(input.approved) });
-    return { ok: true, approvalId, approved: Boolean(input.approved) };
+    if (pending.cleanupAbort) pending.cleanupAbort();
+    const approved = input.approved === true;
+    pending.resolve({ approved });
+    return { ok: true, approvalId, approved };
   }
 
   undoFileEdit(input = {}) {
@@ -593,7 +595,15 @@ export class CustomModelsService {
 
   _waitForToolApproval(approvalId, signal) {
     return new Promise((resolve) => {
+      let onAbort = null;
+      const cleanupAbort = () => {
+        if (signal && onAbort) {
+          try { signal.removeEventListener('abort', onAbort); } catch {}
+          onAbort = null;
+        }
+      };
       const cleanup = () => {
+        cleanupAbort();
         const cur = this._pendingApprovals.get(approvalId);
         if (cur) {
           clearTimeout(cur.timer);
@@ -604,9 +614,10 @@ export class CustomModelsService {
       if (typeof timer.unref === 'function') timer.unref();
       if (signal) {
         if (signal.aborted) { clearTimeout(timer); resolve({ approved: false, reason: 'aborted' }); return; }
-        signal.addEventListener('abort', () => { cleanup(); resolve({ approved: false, reason: 'aborted' }); }, { once: true });
+        onAbort = () => { cleanup(); resolve({ approved: false, reason: 'aborted' }); };
+        signal.addEventListener('abort', onAbort, { once: true });
       }
-      this._pendingApprovals.set(approvalId, { resolve, timer });
+      this._pendingApprovals.set(approvalId, { resolve, timer, cleanupAbort });
     });
   }
 
@@ -670,10 +681,12 @@ export class CustomModelsService {
         homeDir: this._homeDir,
         enableTools: input.enableTools !== false,
         readOnlyToolsOnly: Boolean(input.readOnlyToolsOnly),
+        allowTerminal: input.allowTerminal !== false,
+        allowedPaths: Array.isArray(input.allowedPaths) ? input.allowedPaths : null,
         pathLockManager: this._pathLockManager,
         writeMode: input.writeMode === 'auto' ? 'auto' : 'confirm',
         undoManager: this._undoManager,
-        waitForApproval: (approvalId, sig) => this._waitForToolApproval(approvalId, sig),
+        waitForApproval: typeof onChunk === 'function' ? (approvalId, sig) => this._waitForToolApproval(approvalId, sig) : null,
         maxToolSteps: input.maxToolSteps,
         signal: ac.signal,
         maxTotalTimeoutMs: input.maxTotalTimeoutMs,

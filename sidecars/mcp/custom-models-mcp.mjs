@@ -161,7 +161,7 @@ export const MCP_TOOLS = Object.freeze([
 
 function formatTaskResultMarkdown(r) {
   if (!r || !r.ok) {
-    return `### [FAILED] ${r?.title || 'Task'} (${r?.model || 'model'})\nError: ${r?.error || 'Execution failed'}`;
+    return `### [FAILED] ${r?.title || 'Task'} (${r?.model || 'model'})\nError: ${sanitizeSecretText(r?.error || 'Execution failed')}`;
   }
   if (r.asyncPending) {
     const statusBadge = r.status === 'pending-approval' ? 'AWAITING USER APPROVAL IN DRAWER' : 'RUNNING IN BACKGROUND';
@@ -371,35 +371,53 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
 
   const drainBuffer = () => {
     while (rawBuf.length > 0) {
-      const headerSample = rawBuf.subarray(0, Math.min(rawBuf.length, 32)).toString('utf8');
-      if (/^Content-Length:/i.test(headerSample)) {
-        framingMode = 'header';
+      let lead = 0;
+      while (lead < rawBuf.length && (rawBuf[lead] === 0x0d || rawBuf[lead] === 0x0a || rawBuf[lead] === 0x20 || rawBuf[lead] === 0x09)) {
+        lead += 1;
+      }
+      if (lead > 0 && framingMode !== 'header') rawBuf = rawBuf.subarray(lead);
+      if (rawBuf.length === 0) return;
+
+      const sample = rawBuf.subarray(0, Math.min(rawBuf.length, 64)).toString('utf8');
+      const looksLikeHeader =
+        framingMode === 'header' ||
+        (framingMode === null && sample[0] !== '{' && sample[0] !== '[' && (/^[A-Za-z-]+\s*:/i.test(sample) || (rawBuf.length < 32 && /^[A-Za-z-]+$/i.test(sample))));
+
+      if (looksLikeHeader) {
         const sepIdx = rawBuf.indexOf('\r\n\r\n');
         const lfSepIdx = sepIdx < 0 ? rawBuf.indexOf('\n\n') : -1;
         const headerEnd = sepIdx >= 0 ? sepIdx : lfSepIdx;
         const sepLen = sepIdx >= 0 ? 4 : 2;
-        if (headerEnd < 0) return;
-        const m = /Content-Length:\s*(\d+)/i.exec(rawBuf.subarray(0, headerEnd).toString('utf8'));
-        if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
-        const bodyLen = Number(m[1]);
-        if (bodyLen > MAX_STDIO_BUFFER_BYTES) {
-          rawBuf = Buffer.alloc(0);
-          writeResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Stdio frame exceeded 16MB buffer cap' } });
-          return;
+        if (headerEnd < 0) {
+          if (framingMode === null && rawBuf.indexOf(0x0a) >= 0 && !/^[A-Za-z-]+\s*:/i.test(sample)) {
+            framingMode = 'ndjson';
+          } else {
+            return;
+          }
+        } else {
+          framingMode = 'header';
+          const m = /(?:^|\r?\n)Content-Length:\s*(\d+)/i.exec(rawBuf.subarray(0, headerEnd).toString('utf8'));
+          if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
+          const bodyLen = Number(m[1]);
+          if (bodyLen > MAX_STDIO_BUFFER_BYTES) {
+            rawBuf = Buffer.alloc(0);
+            writeResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Stdio frame exceeded 16MB buffer cap' } });
+            return;
+          }
+          const totalNeeded = headerEnd + sepLen + bodyLen;
+          if (rawBuf.length < totalNeeded) return;
+          const bodyStr = rawBuf.subarray(headerEnd + sepLen, totalNeeded).toString('utf8');
+          rawBuf = rawBuf.subarray(totalNeeded);
+          dispatchParsed(bodyStr);
+          continue;
         }
-        const totalNeeded = headerEnd + sepLen + bodyLen;
-        if (rawBuf.length < totalNeeded) return;
-        const bodyStr = rawBuf.subarray(headerEnd + sepLen, totalNeeded).toString('utf8');
-        rawBuf = rawBuf.subarray(totalNeeded);
-        dispatchParsed(bodyStr);
-      } else {
-        if (!framingMode) framingMode = 'ndjson';
-        const nlIdx = rawBuf.indexOf(0x0a);
-        if (nlIdx < 0) return;
-        const lineStr = rawBuf.subarray(0, nlIdx).toString('utf8').trim();
-        rawBuf = rawBuf.subarray(nlIdx + 1);
-        if (lineStr) dispatchParsed(lineStr);
       }
+      if (!framingMode) framingMode = 'ndjson';
+      const nlIdx = rawBuf.indexOf(0x0a);
+      if (nlIdx < 0) return;
+      const lineStr = rawBuf.subarray(0, nlIdx).toString('utf8').trim();
+      rawBuf = rawBuf.subarray(nlIdx + 1);
+      if (lineStr) dispatchParsed(lineStr);
     }
   };
 
@@ -417,8 +435,11 @@ export function startStdioMcpServer(service = new CustomModelsService()) {
 }
 
 const isDirectEntry = (() => {
+  if (!process.argv[1]) return false;
   try {
-    return process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+    const selfReal = fs.realpathSync(fileURLToPath(import.meta.url));
+    const argvReal = fs.realpathSync(path.resolve(process.argv[1]));
+    return process.platform === 'win32' ? selfReal.toLowerCase() === argvReal.toLowerCase() : selfReal === argvReal;
   } catch {
     return false;
   }

@@ -1644,7 +1644,7 @@ if (COMP_TIDS.has(tid) || cls.includes('surface-composer-card') || cls.includes(
 const isMdlOnly = tid === 'model-selector-panel' || aMdl || (hc && !tid && !el.id && !!qs(el, MODEL_PANEL_SEL));
 const isMP = isMdlOnly || el.id === 'ag-pulse-status-bar' || el.id === 'ag-prism-pulse-bar' || ha(el, 'data-ag-prism-pulse-bar') || ga(el, 'data-ag-prism-fallback') === '1' || ga(el, 'data-ag-pulse-bar') === 'true' || el.id === 'context-card' || q('#context-card');
 const isDR = role === 'dialog' || q('[role="dialog"]');
-if (isMdlOnly) { df.o = true; ipd = true; }
+if (isMdlOnly) { df.o = true; ipd = true; const mo = cl(el, '.agy-overlay') || (el.classList?.contains?.('agy-overlay') ? el : hc && qs(el, '.agy-overlay')); if (mo) setAttrIfChanged(mo, 'data-ag-cs-model-overlay', '1'); }
 else if (isMP) { df.c = true; if (!aMdl) { df.o = true; if (ia) tb = true; } }
 else if (isDR || aDlg) chkDlg(isDR);
 else if (tid === 'overview-panel' || cls.includes('agy-overlay') || q('[data-testid="overview-panel"]') || (q('.agy-overlay') && !q(HC_S))) df.o = true;
@@ -2047,9 +2047,9 @@ if (hb) dirtyAddedRoots.add(el);
         dispatchComposerSubmit(ev.target);
         return;
       }
-      if (ev.key === '[' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !isEditableTarget(ev.target) && !cl(ev.target, '[role="dialog"], .monaco-editor')) {
+      if (ev.key === '[' && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !isEditableTarget(ev.target) && !cl(ev.target, '[role="dialog"], .monaco-editor, #ag-prism-custom-models-drawer, .ag-cm-backdrop, .ag-cs-ctx-menu')) {
         const html = de(), k = 'data-ag-cs-sidebar-collapsed';
-        if (!html || cfg.sidebarRestyle === false) return;
+        if (!html || cfg.sidebarRestyle === false || ga(html, 'data-ag-pp-open') === '1' || qs(D, '.ag-cm-backdrop, .ag-cs-ctx-menu')) return;
         bumpResizingPulse();
         ga(html, k) === '1' ? ra(html, k) : sa(html, k, '1');
       }

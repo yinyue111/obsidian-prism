@@ -2,9 +2,9 @@
 import os from 'node:os';
 
 export const SECRET_TOKEN_RE =
-  /(sk-[A-Za-z0-9_\-]{6,}|AIza[A-Za-z0-9_\-]{12,}|xai-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|Bearer\s+[A-Za-z0-9._\-]{8,})/gi;
+  /(sk-[A-Za-z0-9_\-]{6,}|rk-[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{12,}|xai-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|Bearer\s+[A-Za-z0-9._~+/=\-]{8,})/gi;
 
-export const URL_SECRET_QUERY_RE = /([?&](?:token|auth|signature|key|secret)=)[^&\s#"']+/gi;
+export const URL_SECRET_QUERY_RE = /([?&](?:token|access_token|auth|signature|x-amz-signature|sig|api_key|apikey|key|secret)=)[^&\s#"']+/gi;
 
 function escapeRegexChars(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

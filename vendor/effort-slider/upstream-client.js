@@ -18,23 +18,17 @@ if (a === b) return true;
 var ka = _normEffTxt(a), kb = _normEffTxt(b);
 return ka && kb ? ka === kb : Boolean(a && b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase());
 }
-var _NO_TR_A = { "data-ag-i18n-skip": "1", "data-ag-no-tr": "1", "data-no-translate": "1", "data-translate": "no", translate: "no", "data-ag-localization-skip": "true", "data-agy-no-translate": "true", "data-antigravity-zh-skip": "1", "data-ag-no-i18n": "" };
-function markNoTranslate(el) {
-if (!el) return el;
-var hc = el.classList && el.classList.contains ? el.classList.contains("notranslate") : (typeof el.className === "string" && /(?:^|\s)notranslate(?:\s|$)/.test(el.className));
-if (hc && el.getAttribute && el.getAttribute("data-ag-i18n-skip") === "1" && el.getAttribute("data-antigravity-zh-skip") === "1" && el.getAttribute("data-ag-no-i18n") === "") return el;
-if (el.setAttribute) {
-for (var k in _NO_TR_A) if (!el.getAttribute || el.getAttribute(k) !== _NO_TR_A[k]) el.setAttribute(k, _NO_TR_A[k]);
-}
-if (!hc) {
-if (el.classList && el.classList.add) el.classList.add("notranslate");
-else if (typeof el.className === "string") el.className += (el.className ? " " : "") + "notranslate";
-}
+var _NO_TR_A={"data-ag-i18n-skip":"1","data-ag-no-tr":"1","data-no-translate":"1","data-translate":"no",translate:"no","data-ag-localization-skip":"true","data-agy-no-translate":"true","data-antigravity-zh-skip":"1","data-ag-no-i18n":""};
+function markNoTranslate(el){
+if(!el)return el;
+var hc=el.classList&&el.classList.contains?el.classList.contains("notranslate"):(typeof el.className==="string"&&/(?:^|\s)notranslate(?:\s|$)/.test(el.className));
+if(hc&&el.getAttribute&&el.getAttribute("data-ag-i18n-skip")==="1"&&el.getAttribute("data-antigravity-zh-skip")==="1"&&el.getAttribute("data-ag-no-i18n")==="")return el;
+if(el.setAttribute){for(var k in _NO_TR_A)if(!el.getAttribute||el.getAttribute(k)!==_NO_TR_A[k])el.setAttribute(k,_NO_TR_A[k]);}
+if(!hc){if(el.classList&&el.classList.add)el.classList.add("notranslate");else if(typeof el.className==="string")el.className+=(el.className?" ":"")+"notranslate";}
 return el;
 }
 var CLAUDE_CELL=28/6,CLAUDE_SWEEP_MS=1600;
 function isClaudeModel(name){return typeof name==="string"&&/claude/i.test(name);}
-// 物理运动参数
 var _F=Object.freeze,MOTION=_F({maxSpeed:3.2,accel:28,decel:18,snapEps:0.0015,velEps:0.01}),MOTION_REDUCED=_F({maxSpeed:1e6,accel:1e9,decel:1e9,snapEps:1e-4,velEps:1e6}),MOTION_FAST=_F({maxSpeed:18,accel:260,decel:180,snapEps:0.002,velEps:0.04});
 var _REL_PRJ=0.09,_PS_EMA=0.45,_PS_STL=0.05,_PS_TAU=0.035,SETTINGS_KEY="ag.codexEffortSlider.settings.v1",LEGACY_SETTINGS_KEY="dsh.codexEffortSlider.settings.v1",SETTINGS_EVENT="ag:codex-effort-slider:settings",SETTINGS_VERSION=1;
 var SETTINGS_SCHEMA = _F([
@@ -451,8 +445,9 @@ if (n <= 1) return "";
 var tone = accentOverride || resolvePrismAccentTone(null, null);
 if (tone === "mono") return "";
 var tp = !isClaude && TONE_PAL[tone];
-var lo = isClaude ? "#94a3b8" : tp ? tp[1] : "#4d93f8";
-var hi = isClaude ? "#c4b5fd" : tp ? tp[3] : "#8b5cf6";
+var lt = typeof document === "object" && document?.documentElement?.getAttribute?.("data-ag-cs-theme") === "light";
+var lo = lt ? (isClaude ? "#9a3412" : "#1d4ed8") : isClaude ? "#94a3b8" : tp ? tp[1] : "#4d93f8";
+var hi = lt ? "#6d28d9" : isClaude ? "#c4b5fd" : tp ? tp[3] : "#8b5cf6";
 if (isMax || index === n - 1) return hi;
 var idx = typeof index === "number" && index >= 0 ? index : 0;
 var first = hasOffFirst ? 1 : 0;

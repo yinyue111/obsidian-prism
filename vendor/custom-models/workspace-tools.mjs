@@ -190,7 +190,7 @@ function normCmp(p) {
 
 function stripFileUri(rawInput) {
   const trimmed = String(rawInput || '').trim();
-  if (!/^file:\/\//i.test(trimmed)) return trimmed;
+  if (!/^file:\/\//i.test(trimmed)) return trimmed.replace(/^\/+([A-Za-z]:[\\/])/, '$1');
   try {
     return fileURLToPath(trimmed);
   } catch {
@@ -349,6 +349,7 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
     });
     let matcher = null;
     if (args.isRegex) {
+      if (/\([^)]*[+*][^)]*\)[+*?{]/.test(query)) throw new Error('Unsafe nested quantifier regex pattern');
       try { matcher = new RegExp(query.slice(0, 180), 'i'); }
       catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
     }
@@ -368,7 +369,7 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
       if (buf.subarray(0, 512).includes(0)) return;
       const lines = buf.toString('utf8').split(/\r?\n/);
       for (let i = 0; i < lines.length && hits.length < 60; i++) {
-        if (matcher ? matcher.test(lines[i]) : lines[i].toLowerCase().includes(needle)) {
+        if (matcher ? matcher.test(lines[i].slice(0, 4096)) : lines[i].toLowerCase().includes(needle)) {
           hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
         }
       }
@@ -417,6 +418,7 @@ export async function executeReadOnlyWorkspaceToolAsync(toolName, args = {}, wor
     });
     let matcher = null;
     if (args.isRegex) {
+      if (/\([^)]*[+*][^)]*\)[+*?{]/.test(query)) throw new Error('Unsafe nested quantifier regex pattern');
       try { matcher = new RegExp(query.slice(0, 180), 'i'); }
       catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
     }
@@ -437,7 +439,7 @@ export async function executeReadOnlyWorkspaceToolAsync(toolName, args = {}, wor
       if (buf.subarray(0, 512).includes(0)) return;
       const lines = buf.toString('utf8').split(/\r?\n/);
       for (let i = 0; i < lines.length && hits.length < 60; i++) {
-        if (matcher ? matcher.test(lines[i]) : lines[i].toLowerCase().includes(needle)) {
+        if (matcher ? matcher.test(lines[i].slice(0, 4096)) : lines[i].toLowerCase().includes(needle)) {
           hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
         }
       }
@@ -468,7 +470,9 @@ export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
   const { absPath, relPath } = resolveSafeWorkspacePath(workspaceRoot, args.path, { allowMissingLeaf: !isDelete });
   if (relPath === '.') throw new Error('Target file path is required');
   const existed = fs.existsSync(absPath);
-  const beforeMode = existed ? fs.statSync(absPath).mode & 0o777 : 0o644;
+  const stBefore = existed ? fs.statSync(absPath) : null;
+  if (stBefore && stBefore.size > MAX_READ_BYTES) throw new Error(`Target file exceeds ${MAX_READ_BYTES} bytes safety cap`);
+  const beforeMode = stBefore ? stBefore.mode & 0o777 : 0o644;
   const beforeContent = existed ? fs.readFileSync(absPath, 'utf8') : null;
   const beforeSha256 = existed ? sha256Utf8(beforeContent) : null;
 
@@ -478,8 +482,9 @@ export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
     afterContent = null;
   } else if (toolName === 'edit_workspace_file') {
     if (!existed || beforeContent === null) throw new Error(`Cannot edit non-existent file: ${relPath}`);
-    const target = String(args.target ?? '');
-    const replacement = String(args.replacement ?? '');
+    if (typeof args.target !== 'string' || typeof args.replacement !== 'string') throw new Error('target and replacement strings are required');
+    const target = args.target;
+    const replacement = args.replacement;
     if (!target) throw new Error('target block must be non-empty');
     const exactCount = countOccurrences(beforeContent, target);
     if (exactCount > 1) {
@@ -502,7 +507,8 @@ export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
       afterContent = hadCrlfOnly ? replacedLf.replace(/\n/g, '\r\n') : replacedLf;
     }
   } else if (toolName === 'write_workspace_file') {
-    afterContent = String(args.content ?? '');
+    if (typeof args.content !== 'string') throw new Error('content string is required for write_workspace_file');
+    afterContent = args.content;
   } else {
     throw new Error(`Unsupported mutation tool: ${toolName}`);
   }
@@ -546,6 +552,7 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
       : '/bin/sh';
   const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', cmdStr] : ['-lc', cmdStr];
 
+  if (signal?.aborted) return '[Aborted before spawn]';
   return new Promise((resolve) => {
     const isPosix = process.platform !== 'win32';
     const child = spawn(shellBin, shellArgs, {
@@ -573,7 +580,8 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
       }
     };
     const append = (chunk) => {
-      if (out.length < MAX_TERMINAL_OUTPUT_CHARS) out += chunk.toString('utf8');
+      const rem = MAX_TERMINAL_OUTPUT_CHARS - out.length;
+      if (rem > 0) out += (Buffer.isBuffer(chunk) ? chunk.subarray(0, rem * 4) : Buffer.from(String(chunk)).subarray(0, rem * 4)).toString('utf8');
     };
     child.stdout.on('data', append);
     child.stderr.on('data', append);
@@ -605,13 +613,15 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
 }
 
 export async function fetchSafeWebUrl(rawUrl, { fetchImpl, dnsLookup, skipDnsLookup, signal } = {}) {
+  if (signal?.aborted) throw signal.reason || new Error('Aborted');
   const url = String(rawUrl || '').trim();
   await verifyOutboundUrlSafety(url, { dnsLookup, skipDnsLookup: Boolean(skipDnsLookup) });
   const fn = fetchImpl || globalThis.fetch;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(new Error('Fetch timed out')), 15000);
   if (typeof timer.unref === 'function') timer.unref();
-  if (signal) signal.addEventListener('abort', () => ac.abort(), { once: true });
+  const onAbort = () => ac.abort(signal?.reason || new Error('Aborted'));
+  if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
   try {
     const res = await fn(url, { method: 'GET', redirect: 'error', signal: ac.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -625,6 +635,7 @@ export async function fetchSafeWebUrl(rawUrl, { fetchImpl, dnsLookup, skipDnsLoo
     return `URL: ${url}\n\n${text.slice(0, 24000)}`;
   } finally {
     clearTimeout(timer);
+    if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
   }
 }
 
@@ -677,7 +688,7 @@ export function matchesAllowedWorkspacePaths(relPath, allowedPaths = null) {
     } else if (pat.endsWith('/')) {
       if (cleanRel.startsWith(pat)) return true;
     } else if (pat.includes('*')) {
-      const regexSrc = '^' + pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$';
+      const regexSrc = '^' + pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\0/g, '.*') + '$';
       if (new RegExp(regexSrc).test(cleanRel)) return true;
     } else if (cleanRel === pat || cleanRel.startsWith(`${pat}/`)) {
       return true;
@@ -759,12 +770,13 @@ export class UndoSnapshotManager {
     const rec = this._records.get(String(undoId || '').trim());
     if (!rec) throw new Error('Undo snapshot not found or expired');
     if (rec.undone) throw new Error('This file edit has already been undone');
-    if (rec.afterSha256 && fs.existsSync(rec.absPath)) {
+    if (rec.afterSha256) {
+      if (!fs.existsSync(rec.absPath)) throw new Error(`Cannot undo ${rec.relPath}: file was deleted after this edit`);
       assertNoSymlink(rec.absPath);
       const curSha = sha256Utf8(fs.readFileSync(rec.absPath, 'utf8'));
-      if (curSha !== rec.afterSha256) {
-        throw new Error(`Cannot undo ${rec.relPath}: file was modified after this edit`);
-      }
+      if (curSha !== rec.afterSha256) throw new Error(`Cannot undo ${rec.relPath}: file was modified after this edit`);
+    } else if (fs.existsSync(rec.absPath)) {
+      throw new Error(`Cannot undo deletion of ${rec.relPath}: a new file now exists at that path`);
     }
     if (!rec.existed || rec.beforeContent === null) {
       assertNoSymlink(rec.absPath);

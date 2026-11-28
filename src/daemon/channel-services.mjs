@@ -54,6 +54,7 @@ export class ChannelServiceManager {
   }
 
   markStarted() {
+    this._thoughtStopped = false;
     this._sidebarStopped = false;
     this._wallpaperStopped = false;
     this._suggesterStopped = false;
@@ -61,6 +62,7 @@ export class ChannelServiceManager {
   }
 
   markStopping() {
+    this._thoughtStopped = true;
     this._sidebarStopped = true;
     this._wallpaperStopped = true;
     this._suggesterStopped = true;
@@ -182,9 +184,17 @@ export class ChannelServiceManager {
               getService: async () => this._lazyCustomModelsService,
               logger: (m) => this._log(m),
             });
-            await bridge.start().catch((err) => this._log(`[cm-bridge] start skipped: ${err?.message || err}`));
-            if (this._customModelsStopped) await bridge.stop().catch(() => {});
-            else this._customModelsBridge = bridge;
+            const started = await bridge.start().then(
+              () => true,
+              (err) => {
+                this._log(`[cm-bridge] start skipped: ${err?.message || err}`);
+                return false;
+              }
+            );
+            if (started) {
+              if (this._customModelsStopped) await bridge.stop().catch(() => {});
+              else this._customModelsBridge = bridge;
+            }
           }
         }
       }

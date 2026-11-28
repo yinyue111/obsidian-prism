@@ -29,7 +29,7 @@ const INLINE_DIFF_CACHE_MAX = 48;
 const INLINE_DIFF_MAX_CONCURRENCY = 3;
 const INLINE_DIFF_MAX_QUEUE = 16;
 const INLINE_DIFF_MAX_GIT_CONFIG_BYTES = 64 * 1024;
-const INLINE_DIFF_UNSAFE_GIT_CONFIG_FILTER_RE = /(^|\r?\n)\s*\[filter\s+/i;
+const INLINE_DIFF_UNSAFE_GIT_CONFIG_FILTER_RE = /(^|\r?\n)\s*\[(?:filter|include(?:if)?)\b/i;
 const INLINE_DIFF_UNSAFE_GIT_CONFIG_FSMONITOR_RE = /\bfsmonitor\s*=/i;
 
 const inlineDiffLruCache = new Map();

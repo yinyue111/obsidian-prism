@@ -57,34 +57,13 @@
   ].map(([id, name, protocol, defaultBaseUrl, k]) => ({ id, name, protocol, defaultBaseUrl, keylessAllowed: Boolean(k) }));
 
   const UI_CSS = [
-    '.ag-cm-set-card{margin-top:10px;padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.22);background:rgba(148,163,184,.05);display:flex;flex-direction:column;gap:8px}',
-    'html[data-ag-cs-theme="light"] .ag-cm-set-card{background:#F8FAFC;border-color:rgba(15,23,42,.12);color:#0F172A}',
-    '.ag-cm-set-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
-    '.ag-cm-set-title{font-size:13px;font-weight:600}.ag-cm-set-desc{font-size:11.5px;color:var(--muted-foreground,#94A3B8);line-height:1.45}.ag-cm-set-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
-    '.ag-cm-btn{height:30px;padding:0 12px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(148,163,184,.09);color:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:4px}',
-    '.ag-cm-btn:hover{border-color:var(--primary,#669DF6)}.ag-cm-btn-pri{background:var(--primary,#669DF6);color:#090D16;border-color:transparent;font-weight:600}',
-    'html[data-ag-cs-theme="light"] .ag-cm-btn-pri{background:#2563EB;color:#FFF}.ag-cm-btn-danger{color:#EF4444;border-color:rgba(239,68,68,.35);background:transparent}',
-    '.ag-cm-backdrop{position:fixed;inset:0;z-index:2147483640;background:rgba(4,6,12,.62);display:flex;align-items:center;justify-content:center;padding:16px}',
-    '.ag-cm-modal{width:min(880px,96vw);max-height:88vh;display:flex;flex-direction:column;border-radius:14px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-2,#12151E);color:var(--foreground,#F2F2F5);box-shadow:0 24px 64px rgba(0,0,0,.55);overflow:hidden}',
-    'html[data-ag-cs-theme="light"] .ag-cm-modal{background:#FFF;color:#0F172A;border-color:rgba(15,23,42,.14)}',
-    '.ag-cm-m-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(148,163,184,.16)}',
-    '.ag-cm-m-body{display:grid;grid-template-columns:220px 1fr;min-height:460px;max-height:calc(88vh - 56px);overflow:hidden}',
-    '.ag-cm-m-list{border-right:1px solid rgba(148,163,184,.16);padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;background:rgba(148,163,184,.03)}',
-    '.ag-cm-m-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border-radius:8px;border:1px solid transparent;background:transparent;color:inherit;font-size:12.5px;cursor:pointer;text-align:left}',
-    '.ag-cm-m-item:hover{background:rgba(148,163,184,.1)}.ag-cm-m-item[data-sel="true"]{background:rgba(102,157,246,.15);border-color:rgba(102,157,246,.36);font-weight:600}',
-    '.ag-cm-m-cnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:rgba(148,163,184,.16);color:var(--muted-foreground,#94A3B8);flex:0 0 auto}',
-    '.ag-cm-m-form{padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}.ag-cm-box{padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(148,163,184,.04);display:flex;flex-direction:column;gap:10px}',
-    'html[data-ag-cs-theme="light"] .ag-cm-box{background:#F8FAFC;border-color:rgba(15,23,42,.1)}.ag-cm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.ag-cm-field{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:500}',
-    '.ag-cm-inp,.ag-cm-sel{height:32px;padding:0 10px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(0,0,0,.22);color:inherit;font-size:12.5px;outline:0;width:100%;min-width:0;box-sizing:border-box}',
-    'html[data-ag-cs-theme="light"] .ag-cm-inp,html[data-ag-cs-theme="light"] .ag-cm-sel{background:#FFF;color:#0F172A;border-color:rgba(15,23,42,.18)}.ag-cm-inp:focus,.ag-cm-sel:focus{border-color:var(--primary,#669DF6)}',
-    '.ag-cm-inline{display:flex;align-items:center;gap:8px}.ag-cm-inline>.ag-cm-inp{flex:1 1 auto}.ag-cm-fetch-drawer{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;border:1px dashed rgba(102,157,246,.35);background:rgba(102,157,246,.05)}',
-    '.ag-cm-fetch-grid{display:flex;flex-wrap:wrap;gap:5px;max-height:135px;overflow-y:auto}.ag-cm-pick-chip{height:25px;padding:0 8px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap}',
-    '.ag-cm-pick-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.12)}.ag-cm-pick-chip[data-added="1"]{opacity:.55;border-style:dashed}.ag-cm-mlist{display:flex;flex-direction:column;gap:6px}',
-    '.ag-cm-mrow{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(0,0,0,.14)}html[data-ag-cs-theme="light"] .ag-cm-mrow{background:#FFF;border-color:rgba(15,23,42,.1)}',
-    '.ag-cm-mname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}.ag-cm-msel{width:108px;height:26px;padding:0 6px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11px;flex:0 0 auto}',
-    '.ag-cm-mtog{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.26);background:transparent;color:var(--muted-foreground,#94A3B8);font-size:10.5px;font-weight:600;cursor:pointer;flex:0 0 auto}',
-    '.ag-cm-mtog[data-on="1"]{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.14);color:#22C55E}html[data-ag-cs-theme="light"] .ag-cm-mtog[data-on="1"]{color:#15803D}',
-    '.ag-cm-notice{font-size:11.5px;padding:7px 10px;border-radius:7px;background:rgba(148,163,184,.1);color:var(--foreground,#F2F2F5)}html[data-ag-cs-theme="light"] .ag-cm-notice{color:#0F172A;background:#F1F5F9}.ag-cm-notice[data-err="1"]{color:#EF4444;background:rgba(239,68,68,.12)}',
+    '.ag-cm-set-card{margin-top:10px;padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.22);background:rgba(148,163,184,.05);display:flex;flex-direction:column;gap:8px}html[data-ag-cs-theme="light"] .ag-cm-set-card{background:#F8FAFC;border-color:rgba(15,23,42,.12);color:#0F172A}.ag-cm-set-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.ag-cm-set-title{font-size:13px;font-weight:600}.ag-cm-set-desc{font-size:11.5px;color:var(--muted-foreground,#94A3B8);line-height:1.45}.ag-cm-set-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+    '.ag-cm-btn{height:30px;padding:0 12px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(148,163,184,.09);color:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:4px}.ag-cm-btn:hover{border-color:var(--primary,#669DF6)}.ag-cm-btn-pri{background:var(--primary,#669DF6);color:#090D16;border-color:transparent;font-weight:600}html[data-ag-cs-theme="light"] .ag-cm-btn-pri{background:#2563EB;color:#FFF}.ag-cm-btn-danger{color:#EF4444;border-color:rgba(239,68,68,.35);background:transparent}',
+    '.ag-cm-backdrop{position:fixed;inset:0;z-index:2147483640;background:rgba(4,6,12,.62);display:flex;align-items:center;justify-content:center;padding:16px}.ag-cm-modal{width:min(880px,96vw);max-height:88vh;display:flex;flex-direction:column;border-radius:14px;border:1px solid rgba(148,163,184,.26);background:var(--ag-cs-tonal-2,#12151E);color:var(--foreground,#F2F2F5);box-shadow:0 24px 64px rgba(0,0,0,.55);overflow:hidden}html[data-ag-cs-theme="light"] .ag-cm-modal{background:#FFF;color:#0F172A;border-color:rgba(15,23,42,.14)}.ag-cm-m-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(148,163,184,.16)}',
+    '.ag-cm-m-body{display:grid;grid-template-columns:220px 1fr;min-height:460px;max-height:calc(88vh - 56px);overflow:hidden}.ag-cm-m-list{border-right:1px solid rgba(148,163,184,.16);padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;background:rgba(148,163,184,.03)}.ag-cm-m-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border-radius:8px;border:1px solid transparent;background:transparent;color:inherit;font-size:12.5px;cursor:pointer;text-align:left}.ag-cm-m-item:hover{background:rgba(148,163,184,.1)}.ag-cm-m-item[data-sel="true"]{background:rgba(102,157,246,.15);border-color:rgba(102,157,246,.36);font-weight:600}.ag-cm-m-cnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:rgba(148,163,184,.16);color:var(--muted-foreground,#94A3B8);flex:0 0 auto}',
+    '.ag-cm-m-form{padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}.ag-cm-box{padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(148,163,184,.04);display:flex;flex-direction:column;gap:10px}html[data-ag-cs-theme="light"] .ag-cm-box{background:#F8FAFC;border-color:rgba(15,23,42,.1)}.ag-cm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.ag-cm-field{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:500}.ag-cm-inp,.ag-cm-sel{height:32px;padding:0 10px;border-radius:7px;border:1px solid rgba(148,163,184,.28);background:rgba(0,0,0,.22);color:inherit;font-size:12.5px;outline:0;width:100%;min-width:0;box-sizing:border-box}html[data-ag-cs-theme="light"] .ag-cm-inp,html[data-ag-cs-theme="light"] .ag-cm-sel{background:#FFF;color:#0F172A;border-color:rgba(15,23,42,.18)}.ag-cm-inp:focus,.ag-cm-sel:focus{border-color:var(--primary,#669DF6)}',
+    '.ag-cm-inline{display:flex;align-items:center;gap:8px}.ag-cm-inline>.ag-cm-inp{flex:1 1 auto}.ag-cm-fetch-drawer{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;border:1px dashed rgba(102,157,246,.35);background:rgba(102,157,246,.05)}.ag-cm-fetch-grid{display:flex;flex-wrap:wrap;gap:5px;max-height:135px;overflow-y:auto}.ag-cm-pick-chip{height:25px;padding:0 8px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap}.ag-cm-pick-chip:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.12)}.ag-cm-pick-chip[data-added="1"]{opacity:.55;border-style:dashed}.ag-cm-mlist{display:flex;flex-direction:column;gap:6px}',
+    '.ag-cm-mrow{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(0,0,0,.14)}html[data-ag-cs-theme="light"] .ag-cm-mrow{background:#FFF;border-color:rgba(15,23,42,.1)}.ag-cm-mname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}.ag-cm-msel{width:108px;height:26px;padding:0 6px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11px;flex:0 0 auto}.ag-cm-mtog{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.26);background:transparent;color:var(--muted-foreground,#94A3B8);font-size:10.5px;font-weight:600;cursor:pointer;flex:0 0 auto}.ag-cm-mtog[data-on="1"]{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.14);color:#22C55E}html[data-ag-cs-theme="light"] .ag-cm-mtog[data-on="1"]{color:#15803D}.ag-cm-notice{font-size:11.5px;padding:7px 10px;border-radius:7px;background:rgba(148,163,184,.1);color:var(--foreground,#F2F2F5)}html[data-ag-cs-theme="light"] .ag-cm-notice{color:#0F172A;background:#F1F5F9}.ag-cm-notice[data-err="1"]{color:#EF4444;background:rgba(239,68,68,.12)}',
   ].join('');
 
   const fmt = (tpl, args) => String(tpl || '').replace(/\{(\d)\}/g, (_, i) => String(args[i] ?? ''));
@@ -135,7 +114,7 @@
     }
   }
 
-  let activeBackdrop = null;
+  let activeBackdrop = null, activeEscOff = null;
   let currentState = { activeModelId: '', providers: [], models: [], presets: FALLBACK_PRESETS };
   let activeModalSync = null;
   let activeCardBadgeUpdater = null;
@@ -144,6 +123,8 @@
   const getClient = () => G.__agPrismCustomModels || (typeof window !== 'undefined' ? window.__agPrismCustomModels : null);
 
   function closeModal() {
+    try { activeEscOff?.(); } catch {}
+    activeEscOff = null;
     if (activeBackdrop) {
       activeBackdrop.remove();
       activeBackdrop = null;
@@ -157,6 +138,9 @@
     ensureStyle(doc);
     if (opts.state && typeof opts.state === 'object') currentState = opts.state;
     closeModal();
+    const onEsc = (ev) => { if (ev.key === 'Escape') { ev.preventDefault?.(); ev.stopPropagation?.(); closeModal(); } };
+    doc.addEventListener?.('keydown', onEsc, true);
+    activeEscOff = () => doc.removeEventListener?.('keydown', onEsc, true);
 
     const t = DICT[resolveLang(doc)] || DICT.en;
     const presets = Array.isArray(currentState.presets) && currentState.presets.length > 0 ? currentState.presets : FALLBACK_PRESETS;
@@ -170,6 +154,7 @@
     if (!selectedProvId && providers().length > 0) selectedProvId = providers()[0].id;
 
     let clearApiKeyFlag = false;
+    let isNewDraft = !selectedProvId;
     let fetchedModelIds = [];
 
     const backdrop = mk(doc, 'div', 'ag-cm-backdrop');
@@ -177,6 +162,8 @@
     backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
 
     const modal = mk(doc, 'div', 'ag-cm-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
     const hd = mk(doc, 'div', 'ag-cm-m-hd');
     hd.appendChild(mk(doc, 'strong', '', t.modalTitle));
 
@@ -236,17 +223,11 @@
     modSecHd.appendChild(batchBar);
     modBox.appendChild(modSecHd);
 
-    const addModRow = mk(doc, 'div', 'ag-cm-inline');
-    const modInput = mk(doc, 'input', 'ag-cm-inp');
-    modInput.type = 'text';
-    modInput.placeholder = t.modelInputPh;
-    const addModBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-pri', t.addModelBtn);
-    addModBtn.type = 'button';
-    const fetchBtn = mk(doc, 'button', 'ag-cm-btn', t.fetchBtn);
-    fetchBtn.type = 'button';
-    addModRow.appendChild(modInput);
-    addModRow.appendChild(addModBtn);
-    addModRow.appendChild(fetchBtn);
+    const addModRow = ap(mk(doc, 'div', 'ag-cm-inline'),
+      Object.assign(mk(doc, 'input', 'ag-cm-inp'), { type: 'text', placeholder: t.modelInputPh }),
+      Object.assign(mk(doc, 'button', 'ag-cm-btn ag-cm-btn-pri', t.addModelBtn), { type: 'button' }),
+      Object.assign(mk(doc, 'button', 'ag-cm-btn', t.fetchBtn), { type: 'button' }));
+    const [modInput, addModBtn, fetchBtn] = addModRow.children;
 
     const fetchDrawer = mk(doc, 'div', 'ag-cm-fetch-drawer');
     fetchDrawer.hidden = true;
@@ -485,6 +466,7 @@
         item.appendChild(mk(doc, 'span', 'ag-cm-m-cnt', `${enCnt}/${(p.models || []).length}`));
         item.addEventListener('click', () => {
           selectedProvId = p.id;
+          isNewDraft = false;
           renderProviderSidebar();
           loadProviderIntoForm(p);
         });
@@ -496,12 +478,12 @@
       const p = presets.find((x) => x.id === presetSel.value);
       if (!p) return;
       protoSel.value = p.protocol;
-      if (!selectedProvId) urlInp.value = p.defaultBaseUrl;
+      if (!selectedProvId) { urlInp.value = p.defaultBaseUrl; keyInp.value = ''; }
       keyInp.placeholder = p.keylessAllowed ? t.apiKeyLocalPh : 'sk-...';
     });
 
     clrKeyBtn.addEventListener('click', () => { clearApiKeyFlag = true; keyInp.value = ''; keyInp.placeholder = 'sk-...'; });
-    addProvBtn.addEventListener('click', () => { selectedProvId = ''; renderProviderSidebar(); loadProviderIntoForm(null); });
+    addProvBtn.addEventListener('click', () => { selectedProvId = ''; isNewDraft = true; renderProviderSidebar(); loadProviderIntoForm(null); });
     filterInp.addEventListener('input', renderFetchedGrid);
 
     addModBtn.addEventListener('click', () => {
@@ -543,7 +525,7 @@
       const res = await bridge.call('save-provider', draft);
       if (res && res.ok) {
         currentState = res;
-        if (res.savedProvider?.id) selectedProvId = res.savedProvider.id;
+        if (res.savedProvider?.id) { selectedProvId = res.savedProvider.id; isNewDraft = false; }
         getClient()?.applyState?.(res);
         renderProviderSidebar();
         loadProviderIntoForm(getSelectedProvider());
@@ -611,9 +593,9 @@
     activeBackdrop = backdrop;
     activeModalSync = (next) => {
       currentState = next;
-      if (!selectedProvId && next.providers?.[0]?.id) selectedProvId = next.providers[0].id;
+      if (!selectedProvId && !isNewDraft && next.providers?.[0]?.id) selectedProvId = next.providers[0].id;
       renderProviderSidebar();
-      renderConfiguredModels();
+      if (!isNewDraft) renderConfiguredModels();
     };
 
     renderProviderSidebar();

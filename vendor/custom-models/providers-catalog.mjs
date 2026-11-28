@@ -10,8 +10,8 @@ export const MAX_MODEL_ID_LEN = 160;
 export const MAX_BASE_URL_LEN = 512;
 export const MAX_API_KEY_LEN = 512;
 export const MAX_SYSTEM_PROMPT_LEN = 16384;
-export const MAX_CHAT_MESSAGES = 80;
-export const MAX_CHAT_CONTENT_LEN = 131072;
+export const MAX_CHAT_MESSAGES = 200;
+export const MAX_CHAT_CONTENT_LEN = 1048576;
 
 export const PROTOCOLS = Object.freeze([
   'openai-completions',

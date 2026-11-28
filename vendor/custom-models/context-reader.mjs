@@ -9,7 +9,7 @@ import { validateWorkspaceRoot } from './workspace-tools.mjs';
 
 function stripFileUriToPath(rawInput) {
   const trimmed = String(rawInput || '').trim();
-  if (!/^file:\/\//i.test(trimmed)) return trimmed;
+  if (!/^file:\/\//i.test(trimmed)) return trimmed.replace(/^\/+([A-Za-z]:[\\/])/, '$1');
   try {
     return fileURLToPath(trimmed);
   } catch {

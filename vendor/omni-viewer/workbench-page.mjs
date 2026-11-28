@@ -516,11 +516,14 @@ function bootPrismWorkbench(INIT_STATE, I18N_TABLE) {
   const LANG_IDX = { 'zh-CN': 0, 'zh-TW': 1, en: 2, ja: 3, ko: 4, es: 5, fr: 6, de: 7, tr: 8 };
   const normalizeLang = (raw) => {
     const s = String(raw || '').trim();
-    const lo = s.toLowerCase();
+    const lo = s.toLowerCase().replace(/_/g, '-');
     if (lo === 'yue' || lo.startsWith('yue-') || lo === 'zh-yue' || lo.includes('cantonese')) return 'zh-CN';
     if (lo === 'zh-hk' || lo === 'zh-mo' || lo === 'zh-tw' || lo.startsWith('zh-hant')) return 'zh-TW';
-    if (lo === 'tr' || lo.startsWith('tr-') || lo === 'turkish' || lo === 'türkçe') return 'tr';
-    return Object.prototype.hasOwnProperty.call(LANG_IDX, s) ? s : 'zh-CN';
+    if (lo.startsWith('zh')) return 'zh-CN';
+    for (const code of ['en', 'ja', 'ko', 'es', 'fr', 'de', 'tr']) {
+      if (lo === code || lo.startsWith(`${code}-`)) return code;
+    }
+    return Object.prototype.hasOwnProperty.call(LANG_IDX, s) ? s : 'en';
   };
   const urlQs = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
   const readHashParams = () =>
@@ -552,9 +555,8 @@ function bootPrismWorkbench(INIT_STATE, I18N_TABLE) {
   function tr(key) {
     const row = I18N_TABLE[key];
     if (!row) return key;
-    const norm = normalizeLang(state.lang);
-    const idx = Object.prototype.hasOwnProperty.call(LANG_IDX, norm) ? LANG_IDX[norm] : 0;
-    return row[idx] !== undefined ? row[idx] : row[0];
+    const norm = normalizeLang(state.lang), idx = LANG_IDX[norm] ?? 0;
+    return row[idx] ?? row[0];
   }
 
   function formatBytes(bytes) {

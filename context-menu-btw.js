@@ -107,6 +107,7 @@
     let toastEl = null;
     let toastTid = null;
     let curSel = '';
+    let curRawSel = '';
     let items = [];
     let activeIdx = -1;
     let lastPos = null;
@@ -372,10 +373,11 @@
 
     const runAction = (id) => {
       const sel = curSel;
+      const rawText = curRawSel || sel;
       close();
       const r = safe(() =>
         id === 'copy'
-          ? copySelection(sel)
+          ? copySelection(rawText)
           : id === 'copilot'
           ? W.__agPrismCustomModels?.openWithContext?.({ quote: sel })
           : id === 'btw'
@@ -419,6 +421,7 @@
       items = [];
       activeIdx = -1;
       curSel = '';
+      curRawSel = '';
       lastPos = null;
       rawPos = null;
     };
@@ -429,11 +432,13 @@
       emitCtxOpen();
       if (opts.lang) lang = opts.lang === 'auto' ? autoLang('en') : rLang(opts.lang);
       const s = getSel();
-      const autoSel = !s || s.isCollapsed === true || toEl(s.anchorNode)?.closest?.(EDIT) ? '' : clip(s.toString?.());
+      const rawAuto = !s || s.isCollapsed === true || toEl(s.anchorNode)?.closest?.(EDIT) ? '' : String(s.toString?.() ?? '');
+      const autoSel = clip(rawAuto);
       const sel = opts.selectedText !== undefined ? clip(opts.selectedText) : autoSel;
       const hasSel = !!sel;
       const p = P();
       curSel = sel;
+      curRawSel = opts.selectedText !== undefined ? String(opts.selectedText ?? '') : rawAuto;
       rawPos = [x, y];
       const mk = (t, txt) => { const n = doc.createElement(t); if (txt != null) n.textContent = txt; return n; };
       const mkS = (t) => (doc.createElementNS ? doc.createElementNS(NS, t) : doc.createElement(t));
@@ -478,8 +483,8 @@
       const vw = +(win?.innerWidth || de?.clientWidth || 1280);
       const vh = +(win?.innerHeight || de?.clientHeight || 800);
       const rc = el.getBoundingClientRect?.();
-      const w = Math.round((rc?.width > 0 ? rc.width : el.offsetWidth) || 248);
-      const h = Math.round((rc?.height > 0 ? rc.height : el.offsetHeight) || (hasSel ? 304 : 212));
+      const w = Math.round((el.offsetWidth > 0 ? el.offsetWidth : rc?.width) || 248);
+      const h = Math.round((el.offsetHeight > 0 ? el.offsetHeight : rc?.height) || (hasSel ? 304 : 212));
       const fit = (v, sz, lim) => { const n = +v || 0; const f = n + sz + 8 > lim; return [Math.round(Math.max(8, Math.min(f ? n - sz : n, Math.max(8, lim - sz - 8)))), f]; };
       const [left, flipX] = fit(x, w, vw);
       const [top, flipY] = fit(y, h, vh);
@@ -510,7 +515,7 @@
         if (!isOpen() || !ev) return;
         const k = ev.key;
         const navMap = { Home: 0, End: items.length - 1, ArrowDown: activeIdx < 0 ? 0 : activeIdx + 1, ArrowUp: activeIdx < 0 ? items.length - 1 : activeIdx - 1 };
-        if (k === 'Escape') { stop(ev); close(); }
+        if (k === 'Escape' || k === 'Tab') { stop(ev); close(); }
         else if (k in navMap) { ev.preventDefault?.(); setActive(navMap[k]); }
         else if ((k === 'Enter' || k === ' ') && items[activeIdx]) { stop(ev); runAction(items[activeIdx].id); }
       });
