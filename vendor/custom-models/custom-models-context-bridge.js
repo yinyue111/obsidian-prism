@@ -28,8 +28,10 @@
     '.ag-cm-dd-glyph{width:14px;height:14px;flex:0 0 14px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary,#669DF6);}',
     '.ag-cm-dd-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     '.ag-cm-dd-tag{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.14);color:var(--muted-foreground,#94A3B8);flex:0 0 auto;}',
-    '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:200px;white-space:nowrap;}',
+    '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:200px;white-space:nowrap;transition:background-color .13s ease,border-color .13s ease,color .13s ease;}',
+    '.ag-cm-pill:hover{background:rgba(102,157,246,.16);border-color:rgba(102,157,246,.5);}',
     'html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.26);}',
+    'html[data-ag-cs-theme="light"] .ag-cm-pill:hover{background:rgba(37,99,235,.13);border-color:rgba(37,99,235,.42);}',
     '.ag-cm-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     '.ag-cm-drawer{position:fixed;top:40px;right:12px;bottom:12px;width:min(480px,calc(100vw - 24px));z-index:2147483600;display:flex;flex-direction:column;border-radius:16px;border:1px solid rgba(148,163,184,.22);background:var(--ag-cs-tonal-2,#12141C);color:var(--foreground,#F2F2F5);box-shadow:0 24px 56px rgba(0,0,0,.5);overflow:hidden;contain:layout paint;}',
     '.ag-cm-drawer[data-dock="1"]{top:36px;right:0;bottom:0;border-radius:12px 0 0 0;box-shadow:-8px 0 28px rgba(0,0,0,.28);}',
@@ -99,14 +101,16 @@
     '.ag-cm-ta{width:100%;min-height:48px;max-height:150px;resize:none;padding:2px 2px;border:0;background:transparent;color:inherit;font-size:13px;line-height:1.5;font-family:inherit;outline:0;box-sizing:border-box;}',
     '.ag-cm-comp-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:2px;}',
     '.ag-cm-bar-left{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;}',
-    '.ag-cm-sel-pill{height:26px;padding:0 9px;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(148,163,184,.07);color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;max-width:175px;}',
+    '.ag-cm-sel-pill{height:26px;padding:0 9px;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(148,163,184,.07);color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;max-width:175px;transition:background-color .12s ease,border-color .12s ease;}',
     'html[data-ag-cs-theme="light"] .ag-cm-sel-pill{background:#F1F5F9;border-color:rgba(15,23,42,.12);}',
-    '.ag-cm-sel-pill:hover{border-color:var(--primary,#669DF6);}',
+    '.ag-cm-sel-pill:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.1);}',
     '.ag-cm-send-round{width:28px;height:28px;border-radius:999px;border:0;background:var(--primary,#669DF6);color:#090D16;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;}',
     'html[data-ag-cs-theme="light"] .ag-cm-send-round{background:#111827;color:#FFFFFF;}',
     '.ag-cm-send-round[data-stop="true"]{background:#EF4444;color:#FFFFFF;}',
     // Upward Claude / Codex Popover Menus
-    '.ag-cm-pop{position:absolute;left:12px;right:12px;bottom:calc(100% - 4px);z-index:30;max-height:300px;overflow-y:auto;padding:6px;border-radius:12px;border:1px solid rgba(148,163,184,.28);background:var(--ag-cs-tonal-2,#151822);box-shadow:0 16px 40px rgba(0,0,0,.48);display:flex;flex-direction:column;gap:2px;contain:content;}',
+    '@keyframes ag-cm-pop-in{0%{opacity:0;transform:translate3d(0,4px,0) scale(.985)}to{opacity:1;transform:none}}',
+    '.ag-cm-pop{position:absolute;left:12px;right:12px;bottom:calc(100% - 4px);z-index:30;max-height:300px;overflow-y:auto;padding:6px;border-radius:12px;border:1px solid rgba(148,163,184,.28);background:var(--ag-cs-tonal-2,#151822);box-shadow:0 16px 40px rgba(0,0,0,.48);display:flex;flex-direction:column;gap:2px;contain:content;transform-origin:16px 100%;animation:ag-cm-pop-in .11s cubic-bezier(.22,1,.36,1) both;}',
+    'html[data-ag-cs-motion="off"] .ag-cm-pop{animation:none!important;}',
     'html[data-ag-cs-theme="light"] .ag-cm-pop{background:#FFFFFF;border-color:rgba(15,23,42,.15);box-shadow:0 12px 32px rgba(15,23,42,.16);}',
     '.ag-cm-pop[hidden]{display:none!important;}',
     '.ag-cm-pop-grp{padding:4px 8px 2px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground,#94A3B8);}',
@@ -259,26 +263,17 @@
   function createBrandSvg(doc, brandKey, size = 14) {
     const d = BRAND_SVG_PATHS[brandKey] || BRAND_SVG_PATHS.custom;
     if (typeof doc.createElementNS !== 'function') return mk(doc, 'span', 'ag-cm-dd-glyph', '*');
-    const wrap = mk(doc, 'span', 'ag-cm-dd-glyph');
-    const svg = doc.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('width', String(size));
-    svg.setAttribute('height', String(size));
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'currentColor');
-    svg.setAttribute('aria-hidden', 'true');
-    const pathEl = doc.createElementNS(SVG_NS, 'path');
-    pathEl.setAttribute('d', d);
-    pathEl.setAttribute('fill-rule', 'evenodd');
-    svg.appendChild(pathEl);
-    wrap.appendChild(svg);
+    const wrap = mk(doc, 'span', 'ag-cm-dd-glyph'), svg = doc.createElementNS(SVG_NS, 'svg'), p = doc.createElementNS(SVG_NS, 'path');
+    for (const [k, v] of [['width', String(size)], ['height', String(size)], ['viewBox', '0 0 24 24'], ['fill', 'currentColor'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+    p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd');
+    svg.appendChild(p); wrap.appendChild(svg);
     return wrap;
   }
 
   function renderFormattedContent(doc, container, rawText, copyStrings, onInsertCode) {
     const rich = G.__agPrismCustomModelsComposerExtras?.renderRichMessageContent;
     if (rich) return rich(doc, container, rawText, copyStrings, mk, onInsertCode);
-    container.replaceChildren();
-    container.appendChild(mk(doc, 'div', 'ag-cm-text', String(rawText || '')));
+    container.replaceChildren(); container.appendChild(mk(doc, 'div', 'ag-cm-text', String(rawText || '')));
   }
 
   function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}) {
@@ -431,25 +426,12 @@
     const activeView = findActiveConversationView(doc);
     const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, activeView);
     if (!activeView || maxTurns <= 0) return { cascadeId, candidateWorkspace, windowTitle, turns: [] };
-
-    const allNodes = Array.from(
-      activeView.querySelectorAll(
-        '[data-testid="user-message-content"], [data-testid="user-message-bubble"], [data-testid="planner-response-text"], [data-testid="agent-response"]'
-      )
-    );
-    // Only inspect the tail window instead of walking 100+ historical turns!
-    const rawNodes = allNodes.slice(-Math.max(12, maxTurns * 3 + 6)).filter((el) => !isExcluded(el));
-    const leafNodes = rawNodes.filter((node) => {
-      for (let i = 0; i < rawNodes.length; i++) {
-        if (rawNodes[i] !== node && typeof node.contains === 'function' && node.contains(rawNodes[i])) return false;
-      }
-      return true;
-    });
-
+    const q = '[data-testid="user-message-content"],[data-testid="user-message-bubble"],[data-testid="planner-response-text"],[data-testid="agent-response"]';
+    const rawNodes = Array.from(activeView.querySelectorAll(q)).slice(-Math.max(12, maxTurns * 3 + 6)).filter((el) => !isExcluded(el));
+    const leafNodes = rawNodes.filter((n) => !rawNodes.some((o) => o !== n && n.contains?.(o)));
     const turns = [];
     for (const el of leafNodes) {
-      const tid = String(el.getAttribute?.('data-testid') || '');
-      const role = tid.startsWith('user-') ? 'user' : 'assistant';
+      const role = String(el.getAttribute?.('data-testid') || '').startsWith('user-') ? 'user' : 'assistant';
       const content = extractCleanText(el);
       if (!content) continue;
       const prev = turns[turns.length - 1];
@@ -462,14 +444,12 @@
   function readMainSelectionText(doc, win) {
     try {
       const sel = win?.getSelection?.();
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return '';
-      const anchor = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
-      if (anchor && isExcluded(anchor)) return '';
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+      const a = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+      if (a && isExcluded(a)) return '';
       const txt = String(sel.toString() || '').trim();
       return txt.length >= 4 ? txt.slice(0, 6000) : '';
-    } catch {
-      return '';
-    }
+    } catch { return ''; }
   }
 
   function injectIntoHostComposer(doc, win, text, autoSubmit = false) {
@@ -549,26 +529,14 @@
       return card;
     }
 
-    // Incremental in-place DOM patching for assistant messages (preserves <details> fold state!)
+    // Incremental in-place DOM patching for assistant messages
     if (!card.__slots) {
-      const meta = mk(doc, 'div', 'ag-cm-msg-meta');
-      const thinkDet = mk(doc, 'details', 'ag-cm-think');
-      thinkDet.hidden = true;
-      thinkDet.addEventListener('toggle', () => { thinkDet.__userToggled = true; });
-      const thinkSum = mk(doc, 'summary', '', copy.thinking);
-      const thinkBody = mk(doc, 'div', 'ag-cm-think-body', '');
-      thinkDet.appendChild(thinkSum);
-      thinkDet.appendChild(thinkBody);
-
-      const toolsSlot = mk(doc, 'div', '');
-      const contentBox = mk(doc, 'div', 'ag-cm-msg-content');
-      const relaySlot = mk(doc, 'div', '');
-
-      card.appendChild(meta);
-      card.appendChild(thinkDet);
-      card.appendChild(toolsSlot);
-      card.appendChild(contentBox);
-      card.appendChild(relaySlot);
+      const meta = mk(doc, 'div', 'ag-cm-msg-meta'), thinkDet = mk(doc, 'details', 'ag-cm-think');
+      thinkDet.hidden = true; thinkDet.addEventListener('toggle', () => { thinkDet.__userToggled = true; });
+      const thinkSum = mk(doc, 'summary', '', copy.thinking), thinkBody = mk(doc, 'div', 'ag-cm-think-body', '');
+      thinkDet.appendChild(thinkSum); thinkDet.appendChild(thinkBody);
+      const toolsSlot = mk(doc, 'div', ''), contentBox = mk(doc, 'div', 'ag-cm-msg-content'), relaySlot = mk(doc, 'div', '');
+      for (const n of [meta, thinkDet, toolsSlot, contentBox, relaySlot]) card.appendChild(n);
       card.__slots = { meta, thinkDet, thinkSum, thinkBody, toolsSlot, contentBox, relaySlot };
     }
 

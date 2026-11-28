@@ -170,8 +170,9 @@
         enabled: getEnabledModels(), active: getActiveModel(),
         effortKeys: EFFORT_KEYS, currentEffort,
         availableSkills, getPinnedSkills: () => pinnedSkills,
-        explicitWorkspace, resolvedWorkspace, candidateWorkspace: getHostMetaFast().candidateWorkspace,
-        historyList: sessionVault?.listHistory?.() || [],
+        explicitWorkspace, resolvedWorkspace,
+        candidateWorkspace: kind === 'workspace' ? getHostMetaFast().candidateWorkspace : '',
+        historyList: kind === 'history' ? (sessionVault?.listHistory?.() || []) : [],
         onBindWorkspace: (nextPath) => {
           explicitWorkspace = String(nextPath || '').trim();
           if (!explicitWorkspace) resolvedWorkspace = '';
@@ -597,16 +598,25 @@
       try { doc.querySelectorAll?.('[data-testid="prism-custom-models-dropdown-sec"]')?.forEach?.((n) => n.remove()); } catch {}
     }
 
+    let cachedPillEl = null;
     function syncPillUI() {
       if (destroyed) return;
       const enabled = getEnabledModels();
       const hasConfigured = enabled.length > 0 || (state.providers || []).length > 0 || (state.models || []).length > 0;
-      const existingPill = doc.querySelector?.('[data-testid="prism-custom-model-pill"]');
-      if (!hasConfigured) { existingPill?.remove?.(); return; }
-      const footer = doc.querySelector?.('[data-testid="composer-footer"]') || doc.querySelector?.('[data-testid="agent-input-footer"]') || doc.querySelector?.('.agy-composer-footer');
-      if (!footer) return;
+      const existingPill = (cachedPillEl && cachedPillEl.isConnected !== false && cachedPillEl.parentElement)
+        ? cachedPillEl
+        : doc.querySelector?.('[data-testid="prism-custom-model-pill"]');
+      if (!hasConfigured) { existingPill?.remove?.(); cachedPillEl = null; return; }
       const active = getActiveModel();
       const copy = getCopy(doc);
+      const labelTxt = active?.displayName || copy.noModels;
+      const sig = `${active?.id || ''}:${labelTxt}:${active?.brand || ''}`;
+      if (existingPill && existingPill.parentElement && existingPill.getAttribute('data-cm-sig') === sig) {
+        cachedPillEl = existingPill;
+        return;
+      }
+      const footer = existingPill?.parentElement || doc.querySelector?.('[data-testid="composer-footer"]') || doc.querySelector?.('[data-testid="agent-input-footer"]') || doc.querySelector?.('.agy-composer-footer');
+      if (!footer) return;
       let pill = existingPill;
       if (!pill) {
         pill = mk(doc, 'button', 'ag-cm-pill');
@@ -614,14 +624,17 @@
         pill.addEventListener('click', (ev) => {
           ev.preventDefault(); ev.stopPropagation();
           if (!getActiveModel()) return openManagerModal('');
+          const wasBuilt = !!(drawerEl && drawerEl.parentElement);
           ensureDrawer(); drawerEl.hidden = !drawerEl.hidden; dockCtl?.syncVisibility?.();
-          if (!drawerEl.hidden) { void refreshEnvAndWorkspace(false); syncComposerControls(); try { drawerTaEl?.focus?.(); } catch {} }
+          if (!drawerEl.hidden) {
+            if (wasBuilt) { void refreshEnvAndWorkspace(false); syncComposerControls(); }
+            try { drawerTaEl?.focus?.(); } catch {}
+          }
         });
         pill.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openManagerModal(state.activeModelId); });
         footer.appendChild(pill);
       }
-      const labelTxt = active?.displayName || copy.noModels;
-      const sig = `${active?.id || ''}:${labelTxt}:${active?.brand || ''}`;
+      cachedPillEl = pill;
       if (pill.getAttribute('data-cm-sig') !== sig) {
         pill.setAttribute('data-cm-sig', sig);
         pill.replaceChildren();
@@ -632,13 +645,14 @@
 
     function scheduleDomSync(immediate = false) {
       if (destroyed || syncScheduled) return;
+      if (!immediate && cachedPillEl && cachedPillEl.isConnected !== false && cachedPillEl.parentElement && (!drawerEl || drawerEl.hidden) && !doc.getElementById?.('ag-cs-settings-sec')) return;
       syncScheduled = true;
       const delay = immediate ? 0 : Math.max(0, 180 - (Date.now() - lastDomSyncAt));
       const run = () => {
         syncScheduled = false;
         lastDomSyncAt = Date.now();
         if (destroyed) return;
-        cleanupLegacyDropdownSection(); syncPillUI();
+        syncPillUI();
         if (drawerEl && !drawerEl.hidden) { syncComposerControls(); void refreshEnvAndWorkspace(false); }
         const sec = doc.getElementById?.('ag-cs-settings-sec') || doc.getElementById?.('ag-prism-settings-sec');
         if (sec) (win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi)?.mountInSettingsSection?.(sec, { state });
@@ -720,11 +734,17 @@
     };
 
     ensureStyle();
-    if (typeof win.MutationObserver === 'function' && (doc.body || doc.documentElement)) {
-      observer = new win.MutationObserver((records) => {
-        if (ex.isOwnedMutationOnly && ex.isOwnedMutationOnly(records)) return;
-        scheduleDomSync(false);
-      });
+    cleanupLegacyDropdownSection();
+    const domBus = win.__agDomBus || win.__agPrismDomBus || null;
+    const onDomRecords = (records) => {
+      if (ex.isOwnedMutationOnly && ex.isOwnedMutationOnly(records)) return;
+      scheduleDomSync(false);
+    };
+    if (domBus && typeof domBus.subscribe === 'function') {
+      const unsub = domBus.subscribe('custom-models-dom', onDomRecords, { doc, win, priority: 'low', observeOptions: { childList: true, subtree: true } });
+      observer = { disconnect: unsub };
+    } else if (typeof win.MutationObserver === 'function' && (doc.body || doc.documentElement)) {
+      observer = new win.MutationObserver(onDomRecords);
       observer.observe(doc.body || doc.documentElement, { childList: true, subtree: true });
     }
     doc.addEventListener?.('keydown', onGlobalKeyDown);

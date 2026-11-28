@@ -1641,9 +1641,11 @@ if (tid === 'status-loading-spinner' || tid.includes('stop') || tid.includes('ca
 } else { df.s = true; if (ia) tb = true; }
 }
 if (COMP_TIDS.has(tid) || cls.includes('surface-composer-card') || cls.includes('agy-takeover-') || tid === 'ask-question-option' || aComp || q(`${S_IB}, [data-testid="input-cancel-button"], ${TK_SUB_SEL}, .surface-composer-card`)) { df.c = df.r = true; if (ia) tb = true; }
-const isMP = tid === 'model-selector-panel' || el.id === 'ag-pulse-status-bar' || el.id === 'ag-prism-pulse-bar' || ha(el, 'data-ag-prism-pulse-bar') || ga(el, 'data-ag-prism-fallback') === '1' || ga(el, 'data-ag-pulse-bar') === 'true' || el.id === 'context-card' || aMdl || q(MODEL_PANEL_SEL + ', #context-card');
+const isMdlOnly = tid === 'model-selector-panel' || aMdl || (hc && !tid && !el.id && !!qs(el, MODEL_PANEL_SEL));
+const isMP = isMdlOnly || el.id === 'ag-pulse-status-bar' || el.id === 'ag-prism-pulse-bar' || ha(el, 'data-ag-prism-pulse-bar') || ga(el, 'data-ag-prism-fallback') === '1' || ga(el, 'data-ag-pulse-bar') === 'true' || el.id === 'context-card' || q('#context-card');
 const isDR = role === 'dialog' || q('[role="dialog"]');
-if (isMP) { df.c = true; if (!aMdl) { df.o = true; if (ia) tb = true; } }
+if (isMdlOnly) { df.o = true; ipd = true; }
+else if (isMP) { df.c = true; if (!aMdl) { df.o = true; if (ia) tb = true; } }
 else if (isDR || aDlg) chkDlg(isDR);
 else if (tid === 'overview-panel' || cls.includes('agy-overlay') || q('[data-testid="overview-panel"]') || (q('.agy-overlay') && !q(HC_S))) df.o = true;
 } else {
@@ -1704,7 +1706,7 @@ if (hb) dirtyAddedRoots.add(el);
     const caretList = !isAsyncConvEntry && (flags.f || flags.c) && cfg.smoothCaret !== false ? smoothCaretCtl.measureSnapshot(false, false) : null;
     const modelPanelNow = isFullSync || flags.c || flags.o ? qs(D, MODEL_PANEL_SEL) : null;
     const modelOverlayChanged = !!(flags.o) && (!!modelPanelNow || hadModelPanelOpen);
-    const cPlan = isFullSync || flags.c || modelOverlayChanged ? measureCrabClearanceAll() : null;
+    const cPlan = isFullSync || flags.c ? measureCrabClearanceAll() : null;
     if (flags.f || flags.r || flags.c || flags.t) convAuraCtl.prime?.();
     const checkCaustics = !!(flags.f || flags.cf || flags.r);
     return { inHome, inHero, formalConv, curCascadeId, isConvSwap, isAsyncConvEntry, homeComposerSampled, convInputRect, sidebarSnap, visibleChangedHeaders, lensOverlays, caretList, modelPanelNow, modelOverlayChanged, cPlan, checkCaustics };
@@ -1773,8 +1775,11 @@ if (hb) dirtyAddedRoots.add(el);
       if (flags.f || flags.r || flags.c || flags.t) try { convAuraCtl.sync(true); } catch {}
       const modelPanelNow = measured.modelPanelNow, modelOverlayChanged = measured.modelOverlayChanged;
       if (effectiveFull || flags.c || flags.o) { hadModelPanelOpen = !!(modelPanelNow); syncModelMenuRootAttrs(modelPanelNow); }
-      if (flags.f || flags.c || modelOverlayChanged) syncComposers(measured, deferHeavyConvWork);
-      else if (!deferHeavyConvWork && flags.tk) streamChoreoCtl.syncThinkingSparks(latestPrimaryModelInfo, latestPaneModelMap);
+      if (flags.f || flags.c) syncComposers(measured, deferHeavyConvWork);
+      else {
+        if (modelOverlayChanged && modelPanelNow) modelGlyphCtl.syncModelSelectorPanel(latestPrimaryModelInfo);
+        if (!deferHeavyConvWork && flags.tk) streamChoreoCtl.syncThinkingSparks(latestPrimaryModelInfo, latestPaneModelMap);
+      }
       if (flags.f || flags.r || flags.c) streamChoreoCtl.syncHeroRouteChoreography(measured);
       else {
         if (flags.s && measured.sidebarSnap) streamChoreoCtl.syncSidebarSelectionGlide(measured.sidebarSnap);
@@ -1862,7 +1867,8 @@ if (hb) dirtyAddedRoots.add(el);
     if (effectiveFull || flags.c || flags.r || routeJumped) {
       try { W.__agPrismPeriodicPicker?.onHostTriggerChanged?.(); } catch {}
     }
-    if (!deferHeavyConvWork && (flags.f || flags.r || flags.l || flags.c || flags.b || flags.t || flags.s || flags.g || flags.o)) {
+    const onlyModelOverlay = measured.modelOverlayChanged && !flags.f && !flags.r && !flags.l && !flags.c && !flags.b && !flags.t && !flags.s && !flags.g && !qs(D, '[data-testid="permissions-menu"]');
+    if (!deferHeavyConvWork && !onlyModelOverlay && (flags.f || flags.r || flags.l || flags.c || flags.b || flags.t || flags.s || flags.g || flags.o)) {
       const enhFlags = routeJumped ? { ...flags, f: true } : flags;
       scheduleHostEnhancerSync(!!(flags.f || routeJumped || flags.g || flags.o || (flags.t && !isConvRunning())), enhFlags);
     }

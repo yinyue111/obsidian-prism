@@ -446,7 +446,7 @@
 
       /* ── Controller Runtime State ──────────────────────────────────────── */
 
-      var holdState = null, isReplayingNativeTrigger = false, pendingLongPressReleaseBtn = null, suppressUntilMs = 0, suppressTargetBtn = null, suppressTrailingUntilMs = 0, suppressTrailingBtn = null, suppressTimer = 0;
+      var holdState = null, hasMountedHoldRing = false, isReplayingNativeTrigger = false, pendingLongPressReleaseBtn = null, suppressUntilMs = 0, suppressTargetBtn = null, suppressTrailingUntilMs = 0, suppressTrailingBtn = null, suppressTimer = 0;
       var overlayEl = null, deskmatEl = null, dockTopRimEl = null, dockGripEl = null, spatialDockEl = null, bentoRefs = null, stageEl = null, floorShadowEl = null, canvasEl = null, hitLayerEl = null, hudPillEl = null, swatchesWrapEl = null, activeRenderer = null, standbyRenderer = null, standbyDisposeTimer = 0, dockResizeObserver = null, cachedShell = null, cachedHostTelemetry = null, activeHudElementsKey = '';
       var cachedOverlayWidth = 1280, cachedComposerHeight = 0;
       var cachedDockBounds = { left: 60, top: 220, width: 1280, height: 340 };
@@ -1101,7 +1101,8 @@
           if (prevHold.ring && prevHold.ring.el) safeRemove(prevHold.ring.el);
           holdState = null;
         }
-        if (doc && typeof doc.querySelectorAll === 'function') {
+        if (hasMountedHoldRing && doc && typeof doc.querySelectorAll === 'function') {
+          hasMountedHoldRing = false;
           try {
             var strayRings = doc.querySelectorAll('.ag-pp-hold-ring');
             for (var i = 0; i < strayRings.length; i += 1) safeRemove(strayRings[i]);
@@ -1142,11 +1143,17 @@
 
       function isNativeHostMenuOpen(docRef, triggerBtn) {
         try {
+          var trigExplicitClosed = false;
           if (triggerBtn && typeof triggerBtn.getAttribute === 'function') {
-            if (triggerBtn.getAttribute('aria-expanded') === 'true') return true;
-            if (triggerBtn.getAttribute('data-state') === 'open') return true;
+            var ariaExp = triggerBtn.getAttribute('aria-expanded');
+            var dState = triggerBtn.getAttribute('data-state');
+            if (ariaExp === 'true' || dState === 'open') return true;
             var popOpen = triggerBtn.getAttribute('data-popup-open');
             if (popOpen !== null && popOpen !== 'false') return true;
+            if (ariaExp === 'false' || dState === 'closed') trigExplicitClosed = true;
+          }
+          if (docRef && typeof docRef.querySelector === 'function' && trigExplicitClosed) {
+            if (!docRef.querySelector('[data-testid="model-selector-panel"]')) return false;
           }
           if (docRef && typeof docRef.querySelectorAll === 'function') {
             var menus = docRef.querySelectorAll(
@@ -5649,7 +5656,10 @@
           }
           state.ringTimer = 0;
           state.ring = bentoUi.spawnHoldRing(doc, root, triggerBtn, reqRaf, HOLD_OPEN_DELAY_MS, HOLD_RING_DELAY_MS);
-          if (state.ring && state.ring.el) markPeriodicOwnedRoot(state.ring.el);
+          if (state.ring && state.ring.el) {
+            hasMountedHoldRing = true;
+            markPeriodicOwnedRoot(state.ring.el);
+          }
         }, HOLD_RING_DELAY_MS);
 
         if (!wasOpenAtDown) {
@@ -5877,7 +5887,16 @@
         }
 
         if (!suppressUntilMs) {
-          if (ev && ev.type === 'click' && !overlayEl) syncMiniKeycapBadges();
+          if (
+            ev &&
+            ev.type === 'click' &&
+            !overlayEl &&
+            ev.target &&
+            typeof ev.target.closest === 'function' &&
+            ev.target.closest('[role="menu"],[role="listbox"],[data-testid="model-selector-panel"],[data-testid="model-selector-trigger"],.agy-overlay')
+          ) {
+            syncMiniKeycapBadges();
+          }
           return;
         }
         if (Date.now() > suppressUntilMs) {

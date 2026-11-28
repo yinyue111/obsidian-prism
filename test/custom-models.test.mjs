@@ -1015,3 +1015,14 @@ test('CustomModels Round-3: max-effort token scaling, SSE EOF/idle watchdog, Ant
   assert.deepEqual(copilotPayload, { quote: 'const bug = 1;' });
   menuCtl.destroy();
 });
+
+test('UI anti-jank & anti-shift guards: scroll-bottom preserves centering transform, SLIDER_CSS avoids root svg/span invalidation, and Ch17 model popover skips host DOM scans', () => {
+  const styleCss = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
+  assert.equal(styleCss.includes('translate:0 -1.5px!important'), false, '.agy-scroll-bottom:hover must never clobber CSS translate centering');
+  assert.ok(styleCss.includes(':not(.agy-scroll-bottom):not(.agy-selection-pill):not([class*="translate-"]):is(:hover,:active){transform:none !important;}'), 'subtle motion tier must never strip centering transform on .agy-scroll-bottom');
+  assert.ok(styleCss.includes('.agy-overlay[data-ag-cs-model-overlay="1"]{z-index:60!important;backdrop-filter:none!important;contain:layout paint}'), 'model overlay must bypass live GPU blur stall');
+
+  const upstreamSrc = fs.readFileSync(path.join(ROOT, 'vendor', 'effort-slider', 'upstream-client.js'), 'utf8');
+  assert.equal(upstreamSrc.includes("html[data-ces-slider-ready='1'] [data-ces-orch-row='1']>svg"), false, 'SLIDER_CSS must not attach svg subject to html[data-ces-slider-ready] root invalidation set');
+  assert.equal(upstreamSrc.includes("html[data-ces-slider-ready='1'] [role='menuitem']:has([data-testid='model-selector-effort-group'])>span"), false, 'SLIDER_CSS must scope effort-group span rule under .ces-ag-panel-enhanced');
+});

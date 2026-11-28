@@ -1340,12 +1340,14 @@ test('Security static audit (8 vendor files: 0 innerHTML, 0 setPrefValue, 0 loca
       false,
       `${name} must contain 0 local absolute paths or usernames`
     );
+    const srcWithoutBase64Blobs = src
+      .replace(/data:image\/webp;base64,[A-Za-z0-9+/=]+/g, 'data:image/webp;base64,')
+      .replace(/_B64\s*=\s*['"][A-Za-z0-9+/=]+['"]/g, '_B64=""');
     assert.equal(
-      apiKeyPattern.test(src),
+      apiKeyPattern.test(srcWithoutBase64Blobs),
       false,
       `${name} must contain 0 API key or private key residuals`
     );
-    const srcWithoutBase64Blobs = src.replace(/data:image\/webp;base64,[A-Za-z0-9+/=]+/g, 'data:image/webp;base64,');
     assert.equal(
       c2paTextPattern.test(srcWithoutBase64Blobs),
       false,

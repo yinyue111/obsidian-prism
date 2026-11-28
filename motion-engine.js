@@ -285,7 +285,7 @@ const tag=(cur.tagName||'').toUpperCase();
 if(tag==='BUTTON'||(cur.getAttribute&&cur.getAttribute('role')==='button')){
 if(isDis(cur))return null;
 const tid=(cur.getAttribute&&cur.getAttribute('data-testid'))||'',cls=String((cur.getAttribute&&cur.getAttribute('class'))||cur.className||'');
-if(tid==='agent-input-box'||tid==='conversation-view'||/\b(surface-composer-card|monaco-editor|cm-editor|agy-home|ag-prism-thought-raw-toggle|ag-prism-thought-overlay)\b/.test(cls))return null;
+if(tid==='agent-input-box'||tid==='conversation-view'||/\b(surface-composer-card|monaco-editor|cm-editor|agy-home|ag-prism-thought-raw-toggle|ag-prism-thought-overlay|agy-scroll-bottom|agy-selection-pill)\b/.test(cls))return null;
 if(cur.querySelector){
 let ed=false;
 try{ed=Boolean(cur.querySelector('textarea')||cur.querySelector('[contenteditable="true"]')||cur.querySelector('[role="textbox"]'));}
@@ -335,7 +335,8 @@ reducedMotion:opts.reducedMotion,motionTier:opts.motionTier,slot:'press',
 const btn=findPressBtn(e.target);
 if(btn){
 const tf=btn.style&&btn.style.transform?String(btn.style.transform).trim():'';
-const kf=tf&&tf!=='none'&&!/^scale\([^)]+\)$/.test(tf)?[{scale:'1'},{scale:'0.965'},{scale:'1'}]:[{transform:'scale(1)'},{transform:'scale(0.965)'},{transform:'scale(1)'}];
+const hasCssTf=/\btranslate-/.test(String((btn.getAttribute&&btn.getAttribute('class'))||btn.className||''));
+const kf=(hasCssTf||(tf&&tf!=='none'&&!/^scale\([^)]+\)$/.test(tf)))?[{scale:'1'},{scale:'0.965'},{scale:'1'}]:[{transform:'scale(1)'},{transform:'scale(0.965)'},{transform:'scale(1)'}];
 spring(btn,kf,{stiffness:520,damping:30,mass:.72,reducedMotion:opts.reducedMotion,motionTier:opts.motionTier,slot:'btn-press'});
 }
 };
