@@ -14,9 +14,16 @@
 
   function createSessionVault(win) {
     const memThreads = new Map();
+    const getStore = () => {
+      try { if (win?.localStorage) return win.localStorage; } catch {}
+      try { if (win?.sessionStorage) return win.sessionStorage; } catch {}
+      return null;
+    };
 
     try {
-      const raw = win?.sessionStorage?.getItem?.(SESSION_STORAGE_KEY);
+      const store = getStore();
+      const legacyRaw = win?.sessionStorage?.getItem?.(SESSION_STORAGE_KEY);
+      const raw = store?.getItem?.(SESSION_STORAGE_KEY) || legacyRaw;
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -24,42 +31,52 @@
             if (Array.isArray(arr)) memThreads.set(k, arr);
           }
         }
+        if (legacyRaw && store && store !== win?.sessionStorage) {
+          try { store.setItem(SESSION_STORAGE_KEY, raw); win.sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch {}
+        }
       }
     } catch {}
 
+    const serializeVault = (maxThreads, maxMsgs, maxChars) => {
+      const serializable = {};
+      const keys = [...memThreads.keys()].slice(-maxThreads);
+      for (const k of keys) {
+        const msgs = memThreads.get(k) || [];
+        serializable[k] = msgs.slice(-maxMsgs).map((m) => ({
+          role: m.role,
+          modelLabel: m.modelLabel,
+          effort: m.effort,
+          content: String(m.content || '').slice(0, maxChars),
+          reasoning: String(m.reasoning || '').slice(0, Math.floor(maxChars / 2)),
+          latencyMs: m.latencyMs,
+          error: m.error,
+          toolEvents: Array.isArray(m.toolEvents)
+            ? m.toolEvents.slice(-10).map((e) => ({
+                name: e.name,
+                summary: e.summary,
+                relPath: e.relPath,
+                status: e.status,
+                addedLines: e.addedLines,
+                removedLines: e.removedLines,
+                diffText: e.diffText ? String(e.diffText).slice(0, 3200) : undefined,
+                commandPreview: e.commandPreview,
+                outputPreview: e.outputPreview ? String(e.outputPreview).slice(0, 500) : undefined,
+                undone: e.undone,
+              }))
+            : [],
+        }));
+      }
+      return JSON.stringify(serializable);
+    };
+
     const persist = () => {
+      const store = getStore();
+      if (!store) return;
       try {
-        if (!win?.sessionStorage) return;
-        const serializable = {};
-        const keys = [...memThreads.keys()].slice(-MAX_SAVED_THREADS);
-        for (const k of keys) {
-          const msgs = memThreads.get(k) || [];
-          serializable[k] = msgs.slice(-30).map((m) => ({
-            role: m.role,
-            modelLabel: m.modelLabel,
-            effort: m.effort,
-            content: String(m.content || '').slice(0, 24000),
-            reasoning: String(m.reasoning || '').slice(0, 12000),
-            latencyMs: m.latencyMs,
-            error: m.error,
-            toolEvents: Array.isArray(m.toolEvents)
-              ? m.toolEvents.slice(-12).map((e) => ({
-                  name: e.name,
-                  summary: e.summary,
-                  relPath: e.relPath,
-                  status: e.status,
-                  addedLines: e.addedLines,
-                  removedLines: e.removedLines,
-                  diffText: e.diffText ? String(e.diffText).slice(0, 4000) : undefined,
-                  commandPreview: e.commandPreview,
-                  outputPreview: e.outputPreview ? String(e.outputPreview).slice(0, 600) : undefined,
-                  undone: e.undone,
-                }))
-              : [],
-          }));
-        }
-        win.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(serializable));
-      } catch {}
+        store.setItem(SESSION_STORAGE_KEY, serializeVault(MAX_SAVED_THREADS, 28, 22000));
+      } catch {
+        try { store.setItem(SESSION_STORAGE_KEY, serializeVault(6, 12, 8000)); } catch {}
+      }
     };
 
     return {
@@ -465,6 +482,92 @@
     };
   }
 
+  function appendInlineMd(doc, parent, lineText, mk) {
+    const src = String(lineText || '');
+    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+    let last = 0;
+    let m;
+    const addTxt = (s) => {
+      if (!s) return;
+      parent.appendChild(typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : mk(doc, 'span', '', s));
+    };
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) addTxt(src.slice(last, m.index));
+      const tok = m[0];
+      if (tok[0] === '`') parent.appendChild(mk(doc, 'code', 'ag-cm-md-code', tok.slice(1, -1)));
+      else parent.appendChild(mk(doc, 'strong', 'ag-cm-md-b', tok.slice(2, -2)));
+      last = re.lastIndex;
+    }
+    if (last < src.length) addTxt(src.slice(last));
+  }
+
+  function renderMarkdownSegment(doc, container, rawSegment, mk) {
+    const text = String(rawSegment || '').replace(/\r\n/g, '\n');
+    if (!text.trim()) {
+      if (text) container.appendChild(mk(doc, 'div', 'ag-cm-text', text));
+      return;
+    }
+    const lines = text.split('\n');
+    let paraLines = [];
+    let listEl = null;
+    let listKind = '';
+    const flushPara = () => {
+      if (!paraLines.length) return;
+      const p = mk(doc, 'p', 'ag-cm-md-p');
+      for (let i = 0; i < paraLines.length; i++) {
+        if (i > 0) p.appendChild(mk(doc, 'br', ''));
+        appendInlineMd(doc, p, paraLines[i], mk);
+      }
+      container.appendChild(p);
+      paraLines = [];
+    };
+    const flushList = () => { listEl = null; listKind = ''; };
+
+    for (const line of lines) {
+      if (!line.trim()) { flushPara(); flushList(); continue; }
+      const hm = line.match(/^(#{1,4})\s+(.+)$/);
+      if (hm) {
+        flushPara(); flushList();
+        const h = mk(doc, 'div', 'ag-cm-md-h');
+        h.setAttribute('data-lv', String(hm[1].length));
+        appendInlineMd(doc, h, hm[2], mk);
+        container.appendChild(h);
+        continue;
+      }
+      if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
+        flushPara(); flushList();
+        container.appendChild(mk(doc, 'hr', 'ag-cm-md-hr'));
+        continue;
+      }
+      const ulm = line.match(/^\s*[-*+]\s+(.+)$/);
+      const olm = !ulm && line.match(/^\s*\d+\.\s+(.+)$/);
+      if (ulm || olm) {
+        flushPara();
+        const want = ulm ? 'ul' : 'ol';
+        if (listKind !== want || !listEl) {
+          listKind = want;
+          listEl = mk(doc, want, 'ag-cm-md-list');
+          container.appendChild(listEl);
+        }
+        const li = mk(doc, 'li', '');
+        appendInlineMd(doc, li, (ulm || olm)[1], mk);
+        listEl.appendChild(li);
+        continue;
+      }
+      const qm = line.match(/^\s*>\s?(.*)$/);
+      if (qm) {
+        flushPara(); flushList();
+        const bq = mk(doc, 'blockquote', 'ag-cm-md-quote');
+        appendInlineMd(doc, bq, qm[1], mk);
+        container.appendChild(bq);
+        continue;
+      }
+      flushList();
+      paraLines.push(line);
+    }
+    flushPara();
+  }
+
   const extrasApi = {
     createRpcBridge,
     createSessionVault,
@@ -478,6 +581,7 @@
     createPopoverKeyNav,
     isOwnedMutationOnly,
     mountComposerPopoverMenu,
+    renderMarkdownSegment,
   };
 
   G.__agPrismCustomModelsComposerExtras = extrasApi;

@@ -24,18 +24,7 @@ const DEFAULT_HEAD_BYTES = 262144;
 const MAX_SANDBOX_MOUNTS = 64;
 const DEFAULT_SANDBOX_TTL_MS = 30 * 60 * 1000;
 
-const VIEWER_CSP = [
-  "default-src 'self' blob: data:",
-  "script-src 'unsafe-inline' 'self' blob:",
-  "style-src 'unsafe-inline' 'self'",
-  "img-src 'self' data: blob: http: https:",
-  "media-src 'self' data: blob:",
-  "font-src 'self' data: blob:",
-  "connect-src 'self'",
-  "frame-src 'self' blob: data:",
-  "object-src 'none'",
-  "base-uri 'none'",
-].join('; ');
+const VIEWER_CSP = "default-src 'self' blob: data:; script-src 'unsafe-inline' 'self' blob:; style-src 'unsafe-inline' 'self'; img-src 'self' data: blob: http: https:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'";
 
 export const SANDBOX_HTML_CSP = "sandbox allow-scripts; connect-src 'none'; form-action 'none'; navigate-to 'none'";
 const SUPPORTED_VIEWER_LANGS = Object.freeze(['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'tr']);
@@ -50,44 +39,17 @@ function normalizeViewerLang(raw) {
 }
 
 const MIME_BY_EXT = Object.freeze({
-  '.mp4': 'video/mp4',
-  '.m4v': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.webm': 'video/webm',
-  '.mkv': 'video/x-matroska',
-  '.ogv': 'video/ogg',
-  '.avi': 'video/x-msvideo',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.m4a': 'audio/mp4',
-  '.aac': 'audio/aac',
-  '.flac': 'audio/flac',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.ico': 'image/x-icon',
-  '.avif': 'image/avif',
-  '.bmp': 'image/bmp',
-  '.html': 'text/html; charset=utf-8',
-  '.htm': 'text/html; charset=utf-8',
-  '.pdf': 'application/pdf',
-  '.csv': 'text/csv; charset=utf-8',
-  '.tsv': 'text/tab-separated-values; charset=utf-8',
-  '.jsonl': 'application/x-ndjson; charset=utf-8',
-  '.ndjson': 'application/x-ndjson; charset=utf-8',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.mmd': 'text/plain; charset=utf-8',
-  '.mermaid': 'text/plain; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska', '.ogv': 'video/ogg', '.avi': 'video/x-msvideo', '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.opus': 'audio/opus', '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac', '.flac': 'audio/flac', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
+  '.ico': 'image/x-icon', '.avif': 'image/avif', '.bmp': 'image/bmp', '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8', '.pdf': 'application/pdf', '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8', '.jsonl': 'application/x-ndjson; charset=utf-8',
+  '.ndjson': 'application/x-ndjson; charset=utf-8', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.mmd': 'text/plain; charset=utf-8',
+  '.mermaid': 'text/plain; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.cjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
@@ -114,30 +76,10 @@ const KIND_BY_EXT = Object.freeze({
   '.ogg': 'audio',
   '.opus': 'audio',
   '.m4a': 'audio',
-  '.aac': 'audio',
-  '.flac': 'audio',
-  '.svg': 'svg',
-  '.png': 'image',
-  '.jpg': 'image',
-  '.jpeg': 'image',
-  '.webp': 'image',
-  '.gif': 'image',
-  '.ico': 'image',
-  '.avif': 'image',
-  '.bmp': 'image',
-  '.html': 'html',
-  '.htm': 'html',
-  '.pdf': 'pdf',
-  '.csv': 'table',
-  '.tsv': 'table',
-  '.jsonl': 'table',
-  '.ndjson': 'table',
-  '.ttf': 'font',
-  '.otf': 'font',
-  '.woff': 'font',
-  '.woff2': 'font',
-  '.mmd': 'mermaid',
-  '.mermaid': 'mermaid',
+  '.aac': 'audio', '.flac': 'audio', '.svg': 'svg', '.png': 'image', '.jpg': 'image', '.jpeg': 'image',
+  '.webp': 'image', '.gif': 'image', '.ico': 'image', '.avif': 'image', '.bmp': 'image', '.html': 'html',
+  '.htm': 'html', '.pdf': 'pdf', '.csv': 'table', '.tsv': 'table', '.jsonl': 'table', '.ndjson': 'table',
+  '.ttf': 'font', '.otf': 'font', '.woff': 'font', '.woff2': 'font', '.mmd': 'mermaid', '.mermaid': 'mermaid',
 });
 
 const BLOCKED_EXTERNAL_EXEC_EXTS = new Set([
@@ -148,28 +90,9 @@ const BLOCKED_EXTERNAL_EXEC_EXTS = new Set([
 ]);
 
 const SENSITIVE_BASENAMES = new Set([
-  'keys.txt',
-  'secrets.json',
-  '.npmrc',
-  '.pypirc',
-  '.git-credentials',
-  '.netrc',
-  '.envrc',
-  '.pgpass',
-  '.bash_history',
-  'consolehost_history.txt',
-  'hosts.yml',
-  'logins.json',
-  'key4.db',
-  'obsidian-prism-sidebar.json',
-  'credentials.json',
-  'kubeconfig',
-  'cookies',
-  'cookies-journal',
-  'login data',
-  'login data-journal',
-  'local state',
-  'web data',
+  'keys.txt', 'secrets.json', '.npmrc', '.pypirc', '.git-credentials', '.netrc', '.envrc', '.pgpass',
+  '.bash_history', 'consolehost_history.txt', 'hosts.yml', 'logins.json', 'key4.db', 'obsidian-prism-sidebar.json',
+  'credentials.json', 'kubeconfig', 'cookies', 'cookies-journal', 'login data', 'login data-journal', 'local state', 'web data',
 ]);
 
 const SENSITIVE_EXTS = new Set([
@@ -178,7 +101,6 @@ const SENSITIVE_EXTS = new Set([
 
 const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube']);
 
-// 拦截远程 Windows UNC / SMB 路径（防 NetNTLMv2 哈希泄露，仅放行本地盘符或 WSL 回路）
 export function isBlockedUncPath(rawInput) {
   if (!rawInput || typeof rawInput !== 'string') return false;
   let s = rawInput.trim();
@@ -575,37 +497,31 @@ export class OmniServer {
     this.sockets = new Set();
     this.sandboxMounts = new Map();
     this._workbenchModPromise = null;
+    this._startPromise = null;
   }
 
-  get running() {
-    return Boolean(this.server && this.port > 0);
-  }
+  get running() { return Boolean(this.server && this.port > 0); }
 
   async start() {
     if (this.server && this.port > 0) return this.getServerInfo();
-
-    const srv = http.createServer((req, res) => {
-      void this._handleHttpRequest(req, res);
-    });
-
-    srv.on('connection', (socket) => {
-      this.sockets.add(socket);
-      socket.on('close', () => this.sockets.delete(socket));
-    });
-
-    await new Promise((resolve, reject) => {
-      srv.once('error', reject);
-      srv.listen(this.requestedPort, this.host, () => {
-        srv.removeListener('error', reject);
-        resolve();
+    if (this._startPromise) return this._startPromise;
+    this._startPromise = (async () => {
+      const srv = http.createServer((req, res) => { void this._handleHttpRequest(req, res); });
+      srv.on('connection', (socket) => {
+        this.sockets.add(socket);
+        socket.on('close', () => this.sockets.delete(socket));
       });
-    });
-
-    const addr = srv.address();
-    this.server = srv;
-    this.port = typeof addr === 'object' && addr ? addr.port : this.requestedPort;
-    this.baseUrl = `http://127.0.0.1:${this.port}`;
-    return this.getServerInfo();
+      await new Promise((resolve, reject) => {
+        srv.once('error', reject);
+        srv.listen(this.requestedPort, this.host, () => { srv.removeListener('error', reject); resolve(); });
+      });
+      const addr = srv.address();
+      this.server = srv;
+      this.port = typeof addr === 'object' && addr ? addr.port : this.requestedPort;
+      this.baseUrl = `http://127.0.0.1:${this.port}`;
+      return this.getServerInfo();
+    })().finally(() => { this._startPromise = null; });
+    return this._startPromise;
   }
 
   async stop() {
@@ -762,13 +678,19 @@ export class OmniServer {
     res.end(body);
   }
 
-  async _serveFileStream(req, res, absPath, { isSandbox = false } = {}) {
+  async _serveFileStream(req, res, absPath, { isSandbox = false, preResolved = false } = {}) {
     let realTarget;
     let st;
     try {
-      const resolved = await resolveSafeFileRealPath(absPath, { allowDir: false });
-      realTarget = resolved.realTarget;
-      st = resolved.stat;
+      if (preResolved) {
+        realTarget = absPath;
+        st = await fs.promises.stat(realTarget);
+        if (!st.isFile()) { const e = new Error('Target is not a regular file'); e.statusCode = 403; throw e; }
+      } else {
+        const resolved = await resolveSafeFileRealPath(absPath, { allowDir: false });
+        realTarget = resolved.realTarget;
+        st = resolved.stat;
+      }
     } catch (err) {
       const code = err?.statusCode || (err?.code === 'ENOENT' ? 404 : 400);
       return this._sendJson(res, code, { ok: false, error: err?.message || 'File unavailable' });
@@ -937,14 +859,10 @@ export class OmniServer {
         } catch {
           return this._sendJson(res, 404, { ok: false, error: 'Sandbox asset not found' });
         }
-        if (isSensitiveFilePath(realTarget)) {
-          return this._sendJson(res, 403, { ok: false, error: 'Access to sensitive file blocked' });
-        }
+        if (isSensitiveFilePath(realTarget)) return this._sendJson(res, 403, { ok: false, error: 'Access to sensitive file blocked' });
         const realRel = path.relative(realRoot, realTarget);
-        if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
-          return this._sendJson(res, 403, { ok: false, error: 'Sandbox symlink escape blocked' });
-        }
-        return await this._serveFileStream(req, res, realTarget, { isSandbox: true });
+        if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return this._sendJson(res, 403, { ok: false, error: 'Sandbox symlink escape blocked' });
+        return await this._serveFileStream(req, res, realTarget, { isSandbox: true, preResolved: true });
       }
 
       // 2. 主鉴权令牌常量时间校验（沙盒子令牌在此 100% 拒绝）

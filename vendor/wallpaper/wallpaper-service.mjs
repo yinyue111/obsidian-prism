@@ -973,7 +973,7 @@ export function createWallpaperService(opts = {}) {
     });
   }
 
-  function handleHttpRequest(req, res) {
+  async function handleHttpRequest(req, res) {
     const method = String(req.method || '').toUpperCase();
     const baseHeaders = {
       'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -1030,83 +1030,56 @@ export function createWallpaperService(opts = {}) {
         ? validateOpts.maxVideoBytes || MAX_VIDEO_FILE_BYTES
         : validateOpts.maxImageBytes || MAX_IMAGE_FILE_BYTES;
 
-    let fd = null;
+    let fh = null;
     let streamOwnsFd = false;
-    const closeFdQuietly = () => {
-      if (fd !== null && !streamOwnsFd) {
-        const toClose = fd;
-        fd = null;
-        try {
-          fs.closeSync(toClose);
-        } catch {}
+    const closeFhQuietly = async () => {
+      if (fh !== null && !streamOwnsFd) {
+        const toClose = fh;
+        fh = null;
+        try { await toClose.close(); } catch {}
       }
+    };
+    const realpathCleanAsync = async (p) => {
+      const fn = fs.promises.realpath?.native || fs.promises.realpath;
+      const resolved = await fn(p);
+      return process.platform === 'win32' ? resolved.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '') : resolved;
     };
 
     try {
-      const lst = fs.lstatSync(targetRealPath);
-      if (lst.isSymbolicLink() || !lst.isFile()) {
-        res.writeHead(403, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Invalid target');
-        return;
-      }
+      const lst = await fs.promises.lstat(targetRealPath);
+      if (lst.isSymbolicLink() || !lst.isFile()) return deny(403, 'Invalid target');
 
-      const preOpenRealPath = realpathNativeCleanSync(targetRealPath);
+      const preOpenRealPath = await realpathCleanAsync(targetRealPath);
       if (
         preOpenRealPath !== targetRealPath ||
         isUncOrDevicePath(preOpenRealPath) ||
         hasWindowsShortNameSegment(preOpenRealPath) ||
         isSensitiveSystemOrCredentialPath(preOpenRealPath, validateOpts)
-      ) {
-        res.writeHead(403, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Invalid target');
-        return;
-      }
+      ) return deny(403, 'Invalid target');
 
-      fd = fs.openSync(targetRealPath, 'r');
+      fh = await fs.promises.open(targetRealPath, 'r');
 
-      const postOpenRealPath = realpathNativeCleanSync(targetRealPath);
+      const postOpenRealPath = await realpathCleanAsync(targetRealPath);
       if (
         postOpenRealPath !== targetRealPath ||
         isUncOrDevicePath(postOpenRealPath) ||
         hasWindowsShortNameSegment(postOpenRealPath) ||
         isSensitiveSystemOrCredentialPath(postOpenRealPath, validateOpts)
-      ) {
-        res.writeHead(403, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Invalid target');
-        return;
-      }
+      ) return deny(403, 'Invalid target');
 
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile()) {
-        res.writeHead(403, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Invalid target');
-        return;
-      }
-      if (lst.ino && stat.ino && (lst.ino !== stat.ino || lst.dev !== stat.dev)) {
-        res.writeHead(403, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Invalid target');
-        return;
-      }
+      const stat = await fh.stat();
+      if (!stat.isFile()) return deny(403, 'Invalid target');
+      if (lst.ino && stat.ino && (lst.ino !== stat.ino || lst.dev !== stat.dev)) return deny(403, 'Invalid target');
 
       const fileSize = stat.size;
-      if (fileSize <= 0) {
-        res.writeHead(404, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Empty file');
-        return;
-      }
-      if (fileSize > maxBytes) {
-        res.writeHead(413, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Payload Too Large');
-        return;
-      }
+      if (fileSize <= 0) return deny(404, 'Empty file');
+      if (fileSize > maxBytes) return deny(413, 'Payload Too Large');
 
       const hdr = Buffer.alloc(64);
-      const bytesRead = fs.readSync(fd, hdr, 0, hdr.length, 0);
-      if (!verifyMediaMagicBytes(targetExt, hdr, bytesRead)) {
-        res.writeHead(403, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Invalid media signature');
-        return;
-      }
+      const { bytesRead } = await fh.read(hdr, 0, hdr.length, 0);
+      if (!verifyMediaMagicBytes(targetExt, hdr, bytesRead)) return deny(403, 'Invalid media signature');
+
+      const fd = fh.fd;
 
       const rangeHeader = req.headers?.range;
       if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
@@ -1134,6 +1107,7 @@ export function createWallpaperService(opts = {}) {
         }
         const stream = fs.createReadStream('', { fd, autoClose: true, start, end });
         streamOwnsFd = true;
+        fh = null;
         stream.on('error', () => {
           if (!res.headersSent) {
             res.writeHead(500, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
@@ -1160,6 +1134,7 @@ export function createWallpaperService(opts = {}) {
       }
       const stream = fs.createReadStream('', { fd, autoClose: true, start: 0, end: fileSize - 1 });
       streamOwnsFd = true;
+      fh = null;
       stream.on('error', () => {
         if (!res.headersSent) {
           res.writeHead(500, { ...baseHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
@@ -1179,7 +1154,7 @@ export function createWallpaperService(opts = {}) {
       }
       res.end(err && err.code === 'ENOENT' ? 'Not Found' : 'Invalid target');
     } finally {
-      closeFdQuietly();
+      await closeFhQuietly();
     }
   }
 

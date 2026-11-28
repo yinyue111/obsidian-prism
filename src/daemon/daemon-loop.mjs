@@ -168,7 +168,7 @@ export class DaemonLoop {
       rootDir: this._getRootDir(),
       defaultRootDir: DEFAULT_ROOT_DIR,
       extraMarkerPath: this._pendingRunInBgMarkerPath,
-      getDefaultAppStoragePath: conversationArchive.getDefaultAntigravityAppStoragePath,
+      getDefaultAppStoragePath: conversationArchive.getDefaultWindowsAppStoragePath,
       log: (m) => this.log(m),
     });
   }

@@ -98,27 +98,13 @@
 
   var CHAT_PROSE_CLASSES = ['prose', 'markdown-body', 'chat-markdown-message', 'rendered-markdown'];
   var CHAT_PROSE_CLASS_MAP = toLookupMap(CHAT_PROSE_CLASSES);
-  var CHAT_PROSE_ATTRS = ['data-markdown-root', 'data-message-content', 'data-message-id'];
+  var CHAT_PROSE_ATTRS = ['data-markdown-root', 'data-message-content', 'data-message-id', 'data-ag-cs-thought-streaming', 'data-ag-cs-spark-streaming'];
   var CHAT_PROSE_TESTIDS = {
-    'user-message': 1,
-    'assistant-message': 1,
-    'agent-input-box': 1,
-    'user-message-bubble': 1,
-    'user-message-content': 1,
-    'user-input-step': 1,
-    'planner-response-text': 1,
-    'artifact-view': 1,
-    'side-question-panel': 1,
-    'side-question-conversation': 1,
-    'subagent-tab-conversation': 1,
-    'terminal-output': 1,
-    'background-task-command': 1,
-    'entity-pill': 1,
-    'attached-context-pill': 1,
-    'user-message-document-chip': 1,
-    'artifact-card': 1,
-    'bubble-artifact-card': 1,
-    'thinking-collapsible-trigger': 1,
+    'user-message': 1, 'assistant-message': 1, 'agent-input-box': 1, 'user-message-bubble': 1,
+    'user-message-content': 1, 'user-input-step': 1, 'planner-response-text': 1, 'artifact-view': 1,
+    'side-question-panel': 1, 'side-question-conversation': 1, 'subagent-tab-conversation': 1,
+    'terminal-output': 1, 'background-task-command': 1, 'entity-pill': 1, 'attached-context-pill': 1,
+    'user-message-document-chip': 1, 'artifact-card': 1, 'bubble-artifact-card': 1, 'thinking-collapsible-trigger': 1,
   };
 
   var USER_CONTENT_BOUNDARY = {
@@ -2273,9 +2259,8 @@
     }
     function disconnectObserver(hard) {
       if (observer && (observing || hard)) {
-        try {
-          observer.disconnect(hard);
-        } catch (e) {}
+        if (observing && !hard && busDomUnsub) { try { getHostDomBus()?.drainMutations?.(); } catch (e) {} }
+        try { observer.disconnect(hard); } catch (e) {}
         observing = false;
       }
     }
@@ -2283,12 +2268,9 @@
     function reconnectObserver() {
       if (state.destroyed || !state.active) return;
       if (observer && !observing && doc && doc.documentElement) {
+        if (busDomUnsub) { try { getHostDomBus()?.drainMutations?.(); } catch (e) {} }
         try {
-          observer.observe(doc.documentElement, {
-            childList: true,
-            subtree: true,
-            characterData: true,
-          });
+          observer.observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
           observing = true;
         } catch (e) {}
       }
@@ -3739,11 +3721,12 @@ if (!pausedNow && pendingNodes.length > 0) scheduleFlush();
 if (domBusInst && typeof domBusInst.subscribe === 'function') {
 observer = {
 observe: function () {
-if (!busDomUnsub) busDomUnsub = domBusInst.subscribe('host-i18n-dom', onDomMutations, { doc: doc, win: win, priority: 'low', observeOptions: { childList: true, subtree: true, characterData: true } });
+if (!busDomUnsub) busDomUnsub = domBusInst.subscribe('host-i18n-dom', onDomMutations, { doc: doc, win: win, priority: 'low', filter: function () { return observing; }, observeOptions: { childList: true, subtree: true, characterData: true } });
 },
 disconnect: function (hard) {
 if (hard && busDomUnsub) { try { busDomUnsub(); } catch (e) {} busDomUnsub = null; }
 },
+takeRecords: function () { return typeof domBusInst.drainMutations === 'function' ? domBusInst.drainMutations() : []; },
 };
 } else if (MutationObserverClass) {
 observer = new MutationObserverClass(onDomMutations);
@@ -3751,11 +3734,7 @@ observer = new MutationObserverClass(onDomMutations);
 if (!isPaused()) {
 safeBudgetedScan();
 } else {
-// 窗口可见但暂时失焦（如热切换配置/外部改 config.json）时，off 模式先同步执行一次全量还原，随后保持 0fps 休眠
-if (state.mode === 'off' && !(doc && doc.hidden === true)) {
-safeFullScan();
-disconnectObserver();
-}
+if (state.mode === 'off' && !(doc && doc.hidden === true)) { safeFullScan(); disconnectObserver(); }
 hibernating = true;
 missedWhilePaused = true;
 }

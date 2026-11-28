@@ -1,14 +1,10 @@
-// Channel 6 Inline Diff Client (vendor/inline-diff/inline-diff-client.js)
 (function (root) {
 'use strict';
 const G = root || (typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);
 if (!G) return;
-
 const INLINE_DIFF_STYLE_ID = 'ag-prism-inline-diff-css';
 const MAX_PENDING = 32, TIMEOUT_MS = 5500, CACHE_MAX = 32, CACHE_TTL = 15000, NEG_TTL = 8000, MAX_BYTES = 196608, MAX_LINE_CHARS = 240, MAX_CLIENT_LINES = 1200, PREVIEW_LIMIT = 120;
 const DET_ERR_RE = /^(?:not_found|blocked|outside_git_repo|invalid_uri|not_a_file|binary)/i;
-
-// Strictly pure ASCII, 0 :has(), balanced braces, zero pseudo-elements inside :is()
 const INLINE_DIFF_CSS = [
 '@keyframes ag-cs-diff-unfold{from{opacity:0;transform:translate3d(0,-5px,0) scaleY(.97);}to{opacity:1;transform:translate3d(0,0,0) scaleY(1);}}',
 '@keyframes ag-cs-diff-fold{from{opacity:1;transform:translate3d(0,0,0) scaleY(1);}to{opacity:0;transform:translate3d(0,-4px,0) scaleY(.97);}}',
@@ -427,6 +423,7 @@ try { e.resolve(resp || null); } catch {}
 }
 if (win) { try { win.__agPrismInlineDiffResolve = onResolve; } catch {} }
 
+const rowDispCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 function findHostRow(badgeEl) {
 if (!badgeEl) return null;
 const exp = cl(badgeEl, '[data-testid="tool-call-row"], [data-ag-tool-row="1"]');
@@ -440,9 +437,17 @@ const tid = ga(cur, 'data-testid') || '';
 if (tid === 'conversation-view' || tid === 'autoscroll-viewport' || qa(cur, S_CNT).length > 1 || (cur.classList?.contains?.('flex-col') && (cur.children?.length || 0) > 1)) break;
 const pt = tagU(p);
 if (pt === 'SPAN' || pt === 'BUTTON' || pt === 'A') continue;
-let disp = '', dir = '';
-try { const cs = win?.getComputedStyle?.(p); if (cs) { disp = String(cs.display || cs.getPropertyValue?.('display') || '').toLowerCase(); dir = String(cs.flexDirection || cs.getPropertyValue?.('flex-direction') || '').toLowerCase(); } } catch {}
-if (!(disp ? (disp === 'flex' && dir === 'column') || disp === 'block' || disp === 'grid' : Boolean(p.classList?.contains?.('flex-col')))) continue;
+let isCol = rowDispCache?.get(p);
+if (isCol === undefined) {
+  if (p.classList?.contains?.('flex-col') || p.classList?.contains?.('block') || p.classList?.contains?.('grid')) isCol = true;
+  else {
+    let disp = '', dir = '';
+    try { const cs = win?.getComputedStyle?.(p); if (cs) { disp = String(cs.display || cs.getPropertyValue?.('display') || '').toLowerCase(); dir = String(cs.flexDirection || cs.getPropertyValue?.('flex-direction') || '').toLowerCase(); } } catch {}
+    isCol = disp ? (disp === 'flex' && dir === 'column') || disp === 'block' || disp === 'grid' : false;
+  }
+  rowDispCache?.set(p, isCol);
+}
+if (!isCol) continue;
 if (tagU(cur) === 'SPAN') { if (!spanHost) spanHost = cur; continue; }
 cands.push(cur);
 }
@@ -721,7 +726,7 @@ const t = ev?.target;
 if (isDead() || !t?.closest) return;
 if (ctxMenu && !cl(t, '.ag-cs-diff-ctx-menu')) closeCtxMenu();
 if (!allowNative && !cl(t, _C + 'box')) { const db = resolveBadge(t); if (db) { if (toggleInlineDiffPreview(db)) { ev.preventDefault?.(); ev.stopPropagation?.(); } return; } }
-if (cl(t, 'button, [role="button"]')) { if (syncTmr) clearTimeout(syncTmr); syncTmr = setTimeout(() => { syncTmr = 0; if (!isDead()) syncChips(); }, 24); }
+if (cl(t, 'button, [role="button"]') && !cl(t, '[data-ag-prism-cm-owned="1"], [data-testid="agent-input-box"], #ag-cs-settings-sec')) { if (syncTmr) clearTimeout(syncTmr); syncTmr = setTimeout(() => { syncTmr = 0; if (!isDead()) syncChips(); }, 24); }
 } catch {}
 };
 const onPtrDown = (ev) => { try { if (!isDead() && ctxMenu && (!ev?.target?.closest || !cl(ev.target, '.ag-cs-diff-ctx-menu'))) closeCtxMenu(); } catch {} };
@@ -766,10 +771,8 @@ function sync(nextCfg, hooks) {
 if (isDead()) return;
 if (isObj(nextCfg)) cfg = { ...cfg, ...nextCfg };
 if (isObj(hooks)) {
-if (isFn(hooks.t)) hookT = hooks.t;
-if (isFn(hooks.getLang)) hookGetLang = hooks.getLang;
-if (isFn(hooks.runGuardedMut)) hookMut = hooks.runGuardedMut;
-if (isFn(hooks.setAttrIfChanged)) hookSetA = hooks.setAttrIfChanged;
+if (isFn(hooks.t)) hookT = hooks.t; if (isFn(hooks.getLang)) hookGetLang = hooks.getLang;
+if (isFn(hooks.runGuardedMut)) hookMut = hooks.runGuardedMut; if (isFn(hooks.setAttrIfChanged)) hookSetA = hooks.setAttrIfChanged;
 }
 ensureStyle(); syncChips();
 }

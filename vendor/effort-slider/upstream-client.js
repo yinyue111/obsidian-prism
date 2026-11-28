@@ -1,11 +1,5 @@
 "use strict";
-(function (root, factory) {
-try {
-var exportsObj = factory(root);
-if (typeof module === "object" && module && typeof module.exports === "object") module.exports = exportsObj;
-if (root && typeof root === "object") root.AntigravityCodexEffortSlider = exportsObj;
-} catch (err) {}
-})(typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : this, function (globalRoot) {
+(function(r,f){try{var e=f(r);if(typeof module==="object"&&module&&typeof module.exports==="object")module.exports=e;if(r&&typeof r==="object")r.AntigravityCodexEffortSlider=e;}catch(_){}})(typeof globalThis!=="undefined"?globalThis:typeof window!=="undefined"?window:this,function(globalRoot){
 var STYLE_ELEMENT_ID = "ag-codex-effort-slider-styles", KNOB_RADIUS = 14, ENERGY_START = 0, ENERGY_END = 0.5;
 var AG_EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 var AG_EFFORT_LABELS = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" };
@@ -1690,6 +1684,7 @@ return;
 }
 var pane = t.closest(_AG_PANE_SEL);
 if (pane && !_isSubTrigger(pane)) {
+if (pane === trackedPane && trackedTrigger && trackedTrigger.isConnected !== false) return;
 trackedPane = pane;
 var innerTrig = _findTriggerInNode(pane);
 if (innerTrig) trackedTrigger = innerTrig;

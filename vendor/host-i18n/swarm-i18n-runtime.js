@@ -1,62 +1,14 @@
-/**
- * Obsidian Prism — Issue #18 Layer B: On-Demand Swarm Board Sidecar Localization Runtime
- * Zero-dependency UMD runtime (CommonJS + Browser IIFE) dedicated strictly to
- * `plugin://swarm--swarm_board-<port>/` OOPIF Webviews.
- *
- * Security & Isolation Guarantees:
- *   1. 4-layer gate: strict URL check, DOM sentinel check, external ASAR i18n auto-yield,
- *      and strict #ov-frame / <iframe> exclusion.
- *   2. Zero ES6 Map allocation (immune to external Map.prototype hijacking).
- *   3. Strict <select>/<option> whitelist (#f-agent, #f-mention, #f-channel, #replay-timing)
- *      mutating ONLY option textContent, NEVER option.value or select.value.
- *   4. Strict content-isolation exemptions so dynamic messages, code, member names,
- *      titles, workspace paths, and raw logs are never altered.
- *   5. WeakMap-backed snapshots + observer pause around writes + rAF batching +
- *      visibilitychange/blur 0fps hibernation + 100% lossless English restore on destroy().
- */
+// Swarm Board OOPIF Localization Runtime (`plugin://swarm--swarm_board-<port>/`)
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) {
-    module.exports = factory(root);
-  } else {
-    var api = factory(root);
-    if (root) root.__agPrismSwarmI18nFactory = api;
-  }
+  if (typeof module === 'object' && module.exports) module.exports = factory(root);
+  else if (root) root.__agPrismSwarmI18nFactory = factory(root);
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function (globalRoot) {
   'use strict';
-
-  var hasOwn = Object.prototype.hasOwnProperty;
-  var ZH_CHAR_RE = /[\u4e00-\u9fa5]/;
-  var SWARM_HOST_RE = /^swarm--swarm_board-\d+$/;
-  var ROOT_ATTR = 'data-ag-prism-swarm-i18n';
-
-  var SKIP_SUBTREE_TAGS = {
-    SCRIPT: 1,
-    STYLE: 1,
-    NOSCRIPT: 1,
-    CODE: 1,
-    PRE: 1,
-    CANVAS: 1,
-    IFRAME: 1,
-    VIDEO: 1,
-    AUDIO: 1,
-    TEMPLATE: 1,
-    TEXTAREA: 1,
-    KBD: 1,
-  };
-
-  var SKIP_SUBTREE_IDS = {
-    'ov-frame': 1,
-    raw: 1,
-    'raw-meta': 1,
-    'swarm-title': 1,
-  };
-
-  var SELECT_WHITELIST_IDS = {
-    'f-agent': 1,
-    'f-mention': 1,
-    'f-channel': 1,
-    'replay-timing': 1,
-  };
+  var hasOwn = Object.prototype.hasOwnProperty, ZH_CHAR_RE = /[\u4e00-\u9fa5]/;
+  var SWARM_HOST_RE = /^swarm--swarm_board-\d+$/, ROOT_ATTR = 'data-ag-prism-swarm-i18n';
+  var SKIP_SUBTREE_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, CODE: 1, PRE: 1, CANVAS: 1, IFRAME: 1, VIDEO: 1, AUDIO: 1, TEMPLATE: 1, TEXTAREA: 1, KBD: 1 };
+  var SKIP_SUBTREE_IDS = { 'ov-frame': 1, raw: 1, 'raw-meta': 1, 'swarm-title': 1 };
+  var SELECT_WHITELIST_IDS = { 'f-agent': 1, 'f-mention': 1, 'f-channel': 1, 'replay-timing': 1 };
 
   // 元素及其后代文本绝对豁免（动态内容、成员名、消息正文、代码、路径等）
   var EXEMPT_TEXT_CLASSES = {
@@ -694,51 +646,22 @@
     }
 
     var engine = createSwarmI18nEngine(dict);
-    var origTextByNode = new WeakMap();
-    var origAttrsByEl = new WeakMap();
-    var trackedTextNodes = [];
-    var trackedAttrEls = [];
+    var origTextByNode = new WeakMap(), unmatchedTextByNode = new WeakMap(), origAttrsByEl = new WeakMap();
+    var trackedTextNodes = [], trackedAttrEls = [], pendingRoots = new Set(), pendingFull = false, lastExtCheckAt = Date.now();
+    var destroyed = false, status = 'active', yieldReason = null, observer = null, observerConnected = false;
+    var isApplying = false, rafId = null, timerId = null, pendingWhileHidden = false, winBlurred = false, domReadyListener = null;
+    var translatedNodeCount = 0, translatedAttrCount = 0;
 
-    var destroyed = false;
-    var status = 'active';
-    var yieldReason = null;
-    var observer = null;
-    var observerConnected = false;
-    var isApplying = false;
-    var rafId = null;
-    var timerId = null;
-    var pendingWhileHidden = false;
-    var winBlurred = false;
-    var domReadyListener = null;
-
-    var translatedNodeCount = 0;
-    var translatedAttrCount = 0;
-
-    function isHibernating() {
-      return Boolean((doc && doc.hidden === true) || winBlurred);
-    }
-
+    function isHibernating() { return Boolean((doc && doc.hidden === true) || winBlurred); }
     function disconnectObserver() {
-      if (observer && observerConnected) {
-        try {
-          observer.disconnect();
-        } catch (_) {}
-        observerConnected = false;
-      }
+      if (observer && observerConnected) { try { observer.disconnect(); } catch (_) {} observerConnected = false; }
     }
-
     function connectObserver() {
       if (destroyed || !observer || observerConnected) return;
       var target = doc.body || doc.documentElement;
       if (!target) return;
       try {
-        observer.observe(target, {
-          childList: true,
-          subtree: true,
-          characterData: true,
-          attributes: true,
-          attributeFilter: TRANSLATABLE_ATTRS,
-        });
+        observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: TRANSLATABLE_ATTRS });
         observerConnected = true;
       } catch (_) {}
     }
@@ -773,17 +696,12 @@
       if (!trimmed) return;
 
       var existing = origTextByNode.get(node);
-      if (existing && existing.translated === val) {
-        return;
-      }
-
+      if ((existing && existing.translated === val) || unmatchedTextByNode.get(node) === val) return;
       if (isProtectedByViewCopy(parent, trimmed, customUi)) return;
-
       var check = canTranslateTextUnderElement(parent, trimmed);
-      if (!check.allow) return;
-
+      if (!check.allow) { unmatchedTextByNode.set(node, val); return; }
       var translated = check.isOption ? engine.translateOption(val) : engine.translate(val);
-      if (!translated || translated === val) return;
+      if (!translated || translated === val) { unmatchedTextByNode.set(node, val); return; }
 
       if (!existing) {
         origTextByNode.set(node, {
@@ -858,34 +776,40 @@
     }
 
     function scan(rootNode) {
-      if (destroyed || status !== 'active') return;
-      // 再次动态检查是否出现外部汉化
-      var lateExt = detectExternalSwarmI18n(win, doc);
-      if (lateExt) {
-        restoreAllDom();
-        status = 'yielded';
-        yieldReason = lateExt;
-        disconnectObserver();
-        try {
-          doc.documentElement.removeAttribute(ROOT_ATTR);
-        } catch (_) {}
-        return;
+      if (destroyed || status !== 'active' || isApplying) return;
+      var now = Date.now();
+      if (!rootNode || now - lastExtCheckAt >= 2500) {
+        lastExtCheckAt = now;
+        var lateExt = detectExternalSwarmI18n(win, doc);
+        if (lateExt) {
+          restoreAllDom(); status = 'yielded'; yieldReason = lateExt; disconnectObserver();
+          try { doc.documentElement.removeAttribute(ROOT_ATTR); } catch (_) {}
+          return;
+        }
       }
-      var target = rootNode || doc.body || doc.documentElement;
-      if (!target) return;
-      if (isApplying) return;
-
+      var roots = null;
+      if (rootNode) {
+        roots = [rootNode];
+      } else if (!pendingFull && pendingRoots.size > 0) {
+        roots = Array.from(pendingRoots);
+      } else {
+        var fb = doc.body || doc.documentElement;
+        if (fb) roots = [fb];
+      }
+      pendingRoots.clear();
+      pendingFull = false;
+      if (!roots || !roots.length) return;
       isApplying = true;
       disconnectObserver();
       try {
         var customUi = getCustomViewCopyUi(win);
-        walkSubtree(target, customUi);
+        for (var r = 0; r < roots.length; r++) {
+          if (roots[r] && roots[r].isConnected !== false) walkSubtree(roots[r], customUi);
+        }
         pruneDisconnected();
       } finally {
         isApplying = false;
-        if (!destroyed && status === 'active') {
-          connectObserver();
-        }
+        if (!destroyed && status === 'active') connectObserver();
       }
     }
 
@@ -1047,8 +971,15 @@
 
       var MO = win.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
       if (typeof MO === 'function') {
-        observer = new MO(function () {
+        observer = new MO(function (muts) {
           if (destroyed || isApplying || status !== 'active') return;
+          if (!pendingFull && muts && muts.length) {
+            for (var i = 0; i < muts.length; i++) {
+              var m = muts[i], t = m && m.target;
+              if (!t || t === doc.body || t === doc.documentElement || pendingRoots.size >= 24) { pendingFull = true; pendingRoots.clear(); break; }
+              pendingRoots.add(t.nodeType === 3 ? (t.parentElement || t) : t);
+            }
+          } else pendingFull = true;
           scheduleScan();
         });
       }

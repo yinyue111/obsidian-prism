@@ -11,6 +11,10 @@ const {
 } = require('./js-tokenizer.cjs');
 const { mangleSafeLocals } = require('./js-mangler.cjs');
 const {
+  desugarInterpolatedTemplateTokens,
+  foldStaticCssConstTokens,
+} = require('./part-preprocess.cjs');
+const {
   serializeTokens,
   decodeSimpleJsString,
   hasLoneUtf16Surrogate,
@@ -475,7 +479,10 @@ function minifyJs(src) {
 }
 
 function minifySingleSource(src, opts = null) {
-  const tokens = mangleSafeLocals(tokenizeJs(src));
+  const foldCssAndTemplates = Boolean(opts && opts.foldCssAndTemplates);
+  const rawTokens = foldCssAndTemplates ? foldStaticCssConstTokens(tokenizeJs(src)) : tokenizeJs(src);
+  const mangled = mangleSafeLocals(rawTokens);
+  const tokens = foldCssAndTemplates ? desugarInterpolatedTemplateTokens(mangled) : mangled;
   const plainMin = serializeTokens(tokens);
   const packedMin = internAndPackModuleStrings(tokens, opts);
   if (packedMin && Buffer.byteLength(packedMin, 'utf8') + 40 < Buffer.byteLength(plainMin, 'utf8')) {

@@ -257,47 +257,52 @@ export function resolveActiveRpcScope(tel) {
 
 export async function invokeRendererLsRpc(tel, method, body = {}, opts = null) {
   let effectiveBody = body;
-  if (method === 'RetrieveUserQuotaSummary' && tel._quotaForceRefreshGuard) {
-    const decision = tel._quotaForceRefreshGuard.prepare(body);
-    if (decision.action === 'cached') return decision.result;
-    effectiveBody = decision.body;
+  const isQuotaSummary = method === 'RetrieveUserQuotaSummary';
+  if (isQuotaSummary) {
+    if (tel._quotaForceRefreshGuard) {
+      const decision = tel._quotaForceRefreshGuard.prepare(body);
+      if (decision.action === 'cached') return decision.result;
+      effectiveBody = decision.body;
+    }
+    if (!effectiveBody?.forceRefresh && tel._quotaSummaryInFlight) return tel._quotaSummaryInFlight;
   }
   const asyncCtx = RPC_ROUTE_STORAGE.getStore();
   const routeOpts = opts || (asyncCtx && asyncCtx.owner === tel ? asyncCtx : null);
-  const candidates = tel.getRendererRpcCandidates(routeOpts);
-  if (!candidates.length) {
-    throw new Error('等待 Antigravity 主窗口连接');
-  }
-  const expr = buildRendererRpcExpression(method, effectiveBody);
-  const timeoutMs = method === 'Probe' ? 2600 : 12000;
-  let lastErr = null;
-  for (const entry of candidates) {
-    try {
-      const res = await entry.session.evaluate(expr, true, timeoutMs);
-      if (!res || res.ok !== true) {
-        lastErr = new Error(String(res?.error || 'renderer_ls_unavailable'));
-        continue;
-      }
-      const raw = res.data;
-      if (method === 'Probe') return raw;
-      if (method === 'GetUserStatus') {
-        const normalized = normalizeRendererUserStatus(raw);
-        const labels = extractModelLabelMap(normalized);
-        if (labels.size > 0) {
-          if (!tel._rendererModelLabels) tel._rendererModelLabels = new Map();
-          for (const [k, v] of labels.entries()) {
-            if (tel._rendererModelLabels.size >= 256 && !tel._rendererModelLabels.has(k)) break;
-            tel._rendererModelLabels.set(k, v);
-          }
+  const runCall = async () => {
+    const candidates = tel.getRendererRpcCandidates(routeOpts);
+    if (!candidates.length) {
+      throw new Error('等待 Antigravity 主窗口连接');
+    }
+    const expr = buildRendererRpcExpression(method, effectiveBody);
+    const timeoutMs = method === 'Probe' ? 2600 : 12000;
+    let lastErr = null;
+    for (const entry of candidates) {
+      try {
+        const res = await entry.session.evaluate(expr, true, timeoutMs);
+        if (!res || res.ok !== true) {
+          lastErr = new Error(String(res?.error || 'renderer_ls_unavailable'));
+          continue;
         }
-        return normalized;
-      }
-      if (method === 'RetrieveUserQuotaSummary') {
-        const normalized = normalizeRendererQuotaSummary(raw);
-        tel._quotaForceRefreshGuard?.recordSuccess(normalized);
-        return normalized;
-      }
-      if (method === 'GetAllCascadeTrajectories') {
+        const raw = res.data;
+        if (method === 'Probe') return raw;
+        if (method === 'GetUserStatus') {
+          const normalized = normalizeRendererUserStatus(raw);
+          const labels = extractModelLabelMap(normalized);
+          if (labels.size > 0) {
+            if (!tel._rendererModelLabels) tel._rendererModelLabels = new Map();
+            for (const [k, v] of labels.entries()) {
+              if (tel._rendererModelLabels.size >= 256 && !tel._rendererModelLabels.has(k)) break;
+              tel._rendererModelLabels.set(k, v);
+            }
+          }
+          return normalized;
+        }
+        if (isQuotaSummary) {
+          const normalized = normalizeRendererQuotaSummary(raw);
+          tel._quotaForceRefreshGuard?.recordSuccess(normalized);
+          return normalized;
+        }
+        if (method === 'GetAllCascadeTrajectories') {
         const scopeHint = normalizeUsageScopeKey(raw?.scopeHint || '');
         const normalized = normalizeRendererSummaries(raw);
         const inferredRemote =
@@ -329,4 +334,14 @@ export async function invokeRendererLsRpc(tel, method, body = {}, opts = null) {
     }
   }
   throw lastErr || new Error('Antigravity 渲染器遥测通道暂不可用');
+  };
+
+  if (isQuotaSummary && !effectiveBody?.forceRefresh) {
+    const p = runCall().finally(() => {
+      if (tel._quotaSummaryInFlight === p) tel._quotaSummaryInFlight = null;
+    });
+    tel._quotaSummaryInFlight = p;
+    return p;
+  }
+  return runCall();
 }

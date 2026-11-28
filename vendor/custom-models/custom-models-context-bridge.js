@@ -1,55 +1,27 @@
-// Obsidian Prism — Custom Models Host Context Bridge, Composer Relay & Claude/Codex Drawer View Helpers
-// Strict 0 innerHTML / 0 outerHTML (Trusted Types safe), pure ASCII CSS.
+// Custom Models Context Bridge & Drawer View Helpers (0 innerHTML, ASCII CSS)
 (function (root) {
   'use strict';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);
   if (!G) return;
-
-  const STYLE_ID = 'ag-prism-custom-models-css';
-  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const STYLE_ID = 'ag-prism-custom-models-css', SVG_NS = 'http://www.w3.org/2000/svg';
   const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-
-  const EXCLUDED_PANE_SEL =
-    '[data-side-panel-focus-scope="true"], [data-testid="side-question-panel"], [data-testid="subagent-tab-conversation"], [data-ag-prism-cm-owned="1"]';
-
-  const NOISE_NODE_SEL =
-    '[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="changed-files-card"], [data-testid="user-message-actions"], [data-testid="step-plan"], .ag-prism-thought-overlay, .ag-prism-thought-raw-toggle, [data-ag-prism-cm-owned="1"], button, script, style, svg, [aria-hidden="true"]';
-
-  const NO_TR_ATTRS = [
-    ['translate', 'no'],
-    ['data-no-translate', 'true'],
-    ['data-ag-localization-skip', 'true'],
-    ['data-agy-no-translate', 'true'],
-    ['data-antigravity-zh-skip', '1'],
-    ['data-ag-no-i18n', ''],
-  ];
+  const EXCLUDED_PANE_SEL = '[data-side-panel-focus-scope="true"], [data-testid="side-question-panel"], [data-testid="subagent-tab-conversation"], [data-ag-prism-cm-owned="1"]';
+  const NOISE_NODE_SEL = '[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="changed-files-card"], [data-testid="user-message-actions"], [data-testid="step-plan"], .ag-prism-thought-overlay, .ag-prism-thought-raw-toggle, [data-ag-prism-cm-owned="1"], button, script, style, svg, [aria-hidden="true"]';
+  const NO_TR_ATTRS = [['translate', 'no'], ['data-no-translate', 'true'], ['data-ag-localization-skip', 'true'], ['data-agy-no-translate', 'true'], ['data-antigravity-zh-skip', '1'], ['data-ag-no-i18n', '']];
 
   const BRAND_SVG_PATHS = {
-    openai:
-      'M20.56 10.19c.25-.69.31-1.38.25-2.06-.06-.69-.31-1.38-.63-2a5.1 5.1 0 0 0-5.43-2.44A5.17 5.17 0 0 0 11 2a5.17 5.17 0 0 0-4.81 3.44c-.75.19-1.38.5-2 .88a5.2 5.2 0 0 0-2 4.62c.12 1.06.5 2.06 1.25 2.88-.25.69-.31 1.38-.25 2.06.06.69-.31 1.38.63 2a5.1 5.1 0 0 0 5.43 2.44c.5.5 1.06.94 1.69 1.25.62.31 1.31.43 2.06.43a5.17 5.17 0 0 0 4.81-3.44c.75-.19 1.38-.5 1.94-.88a5.2 5.2 0 0 0 2-4.62c-.13-1.06-.5-2.06-1.19-2.87ZM12 8.5l3.2 1.85v3.7L12 15.9l-3.2-1.85v-3.7L12 8.5Z',
-    claude:
-      'M12 2.25l1.95 5.85 5.85-1.95-3.9 4.88L21.75 12l-5.85 1.95 1.95 5.85-4.88-3.9L12 21.75l-1.95-5.85-5.85 1.95 3.9-4.88L2.25 12l5.85-1.95-1.95-5.85 4.88 3.9L12 2.25Z',
-    gemini:
-      'M24 12.02c-6.44.39-11.59 5.54-11.98 11.98h-.04C11.59 17.56 6.44 12.41 0 12.02v-.04C6.44 11.59 11.59 6.44 11.98 0h.04c.39 6.44 5.54 11.59 11.98 11.98v.04Z',
-    deepseek:
-      'M4.5 11.5c0-4.14 3.58-7.5 8-7.5 3.42 0 6.34 2.01 7.48 4.85l2.52-.85-1.2 3.6c.13.45.2.92.2 1.4 0 4.14-3.58 7.5-8 7.5-4.42 0-8-3.36-8-7.5Zm5.5-1a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z',
-    qwen:
-      'M12 2L20.66 7v10L12 22 3.34 17V7L12 2Zm0 3.2L6.1 8.6v6.8L12 18.8l5.9-3.4V8.6L12 5.2Zm0 3.3a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z',
-    ollama:
-      'M8 3.5a2.5 2.5 0 0 1 2.45 2h3.1a2.5 2.5 0 0 1 4.45 1.55v2.2A5.5 5.5 0 0 1 19.5 13v4.5A3.5 3.5 0 0 1 16 21H8a3.5 3.5 0 0 1-3.5-3.5V13A5.5 5.5 0 0 1 6 9.25v-2.2A2.5 2.5 0 0 1 8 3.5Zm1.5 8a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Zm5 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z',
-    mistral:
-      'M3 4h4v4H3V4Zm14 0h4v4h-4V4ZM3 9h8v4H3V9Zm10 0h8v4h-8V9ZM3 14h4v6H3v-6Zm7 0h4v4h-4v-4Zm7 0h4v6h-4v-6Z',
-    openrouter:
-      'M4 7h6l4 5-4 5H4l4-5-4-5Zm9 0h7v3h-5l-2-3Zm-2 10 2-3h5v3h-7Z',
-    grok:
-      'M4 19.5L19.5 4h2.5L6.5 19.5H4Zm2.2-12.3a6.5 6.5 0 0 1 9.6 8.6l-1.6-1.6a4.3 4.3 0 0 0-6.4-5.4L6.2 7.2Z',
-    glm:
-      'M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4L12 2.5Zm-3.5 6v2h4.2l-4.2 5h6.8v-2H11l4.3-5H8.5Z',
-    custom:
-      'M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.86L12 17.77 5.82 21 7 14.14 2 9.27l7.1-1.01L12 2Z',
+    openai: 'M20.56 10.19c.25-.69.31-1.38.25-2.06-.06-.69-.31-1.38-.63-2a5.1 5.1 0 0 0-5.43-2.44A5.17 5.17 0 0 0 11 2a5.17 5.17 0 0 0-4.81 3.44c-.75.19-1.38.5-2 .88a5.2 5.2 0 0 0-2 4.62c.12 1.06.5 2.06 1.25 2.88-.25.69-.31 1.38-.25 2.06.06.69-.31 1.38.63 2a5.1 5.1 0 0 0 5.43 2.44c.5.5 1.06.94 1.69 1.25.62.31 1.31.43 2.06.43a5.17 5.17 0 0 0 4.81-3.44c.75-.19 1.38-.5 1.94-.88a5.2 5.2 0 0 0 2-4.62c-.13-1.06-.5-2.06-1.19-2.87ZM12 8.5l3.2 1.85v3.7L12 15.9l-3.2-1.85v-3.7L12 8.5Z',
+    claude: 'M12 2.25l1.95 5.85 5.85-1.95-3.9 4.88L21.75 12l-5.85 1.95 1.95 5.85-4.88-3.9L12 21.75l-1.95-5.85-5.85 1.95 3.9-4.88L2.25 12l5.85-1.95-1.95-5.85 4.88 3.9L12 2.25Z',
+    gemini: 'M24 12.02c-6.44.39-11.59 5.54-11.98 11.98h-.04C11.59 17.56 6.44 12.41 0 12.02v-.04C6.44 11.59 11.59 6.44 11.98 0h.04c.39 6.44 5.54 11.59 11.98 11.98v.04Z',
+    deepseek: 'M4.5 11.5c0-4.14 3.58-7.5 8-7.5 3.42 0 6.34 2.01 7.48 4.85l2.52-.85-1.2 3.6c.13.45.2.92.2 1.4 0 4.14-3.58 7.5-8 7.5-4.42 0-8-3.36-8-7.5Zm5.5-1a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z',
+    qwen: 'M12 2L20.66 7v10L12 22 3.34 17V7L12 2Zm0 3.2L6.1 8.6v6.8L12 18.8l5.9-3.4V8.6L12 5.2Zm0 3.3a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z',
+    ollama: 'M8 3.5a2.5 2.5 0 0 1 2.45 2h3.1a2.5 2.5 0 0 1 4.45 1.55v2.2A5.5 5.5 0 0 1 19.5 13v4.5A3.5 3.5 0 0 1 16 21H8a3.5 3.5 0 0 1-3.5-3.5V13A5.5 5.5 0 0 1 6 9.25v-2.2A2.5 2.5 0 0 1 8 3.5Zm1.5 8a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Zm5 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z',
+    mistral: 'M3 4h4v4H3V4Zm14 0h4v4h-4V4ZM3 9h8v4H3V9Zm10 0h8v4h-8V9ZM3 14h4v6H3v-6Zm7 0h4v4h-4v-4Zm7 0h4v6h-4v-6Z',
+    openrouter: 'M4 7h6l4 5-4 5H4l4-5-4-5Zm9 0h7v3h-5l-2-3Zm-2 10 2-3h5v3h-7Z',
+    grok: 'M4 19.5L19.5 4h2.5L6.5 19.5H4Zm2.2-12.3a6.5 6.5 0 0 1 9.6 8.6l-1.6-1.6a4.3 4.3 0 0 0-6.4-5.4L6.2 7.2Z',
+    glm: 'M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4L12 2.5Zm-3.5 6v2h4.2l-4.2 5h6.8v-2H11l4.3-5H8.5Z',
+    custom: 'M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.86L12 17.77 5.82 21 7 14.14 2 9.27l7.1-1.01L12 2Z',
   };
-
-  // Claude & Codex-inspired clean chat drawer & unified composer styling (100% ASCII)
   const CLIENT_CSS = [
     '.ag-cm-dd-mgr-btn{border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:var(--foreground,#F2F2F5);border-radius:5px;padding:1px 7px;font-size:10.5px;font-weight:500;cursor:pointer;white-space:nowrap;}',
     'html[data-ag-cs-theme="light"] .ag-cm-dd-mgr-btn{background:rgba(15,23,42,.05);color:#0F172A;border-color:rgba(15,23,42,.15);}',
@@ -100,6 +72,12 @@
     '.ag-cm-btn-ok{height:24px;padding:0 10px;border-radius:6px;border:0;background:#22C55E;color:#052E16;font-size:11px;font-weight:600;cursor:pointer;}',
     '.ag-cm-btn-no{height:24px;padding:0 9px;border-radius:6px;border:1px solid rgba(239,68,68,.4);background:transparent;color:#EF4444;font-size:11px;cursor:pointer;}',
     '.ag-cm-text{white-space:pre-wrap;}',
+    '.ag-cm-md-p{margin:3px 0;white-space:pre-wrap;line-height:1.55;}',
+    '.ag-cm-md-h{margin:7px 0 3px;font-weight:700;line-height:1.35;}.ag-cm-md-h[data-lv="1"]{font-size:14.5px;}.ag-cm-md-h[data-lv="2"]{font-size:13.5px;}',
+    '.ag-cm-md-list{margin:3px 0;padding-left:18px;display:flex;flex-direction:column;gap:2px;}',
+    '.ag-cm-md-code{padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.16);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;}',
+    '.ag-cm-md-quote{margin:4px 0;padding-left:9px;border-left:2px solid var(--primary,#669DF6);opacity:.88;}',
+    '.ag-cm-md-hr{border:0;border-top:1px solid rgba(148,163,184,.2);margin:6px 0;}',
     '.ag-cm-code-wrap{margin:4px 0;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(0,0,0,.26);overflow:hidden;}',
     'html[data-ag-cs-theme="light"] .ag-cm-code-wrap{background:#F1F5F9;border-color:rgba(15,23,42,.11);}',
     '.ag-cm-code-hd{display:flex;align-items:center;justify-content:space-between;padding:3px 9px;font-size:10.5px;color:var(--muted-foreground,#94A3B8);border-bottom:1px solid rgba(148,163,184,.13);}',
@@ -276,15 +254,14 @@
   function renderFormattedContent(doc, container, rawText, copyStrings) {
     container.replaceChildren();
     const text = String(rawText || '');
+    const md = G.__agPrismCustomModelsComposerExtras?.renderMarkdownSegment;
+    const emitSeg = (s) => (md ? md(doc, container, s, mk) : container.appendChild(mk(doc, 'div', 'ag-cm-text', s)));
     const fenceRe = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
-    let lastIdx = 0;
-    let match;
+    let lastIdx = 0, match;
     while ((match = fenceRe.exec(text)) !== null) {
-      if (match.index > lastIdx) container.appendChild(mk(doc, 'div', 'ag-cm-text', text.slice(lastIdx, match.index)));
-      const lang = match[1] || 'code';
-      const codeBody = match[2] || '';
-      const wrap = mk(doc, 'div', 'ag-cm-code-wrap');
-      const hd = mk(doc, 'div', 'ag-cm-code-hd');
+      if (match.index > lastIdx) emitSeg(text.slice(lastIdx, match.index));
+      const lang = match[1] || 'code', codeBody = match[2] || '';
+      const wrap = mk(doc, 'div', 'ag-cm-code-wrap'), hd = mk(doc, 'div', 'ag-cm-code-hd');
       hd.appendChild(mk(doc, 'span', '', lang));
       const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.copy);
       cpBtn.type = 'button';
@@ -301,9 +278,7 @@
       container.appendChild(wrap);
       lastIdx = fenceRe.lastIndex;
     }
-    if (lastIdx < text.length || text.length === 0) {
-      container.appendChild(mk(doc, 'div', 'ag-cm-text', text.slice(lastIdx)));
-    }
+    if (lastIdx < text.length || text.length === 0) emitSeg(text.slice(lastIdx));
   }
 
   function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}) {

@@ -1,6 +1,4 @@
-// Obsidian Prism Auto-Update Service (sidecars/daemon/update-service.mjs)
-// Pure Node >= 22 built-ins; all network traffic stays in the sidecar daemon.
-
+// Auto-Update Service (sidecars/daemon/update-service.mjs)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,24 +9,16 @@ export const GITHUB_REPO = 'RMvdesi/obsidian-prism';
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const RELEASES_LIST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=15`;
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
-
-export function normalizeUpdateChannel(raw) {
-  return raw === 'beta' ? 'beta' : 'stable';
-}
-
-export const CHECK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
-export const MANUAL_COOLDOWN_MS = 10_000; // 10 seconds
-export const MAX_ASSET_BYTES = 64 * 1024 * 1024; // 64 MiB
+export const normalizeUpdateChannel = (raw) => (raw === 'beta' ? 'beta' : 'stable');
+export const CHECK_TTL_MS = 6 * 60 * 60 * 1000;
+export const MANUAL_COOLDOWN_MS = 10_000;
+export const MAX_ASSET_BYTES = 64 * 1024 * 1024;
 export const MAX_REDIRECTS = 5;
 
 export const TRUSTED_RELEASE_HOSTS = Object.freeze([
-  'github.com',
-  'api.github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-  'github-releases.githubusercontent.com',
+  'github.com', 'api.github.com', 'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com',
 ]);
-
 const TRUSTED_HOST_SET = new Set(TRUSTED_RELEASE_HOSTS);
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const SHA256_LINE_RE = /^([0-9a-fA-F]{64})\s+[* ]?(.+)$/;
@@ -36,30 +26,18 @@ const DIGEST_SHA256_RE = /^sha256:([0-9a-fA-F]{64})$/i;
 
 export function parseSemver(raw) {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  const m = SEMVER_RE.exec(trimmed);
+  const m = SEMVER_RE.exec(raw.trim());
   if (!m) return null;
-  const major = Number(m[1]);
-  const minor = Number(m[2]);
-  const patch = Number(m[3]);
-  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
-    return null;
-  }
+  const major = Number(m[1]), minor = Number(m[2]), patch = Number(m[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null;
   const pre = m[4] ? m[4].split('.').filter(Boolean) : [];
-  if (m[4] && pre.length === 0) return null;
-  return { major, minor, patch, pre };
+  return m[4] && pre.length === 0 ? null : { major, minor, patch, pre };
 }
 
 function comparePrereleaseId(a, b) {
-  const aNum = /^\d+$/.test(a);
-  const bNum = /^\d+$/.test(b);
-  if (aNum && bNum) {
-    const na = Number(a);
-    const nb = Number(b);
-    return na < nb ? -1 : na > nb ? 1 : 0;
-  }
-  if (aNum && !bNum) return -1; // numeric < non-numeric per SemVer 2.0.0
-  if (!aNum && bNum) return 1;
+  const aNum = /^\d+$/.test(a), bNum = /^\d+$/.test(b);
+  if (aNum && bNum) { const na = Number(a), nb = Number(b); return na < nb ? -1 : na > nb ? 1 : 0; }
+  if (aNum !== bNum) return aNum ? -1 : 1;
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
@@ -478,7 +456,11 @@ export class UpdateService {
     }
 
     const run = async () => {
-      void this._cleanupStaleTempDirs().catch(() => {});
+      const nowCleanup = this.nowFn();
+      if (!this._lastTmpSweepAt || nowCleanup - this._lastTmpSweepAt >= 600_000) {
+        this._lastTmpSweepAt = nowCleanup;
+        void this._cleanupStaleTempDirs().catch(() => {});
+      }
       try {
         const apiUrl = targetChannel === 'beta' ? RELEASES_LIST_API : LATEST_RELEASE_API;
         const res = await this._trustedFetch(apiUrl, {
@@ -751,11 +733,11 @@ export class UpdateService {
         }
 
         const exePath = path.join(tmpDir, 'obsidian-prism-installer.exe');
-        const fd = fs.openSync(exePath, 'wx', 0o700);
+        const fh = await fs.promises.open(exePath, 'wx', 0o700);
         try {
-          fs.writeFileSync(fd, buf);
+          await fh.writeFile(buf);
         } finally {
-          fs.closeSync(fd);
+          await fh.close();
         }
 
         const exeStat = this.lstatSyncFn(exePath);

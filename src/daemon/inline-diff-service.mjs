@@ -497,7 +497,22 @@ export async function readSafeInlineDiff(rawUri, opts = {}) {
     isNonGit = true;
   }
 
-  const skipGitSubprocess = isNonGit || hasUnsafeGitConfig(realGitDir, realCommonGitDir);
+  const gitCfgCacheKey = !isNonGit ? `${realGitDir}|${realCommonGitDir}` : '';
+  let unsafeGitCfg = false;
+  if (!isNonGit) {
+    const nowMs = Date.now();
+    if (!globalThis.__agPrismGitCfgSafeCache) globalThis.__agPrismGitCfgSafeCache = new Map();
+    const gMap = globalThis.__agPrismGitCfgSafeCache;
+    const gHit = gMap.get(gitCfgCacheKey);
+    if (gHit && nowMs - gHit.at < 3000) {
+      unsafeGitCfg = gHit.unsafe;
+    } else {
+      unsafeGitCfg = hasUnsafeGitConfig(realGitDir, realCommonGitDir);
+      if (gMap.size > 64) gMap.clear();
+      gMap.set(gitCfgCacheKey, { unsafe: unsafeGitCfg, at: nowMs });
+    }
+  }
+  const skipGitSubprocess = isNonGit || unsafeGitCfg;
   const wantCommitFallback = !isNonGit && (hintAdd > 0 || hintDel > 0) && !hintIsCreated ? 1 : 0;
   const rawCacheKey = `${realPath}|${st.mtimeMs}|${st.size}|${isNonGit ? 'nogit' : gitIndexMtimeMs}|${skipGitSubprocess ? 1 : 0}|${wantCommitFallback}|${maxReadBytes}|${gitMaxBuffer}`;
   const projectionOpts = { maxDiffLines, maxSnapshotLines, maxLineChars, hintAdd, hintDel, hintIsCreated, expand };

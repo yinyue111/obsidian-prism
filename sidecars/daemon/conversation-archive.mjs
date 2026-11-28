@@ -997,10 +997,16 @@ export function saveCatalogIndex(archiveDir, rawSummaries, opts = {}) {
             ...(Number(next.lastModifiedMs) > Number(prev.lastModifiedMs || 0) ? { lastModifiedMs: next.lastModifiedMs } : {}),
           };
         } else if (prev && prev.protectedMain === true && (!next.subagent || next.source === 'discovered')) {
-          // 保留先前确认的侧栏可见主对话白名单标记，防后续无 DOM 摘要刷新或启发式 DOM 发现覆盖主对话保护
-          merged[id] = next.subagent
-            ? { ...prev, subagent: false, protectedMain: true }
-            : { ...next, subagent: false, protectedMain: true };
+          merged[id] = {
+            ...prev,
+            ...(next.title ? { title: next.title } : {}),
+            ...(next.status ? { status: next.status } : {}),
+            ...(next.workspace ? { workspace: next.workspace } : {}),
+            ...(Number(next.stepCount) > Number(prev.stepCount || 0) ? { stepCount: next.stepCount } : {}),
+            ...(Number(next.lastModifiedMs) > Number(prev.lastModifiedMs || 0) ? { lastModifiedMs: next.lastModifiedMs } : {}),
+            subagent: false,
+            protectedMain: true,
+          };
         } else {
           merged[id] = next;
         }
@@ -1643,8 +1649,8 @@ export function listArchiveBatches(archiveDir = getDefaultArchiveDir()) {
     const manifestPath = path.join(batchDir, 'manifest.json');
     let parsed = null;
     try {
-      const mStat = assertPathChainNoSymlinks(manifestPath, 'batch manifest');
-      if (mStat && mStat.isFile()) {
+      const mStat = fs.lstatSync(manifestPath);
+      if (mStat && !mStat.isSymbolicLink() && mStat.isFile()) {
         const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         if (raw && raw.schema === 1) parsed = raw;
       }
@@ -1722,8 +1728,8 @@ export function restoreArchiveBatch({
     const manifestPath = path.join(chosen.batchDir, 'manifest.json');
     let restoreItems = [];
     try {
-      const mStat = assertPathChainNoSymlinks(manifestPath, 'batch manifest');
-      if (mStat && mStat.isFile()) {
+      const mStat = fs.lstatSync(manifestPath);
+      if (mStat && !mStat.isSymbolicLink() && mStat.isFile()) {
         const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         if (manifest && Array.isArray(manifest.items) && manifest.items.length > 0 && manifest.status === 'completed') {
           restoreItems = manifest.items;

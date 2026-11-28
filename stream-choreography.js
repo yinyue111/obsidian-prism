@@ -40,39 +40,16 @@
   const docOf = () => (typeof document !== 'undefined' ? document : null);
   const nowOf = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
   const rAF = (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : 0);
-  const cAF = (id) => {
-    if (id && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
-  };
-  const ST = (fn, ms) => setTimeout(fn, ms);
-  const CT = (id) => clearTimeout(id), AF = Array.from, isFin = Number.isFinite;
-
+  const cAF = (id) => { if (id && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id); };
+  const ST = (fn, ms) => setTimeout(fn, ms), CT = (id) => clearTimeout(id), AF = Array.from, isFin = Number.isFinite;
   const createStreamChoreographyController = ({
-    motionEngine,
-    isDestroyed,
-    isMotionStandardOrUltra,
-    isMotionUltra,
-    isConvRunning,
-    isThoughtIsolatedNode,
-    isThoughtMutationRecord,
-    isManagedThoughtPanel,
-    setAttrIfChanged,
-    runGuardedMut,
-    cloneCachedSvgElement,
-    buildBrandMarkSvg,
-    applySingleHostIcon,
-    rippleCtl,
-    convAuraCtl,
-    notifyMascot,
+    motionEngine, isDestroyed, isMotionStandardOrUltra, isMotionUltra, isConvRunning,
+    isThoughtIsolatedNode, isThoughtMutationRecord, isManagedThoughtPanel,
+    setAttrIfChanged, runGuardedMut, cloneCachedSvgElement, buildBrandMarkSvg,
+    applySingleHostIcon, rippleCtl, convAuraCtl, notifyMascot,
   }) => {
-    let hydrateRaf = 0;
-    let sparkQueue = [];
-    let iconQueue = [];
-    let unfoldQueue = [];
-    let unfoldRaf = 0;
-    let wfClickTimer = 0;
-    let convEntryTimer = 0;
-    let convEntryRaf = 0;
-    let convEntrySeq = 0;
+    let hydrateRaf = 0, sparkQueue = [], iconQueue = [], unfoldQueue = [], unfoldRaf = 0;
+    let wfClickTimer = 0, convEntryTimer = 0, convEntryRaf = 0, convEntrySeq = 0;
     const transientTimers = new Set();
 
     const heroState = {
@@ -101,33 +78,12 @@
     const runningRowMap = new WeakMap();
     let runHoldTimer = 0;
 
-    const seenHeaders = new WeakSet();
-    const seenOverlays = new WeakSet();
-
-    let streamObs = null;
-    const streamRoots = new Set();
-    const paneRunState = new WeakMap();
-    let streamMutating = false;
-    let lastCodeAt = -1000;
-    let scannedNodes = new WeakSet();
-    let seenBlocks = new WeakSet();
-    const textLenMap = new WeakMap();
-
-    const fadeItems = [];
-    let hlBuckets = null;
-    let fadeRaf = 0;
-    let fadeTimer = 0;
-    let nextFadeDueAt = 0;
-    const doneSparkCache = new WeakMap();
-
-    const expirableClasses = new Map();
-    let sweepTimer = 0;
-
-    const canStreamMotion = () => {
-      const d = docOf();
-      if (ga(d?.documentElement, 'data-ag-cs-motion') === 'off') return false;
-      return typeof isMotionStandardOrUltra === 'function' ? Boolean(isMotionStandardOrUltra()) : Boolean(isMotionUltra());
-    };
+    const seenHeaders = new WeakSet(), seenOverlays = new WeakSet(), streamRoots = new Set();
+    const paneRunState = new WeakMap(), textLenMap = new WeakMap(), doneSparkCache = new WeakMap();
+    const fadeItems = [], expirableClasses = new Map();
+    let streamObs = null, streamMutating = false, lastCodeAt = -1000, scannedNodes = new WeakSet(), seenBlocks = new WeakSet();
+    let hlBuckets = null, fadeRaf = 0, fadeTimer = 0, nextFadeDueAt = 0, sweepTimer = 0;
+    const canStreamMotion = () => ga(docOf()?.documentElement, 'data-ag-cs-motion') === 'off' ? false : (typeof isMotionStandardOrUltra === 'function' ? Boolean(isMotionStandardOrUltra()) : Boolean(isMotionUltra()));
 
     const getHlBuckets = () => {
       const cssObj = typeof CSS !== 'undefined' ? CSS : G.CSS;
@@ -1397,66 +1353,51 @@
       walk(node);
     };
 
+    const STREAM_SKIP_SEL = '.ag-prism-thought-overlay, .ag-cs-smooth-caret, .ag-cs-crab, .ag-cs-conv-aura-host, [data-testid="agent-input-box"], script, style';
     const onStreamMutations = (mutations) => {
       if (isDestroyed() || streamMutating || !canStreamMotion()) return;
-      const now = nowOf();
+      const now = nowOf(), bCache = new Map();
       let newBlocks = 0;
-
+      const getBCtx = (el) => {
+        let c = bCache.get(el);
+        if (!c) { c = { sk: !!(getBus()?.isSkipped?.(el) || closestOf(el, STREAM_SKIP_SEL)) }; bCache.set(el, c); }
+        return c;
+      };
       for (const m of mutations) {
         if (!m || isThoughtMutationRecord(m)) continue;
         const target = m.target;
         if (!target || isThoughtIsolatedNode(target)) continue;
         const baseEl = isEl(target) ? target : peOf(target);
-        if (
-          !baseEl ||
-          getBus()?.isSkipped?.(baseEl) ||
-          closestOf(
-            baseEl,
-            '.ag-prism-thought-overlay, .ag-cs-smooth-caret, .ag-cs-crab, .ag-cs-conv-aura-host, [data-testid="agent-input-box"], script, style'
-          )
-        ) {
-          continue;
-        }
-
+        if (!baseEl) continue;
+        const bc = getBCtx(baseEl);
+        if (bc.sk) continue;
         if (m.type === 'characterData') {
           if (target.nodeType !== 3) continue;
-          const nLen = (target.data ?? target.nodeValue ?? '').length;
-          const pLen = textLenMap.get(target);
+          const nLen = (target.data ?? target.nodeValue ?? '').length, pLen = textLenMap.get(target);
           textLenMap.set(target, nLen);
           if (pLen !== undefined ? nLen <= pLen : nLen <= 0 || nLen > 28) continue;
-          const tb = findStreamingThoughtBody(baseEl);
-          if (tb) {
-            if (isManagedThoughtPanel(tb)) continue;
-          } else if (!closestOf(baseEl, PROSE_SEL)) continue;
-          if (pLen !== undefined) enqueueFadeRange(target, pLen, nLen, now);
-          else enqueueFadeRange(target, 0, nLen, now);
+          const tb = bc.tb !== undefined ? bc.tb : (bc.tb = findStreamingThoughtBody(baseEl));
+          if (tb) { if (isManagedThoughtPanel(tb)) continue; }
+          else if (!(bc.pr !== undefined ? bc.pr : (bc.pr = closestOf(baseEl, PROSE_SEL)))) continue;
+          enqueueFadeRange(target, pLen ?? 0, nLen, now);
           continue;
         }
-
         if (m.type !== 'childList' || !m.addedNodes?.length) continue;
-
-        const inAnimBlock = Boolean(closestOf(baseEl, '.ag-cs-stream-chunk, .ag-cs-thought-chunk'));
-        const thoughtBody = findStreamingThoughtBody(target);
+        const inAnimBlock = bc.an !== undefined ? bc.an : (bc.an = Boolean(closestOf(baseEl, '.ag-cs-stream-chunk, .ag-cs-thought-chunk')));
+        const thoughtBody = target === baseEl ? (bc.tb !== undefined ? bc.tb : (bc.tb = findStreamingThoughtBody(baseEl))) : findStreamingThoughtBody(target);
         if (thoughtBody) {
           if (isManagedThoughtPanel(thoughtBody)) continue;
           for (const added of m.addedNodes) {
             if (isThoughtIsolatedNode(added)) continue;
-            if (added.nodeType === 3) {
-              fadeLeafTexts(added, now, 1);
-            } else if (isEl(added)) {
+            if (added.nodeType === 3) fadeLeafTexts(added, now, 1);
+            else if (isEl(added)) {
               if (inAnimBlock || INLINE_TAGS.has(tagOf(added))) fadeLeafTexts(added, now, 4);
-              else if (!seenBlocks.has(added) && newBlocks < 4) {
-                seenBlocks.add(added);
-                newBlocks++;
-                snapTextLens(added, 12);
-                markStreamClass(added, 'ag-cs-thought-chunk', 290);
-              }
+              else if (!seenBlocks.has(added) && newBlocks < 4) { seenBlocks.add(added); newBlocks++; snapTextLens(added, 12); markStreamClass(added, 'ag-cs-thought-chunk', 290); }
             }
-          };
+          }
           continue;
         }
-
-        const proseRoot = closestOf(baseEl, PROSE_SEL);
+        const proseRoot = bc.pr !== undefined ? bc.pr : (bc.pr = closestOf(baseEl, PROSE_SEL));
         if (!proseRoot) continue;
 
         const codeCtx = insideCodeOrTable(target, proseRoot);

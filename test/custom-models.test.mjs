@@ -785,3 +785,56 @@ test('CustomModels Phase 3: V1->V2 multi-model Base URL grouping, Thinking Effor
     fs.rmSync(homeTmp, { recursive: true, force: true });
   }
 });
+
+test('CustomModels Round-2: localStorage session vault persistence, legacy migration, and pure-DOM Markdown blocks', () => {
+  const extras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+  const lsData = new Map();
+  const ssData = new Map([
+    ['ag_prism_cm_threads_v2', JSON.stringify({ 'cas-1': [{ role: 'user', content: 'Migrated hello' }] })],
+  ]);
+  const makeStorage = (map) => ({
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  });
+  const win1 = { localStorage: makeStorage(lsData), sessionStorage: makeStorage(ssData) };
+  const vault1 = extras.createSessionVault(win1);
+  assert.equal(vault1.load('cas-1')[0]?.content, 'Migrated hello', 'legacy sessionStorage thread must migrate cleanly');
+  assert.equal(ssData.has('ag_prism_cm_threads_v2'), false);
+  assert.equal(lsData.has('ag_prism_cm_threads_v2'), true);
+
+  vault1.save('cas-2', [{ role: 'assistant', modelLabel: 'claude-opus-5-5', content: 'Saved across restart' }]);
+  // Simulate full client restart (fresh sessionStorage, persisted localStorage)
+  const win2 = { localStorage: makeStorage(lsData), sessionStorage: makeStorage(new Map()) };
+  const vault2 = extras.createSessionVault(win2);
+  assert.equal(vault2.load('cas-2')[0]?.content, 'Saved across restart');
+
+  // Verify pure-DOM Markdown block & inline rendering (0 innerHTML)
+  const mkNode = (tag, cls, txt) => {
+    const n = { tag, cls: cls || '', txt: txt ?? '', attrs: {}, children: [], setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { this.children.push(c); return c; } };
+    return n;
+  };
+  const docStub = { createTextNode: (t) => ({ tag: '#text', txt: t }) };
+  const root = mkNode('div', 'root');
+  extras.renderMarkdownSegment(
+    docStub,
+    root,
+    '## Summary\n- Checked `daemon-loop.mjs` with **zero** leaks\n- Passed gates\n\n> Clean',
+    (_d, t, c, tx) => mkNode(t, c, tx)
+  );
+  assert.equal(root.children[0].cls, 'ag-cm-md-h');
+  assert.equal(root.children[0].attrs['data-lv'], '2');
+  assert.equal(root.children[1].tag, 'ul');
+  assert.equal(root.children[1].children.length, 2);
+  assert.equal(root.children[2].tag, 'blockquote');
+
+  // Verify usage-core 9th-locale Turkish (tr) parity & cached DateTimeFormat
+  const usageCore = require(path.join(ROOT, 'usage-core.js'));
+  assert.equal(usageCore.homeShortDateFormat('tr'), usageCore.homeShortDateFormat('tr-TR'));
+  assert.equal(usageCore.shortEta(0, 'tr'), 'Yenileniyor');
+  assert.equal(usageCore.quotaGroupLabel({}, 'tr'), 'Kota Havuzu');
+  const paceOk = usageCore.groupQuotaPace({ windows: { '5h': { remaining: 0.9, resetAt: Date.now() + 3600_000 } } }, 'tr');
+  assert.equal(paceOk.label, 'Dengeli');
+  const paceIdle = usageCore.groupQuotaPace({ windows: { '5h': { remaining: 1.0, resetAt: Date.now() + 3600_000 } } }, 'tr');
+  assert.equal(paceIdle.label, 'Beklemede');
+});

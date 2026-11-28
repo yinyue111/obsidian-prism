@@ -1065,7 +1065,7 @@ return true;
       for (let i = 0; i < steps.length; i++) {
         if (bus?.isSkipped?.(steps[i])) continue;
         const r = steps[i].getBoundingClientRect?.();
-        if (r && r.top <= midY) actIdx = i;
+        if (r) { if (r.top <= midY) actIdx = i; else break; }
       }
       const exact = steps.length > 0 && pd.length === steps.length && pd.every((d) => d.turn > 0);
       let start = Math.max(1, total - steps.length + 1);

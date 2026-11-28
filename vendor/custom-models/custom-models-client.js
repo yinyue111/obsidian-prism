@@ -116,7 +116,9 @@
       syncComposerControls();
     }
 
+    let fileTrigTimer = 0;
     function closePopover() {
+      if (fileTrigTimer) { clearTimeout(fileTrigTimer); fileTrigTimer = 0; }
       openPopoverKind = '';
       activeTrigger = null;
       if (popoverEl) popoverEl.hidden = true;
@@ -166,27 +168,35 @@
         popoverEl.hidden = false;
         popKeyNav?.reset?.(true);
       } else if (trigger.kind === 'file') {
-        const meta = getHostMetaFast();
-        const res = await bridge.call('quick-files', {
-          explicitWorkspace: explicitWorkspace || resolvedWorkspace,
-          candidateWorkspace: meta.candidateWorkspace,
-          cascadeId: meta.cascadeId,
-          windowTitle: meta.windowTitle,
-          query: trigger.query,
-        });
-        const files = res?.files || [];
-        if (files.length === 0 || activeTrigger !== trigger) return closePopover();
-        for (const rel of files.slice(0, 14)) {
-          const it = mk(doc, 'button', 'ag-cm-pop-item', `@${rel}`);
-          it.type = 'button';
-          it.addEventListener('click', () => {
-            ex?.replaceComposerTrigger?.(drawerTaEl, trigger, `\`${rel}\` `);
-            closePopover();
+        if (fileTrigTimer) clearTimeout(fileTrigTimer);
+        const runFileLookup = async () => {
+          fileTrigTimer = 0;
+          if (activeTrigger !== trigger) return;
+          const meta = getHostMetaFast();
+          const res = await bridge.call('quick-files', {
+            explicitWorkspace: explicitWorkspace || resolvedWorkspace,
+            candidateWorkspace: meta.candidateWorkspace,
+            cascadeId: meta.cascadeId,
+            windowTitle: meta.windowTitle,
+            query: trigger.query,
           });
-          popoverEl.appendChild(it);
-        }
-        popoverEl.hidden = false;
-        popKeyNav?.reset?.(true);
+          const files = res?.files || [];
+          if (files.length === 0 || activeTrigger !== trigger) return closePopover();
+          popoverEl.replaceChildren();
+          for (const rel of files.slice(0, 14)) {
+            const it = mk(doc, 'button', 'ag-cm-pop-item', `@${rel}`);
+            it.type = 'button';
+            it.addEventListener('click', () => {
+              ex?.replaceComposerTrigger?.(drawerTaEl, trigger, `\`${rel}\` `);
+              closePopover();
+            });
+            popoverEl.appendChild(it);
+          }
+          popoverEl.hidden = false;
+          popKeyNav?.reset?.(true);
+        };
+        if (trigger.query) fileTrigTimer = setTimeout(() => { void runFileLookup(); }, 90);
+        else await runFileLookup();
       }
     }
 

@@ -112,15 +112,11 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
     return (r.labels && (r.labels[l] ?? r.labels.en)) || r.labelEn || '';
   }
 
-  function pad2(v) {
-    return v < 10 ? '0' + v : String(v);
-  }
-
+  const pad2 = (v) => (v < 10 ? '0' + v : String(v));
   function homeDayKey(date) {
     const d = date instanceof Date ? date : new Date(numOr(date));
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
   }
-
   function homeRangeStart(windowDays, nowDate) {
     if (!windowDays) return null;
     const start = nowDate ? new Date(nowDate.getTime()) : new Date();
@@ -128,27 +124,17 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
     start.setDate(start.getDate() - (windowDays - 1));
     return homeDayKey(start);
   }
-
-  function formatHomeCount(count) {
-    const value = Math.round(toNum(count));
-    return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  }
-
+  const formatHomeCount = (count) => String(Math.round(toNum(count))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   function formatCompactTokens(count) {
-    const value = toNum(count);
-    const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']];
+    const value = toNum(count), units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']];
     for (let u = 0; u < units.length; u++) {
       const scaled = Math.round((value / units[u][0]) * 10) / 10;
       if (scaled >= 1) return String(scaled) + units[u][1];
     }
     return String(Math.round(value));
   }
-
   function formatHomeHour(hour, langOrZh) {
-    const h = ((Math.floor(toNum(hour)) % 24) + 24) % 24;
-    const h12 = h % 12 || 12;
-    const pm = h >= 12 ? 1 : 0;
-    const l = resolveLang(langOrZh);
+    const h = ((Math.floor(toNum(hour)) % 24) + 24) % 24, h12 = h % 12 || 12, pm = h >= 12 ? 1 : 0, l = resolveLang(langOrZh);
     if (l === 'fr') return h + 'h';
     if (l === 'de') return h + ' Uhr';
     if (l === 'es' || l === 'tr') return h + ':00';
@@ -156,8 +142,10 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
     const [a, b, s] = pick8(['上午 |下午 | 点', '上午 |下午 | 點', '', '午前 |午後 | 時', '오전 |오후 |시'], l).split('|');
     return (pm ? b : a) + h12 + s;
   }
+  const _dtf = {};
   function homeShortDateFormat(langOrZh) {
-    return new Intl.DateTimeFormat(pick8('zh-CN,zh-TW,en-US,ja-JP,ko-KR,es-ES,fr-FR,de-DE,tr-TR'.split(','), langOrZh), { month: 'short', day: 'numeric' });
+    const loc = pick8('zh-CN,zh-TW,en-US,ja-JP,ko-KR,es-ES,fr-FR,de-DE,tr-TR'.split(','), langOrZh);
+    return _dtf[loc] || (_dtf[loc] = new Intl.DateTimeFormat(loc, { month: 'short', day: 'numeric' }));
   }
 
   function homeShortDate(format, day) {
@@ -500,6 +488,7 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
           `Has usado ~${cntStr}× los tokens de ${title}.`,
           `Vous avez utilisé ~${cntStr}× les tokens de ${title}.`,
           `Verbraucht: ~${cntStr}× die Token von ${title}.`,
+          `Yaklaşık ${cntStr}× ${title} kadar token kullandınız.`,
         ], l);
       }
     }
@@ -536,20 +525,13 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
     };
   }
 
-  // ── v0.9.1 Quota Pools, Argon Weekly Allowance & Linear Depletion Forecast ──
   function quotaGroupKind(group) {
     if (!group || typeof group !== 'object') return 'other';
-    const w5 = group.windows?.['5h']?.id || group.fiveHour?.id || '';
-    const ww = group.windows?.weekly?.id || group.weekly?.id || '';
-    const hay = `${group.id || ''} ${group.name || ''} ${group.description || ''} ${w5} ${ww}`.toLowerCase();
-    if (/argon|wtu/.test(hay)) return 'gemini-argon';
-    if (/claude|anthropic|gpt|openai/.test(hay)) return 'claude';
-    if (/gemini|google/.test(hay)) return 'gemini';
-    return 'other';
+    const hay = `${group.id || ''} ${group.name || ''} ${group.description || ''} ${group.windows?.['5h']?.id || group.fiveHour?.id || ''} ${group.windows?.weekly?.id || group.weekly?.id || ''}`.toLowerCase();
+    return /argon|wtu/.test(hay) ? 'gemini-argon' : /claude|anthropic|gpt|openai/.test(hay) ? 'claude' : /gemini|google/.test(hay) ? 'gemini' : 'other';
   }
-
   const Q_KIND_LBL = { 'gemini-argon': 'Gemini (Argon)', claude: 'Claude / GPT', gemini: 'Gemini' };
-  const Q_POOL_FB = '模型配额|模型配額|Quota Pool|クォータ|할당량 풀|Cuota|Quota|Kontingent'.split('|');
+  const Q_POOL_FB = '模型配额|模型配額|Quota Pool|クォータ|할당량 풀|Cuota|Quota|Kontingent|Kota Havuzu'.split('|');
   function quotaGroupLabel(group, langOrZh) {
     return Q_KIND_LBL[quotaGroupKind(group)] || String(group?.name || group?.id || '').trim() || pick8(Q_POOL_FB, langOrZh);
   }
@@ -586,9 +568,8 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
     return pick || list.find((g) => quotaWindows(g).length > 0) || list[0];
   }
 
-  const REFRESHING_L = '即将刷新|即將重設|Refreshing|間もなく更新|곧 초기화|Actualizando|Actualisation|Aktualisiert'.split('|');
-
-  const ETA_U = ['天|小时|分|分钟|', '天|小時|分|分鐘|', 'd|h|m|m| ', '日|時間|分|分|', '일|시간|분|분| ', 'd|h|m|m| ', 'j|h|m|m| ', 'T|Std|m|m| '];
+  const REFRESHING_L = '即将刷新|即將重設|Refreshing|間もなく更新|곧 초기화|Actualizando|Actualisation|Aktualisiert|Yenileniyor'.split('|');
+  const ETA_U = ['天|小时|分|分钟|', '天|小時|分|分鐘|', 'd|h|m|m| ', '日|時間|分|分|', '일|시간|분|분| ', 'd|h|m|m| ', 'j|h|m|m| ', 'T|Std|m|m| ', 'g|sa|dk|dk| '];
   function fmtEtaSec(totalSec, l) {
     const d = Math.floor(totalSec / 86400);
     const h = Math.floor((totalSec % 86400) / 3600);
@@ -649,30 +630,25 @@ losttime|1647000|追忆似水年华|追憶似水年華|失われた時を求め�
   }
 
   const Q_LBL = {
-    exhaust: '提前耗尽|提前耗盡|Depleting early|早期枯渇予測|조기 소진 예상|Se agota pronto|Épuisement rapide|Bald erschöpft'.split('|'),
-    tight: '配速偏紧|配速偏緊|Burning fast|消費やや速め|소모 빠름|Consumo rápido|Conso rapide|Hoher Verbrauch'.split('|'),
-    ok: '配额充裕|配額充裕|On track|ペース良好|정상 페이스|En rango|Dans les temps|Im Plan'.split('|'),
-    idle: '待命充裕|待命充裕|Standby|待機中|대기 중|En espera|En veille|Bereit'.split('|'),
+    exhaust: '提前耗尽|提前耗盡|Depleting early|早期枯渇予測|조기 소진 예상|Se agota pronto|Épuisement rapide|Bald erschöpft|Erken tükeniyor'.split('|'),
+    tight: '配速偏紧|配速偏緊|Burning fast|消費やや速め|소모 빠름|Consumo rápido|Conso rapide|Hoher Verbrauch|Hızlı tüketim'.split('|'),
+    ok: '配额充裕|配額充裕|On track|ペース良好|정상 페이스|En rango|Dans les temps|Im Plan|Dengeli'.split('|'),
+    idle: '待命充裕|待命充裕|Standby|待機中|대기 중|En espera|En veille|Bereit|Beklemede'.split('|'),
   };
   function groupQuotaPace(group, langOrZh, nowMs = Date.now()) {
-    const l = resolveLang(langOrZh);
-    const forecasts = quotaWindows(group).map(([wk, b]) => quotaForecast(b, wk, nowMs)).filter(Boolean);
+    const l = resolveLang(langOrZh), forecasts = quotaWindows(group).map(([wk, b]) => quotaForecast(b, wk, nowMs)).filter(Boolean);
     const rank = { exhaust: 3, tight: 2, ok: 1, idle: 0 };
     let primary = null;
-    for (const f of forecasts) {
-      if (!primary || (rank[f.status] ?? 0) > (rank[primary.status] ?? 0)) primary = f;
-    }
-    const status = primary ? primary.status : 'idle';
-    const label = pick8(Q_LBL[status] || Q_LBL.idle, l);
+    for (const f of forecasts) if (!primary || (rank[f.status] ?? 0) > (rank[primary.status] ?? 0)) primary = f;
+    const status = primary ? primary.status : 'idle', label = pick8(Q_LBL[status] || Q_LBL.idle, l);
     let detail = '';
     if (primary) {
       if (primary.willExhaust && primary.exhaustInMs !== null) {
         const eta = shortEta(primary.exhaustInMs, l);
-        detail = pick8([`预计 ${eta}后耗尽`, `預計 ${eta}後耗盡`, `Est. empty in ${eta}`, `約${eta}で枯渇予測`, `약 ${eta} 후 소진`, `Se agota en ~${eta}`, `Vide dans ~${eta}`, `Leer in ~${eta}`], l);
+        detail = pick8([`预计 ${eta}后耗尽`, `預計 ${eta}後耗盡`, `Est. empty in ${eta}`, `約${eta}で枯渇予測`, `약 ${eta} 후 소진`, `Se agota en ~${eta}`, `Vide dans ~${eta}`, `Leer in ~${eta}`, `Tahmini ${eta} içinde biter`], l);
       } else if (primary.resetInMs > 0) {
-        const eta = shortEta(primary.resetInMs, l);
-        const endPct = Math.round(primary.endRemaining * 100);
-        detail = pick8([`${eta}后重置 · 预计结余 ${endPct}%`, `${eta}後重設 · 預計結餘 ${endPct}%`, `Resets in ${eta} · Est. ${endPct}% left`, `${eta}後に更新 · 予測残 ${endPct}%`, `${eta} 후 초기화 · 예상 잔여 ${endPct}%`, `Reinicio en ${eta} · Est. ${endPct}%`, `Reset dans ${eta} · Est. ${endPct}%`, `Reset in ${eta} · Ca. ${endPct}%`], l);
+        const eta = shortEta(primary.resetInMs, l), endPct = Math.round(primary.endRemaining * 100);
+        detail = pick8([`${eta}后重置 · 预计结余 ${endPct}%`, `${eta}後重設 · 預計結餘 ${endPct}%`, `Resets in ${eta} · Est. ${endPct}% left`, `${eta}後に更新 · 予測残 ${endPct}%`, `${eta} 후 초기화 · 예상 잔여 ${endPct}%`, `Reinicio en ${eta} · Est. ${endPct}%`, `Reset dans ${eta} · Est. ${endPct}%`, `Reset in ${eta} · Ca. ${endPct}%`, `${eta} sonra sıfırlanır · Tahm. %${endPct}`], l);
       }
     }
     return { status, label, detail, primary, forecasts };
