@@ -78,6 +78,13 @@
     '.ag-cm-md-code{padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.16);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;}',
     '.ag-cm-md-quote{margin:4px 0;padding-left:9px;border-left:2px solid var(--primary,#669DF6);opacity:.88;}',
     '.ag-cm-md-hr{border:0;border-top:1px solid rgba(148,163,184,.2);margin:6px 0;}',
+    '.ag-cm-md-a{color:var(--primary,#669DF6);text-decoration:underline;text-underline-offset:2px;}',
+    '.ag-cm-tbl-wrap{margin:5px 0;overflow-x:auto;border-radius:7px;border:1px solid rgba(148,163,184,.2);}',
+    '.ag-cm-tbl{width:100%;border-collapse:collapse;font-size:11.8px;line-height:1.45;}',
+    '.ag-cm-tbl th,.ag-cm-tbl td{padding:4px 8px;border-bottom:1px solid rgba(148,163,184,.14);text-align:left;}',
+    '.ag-cm-tbl th{background:rgba(148,163,184,.08);font-weight:600;}',
+    '.ag-cm-u-acts{display:flex;justify-content:flex-end;gap:4px;opacity:.65;transition:opacity .12s;}.ag-cm-msg:hover .ag-cm-u-acts{opacity:1;}',
+    '.ag-cm-undo-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(102,157,246,.12);border:1px solid rgba(102,157,246,.28);font-size:11.5px;}',
     '.ag-cm-code-wrap{margin:4px 0;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(0,0,0,.26);overflow:hidden;}',
     'html[data-ag-cs-theme="light"] .ag-cm-code-wrap{background:#F1F5F9;border-color:rgba(15,23,42,.11);}',
     '.ag-cm-code-hd{display:flex;align-items:center;justify-content:space-between;padding:3px 9px;font-size:10.5px;color:var(--muted-foreground,#94A3B8);border-bottom:1px solid rgba(148,163,184,.13);}',
@@ -116,7 +123,15 @@
       addPrompt: '+ 接入第三方服务商与模型...',
       modelFilterPh: '快速筛选模型...',
       newChat: '新对话',
-      emptyHint: '支持 Claude / Codex 风格六档思考调节，自动复用 Antigravity 系统提示词、Skills、本地文件/终端/MCP 工具链，并支持主会话任务派单与上下文同步。',
+      histBtn: '历史',
+      histEmpty: '暂无已归档的历史对话',
+      archivedToast: '已归档上一段对话',
+      undoChat: '撤回清空',
+      editBtn: '编辑重发',
+      insertCode: '填入追问',
+      wsBindBtn: '绑定目录',
+      wsAutoBtn: '自动跟随',
+      emptyHint: '支持 Claude / Codex 六档思考调节（⌥⌘L 快捷呼出），自动复用 Antigravity 提示词、Skills、本地文件/终端/MCP 工具链与主会话派单。',
       placeholder: '输入问题，支持 Cmd+V 粘贴截图、输入 / 调 Skill、输入 @ 引用文件 (Enter 发送)...',
       thinking: '思考过程',
       thinkingLive: '思考中... ({0}字)',
@@ -162,7 +177,15 @@
       addPrompt: '+ Add Provider & Models...',
       modelFilterPh: 'Filter models...',
       newChat: 'New Chat',
-      emptyHint: 'Claude/Codex 6-level Thinking Effort, Antigravity System Prompt + Skills reuse, workspace file/terminal/MCP tools, and main chat sync.',
+      histBtn: 'History',
+      histEmpty: 'No archived sessions yet',
+      archivedToast: 'Previous chat archived',
+      undoChat: 'Undo',
+      editBtn: 'Edit',
+      insertCode: 'Insert',
+      wsBindBtn: 'Bind',
+      wsAutoBtn: 'Auto-follow',
+      emptyHint: 'Claude/Codex 6-level Thinking (Opt+Cmd+L), Antigravity Prompt + Skills reuse, workspace tools, and main chat sync.',
       placeholder: 'Ask, paste screenshots (Cmd+V), type / for Skills or @ for files (Enter to send)...',
       thinking: 'Thinking',
       thinkingLive: 'Thinking... ({0}c)',
@@ -251,52 +274,23 @@
     return wrap;
   }
 
-  function renderFormattedContent(doc, container, rawText, copyStrings) {
+  function renderFormattedContent(doc, container, rawText, copyStrings, onInsertCode) {
+    const rich = G.__agPrismCustomModelsComposerExtras?.renderRichMessageContent;
+    if (rich) return rich(doc, container, rawText, copyStrings, mk, onInsertCode);
     container.replaceChildren();
-    const text = String(rawText || '');
-    const md = G.__agPrismCustomModelsComposerExtras?.renderMarkdownSegment;
-    const emitSeg = (s) => (md ? md(doc, container, s, mk) : container.appendChild(mk(doc, 'div', 'ag-cm-text', s)));
-    const fenceRe = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
-    let lastIdx = 0, match;
-    while ((match = fenceRe.exec(text)) !== null) {
-      if (match.index > lastIdx) emitSeg(text.slice(lastIdx, match.index));
-      const lang = match[1] || 'code', codeBody = match[2] || '';
-      const wrap = mk(doc, 'div', 'ag-cm-code-wrap'), hd = mk(doc, 'div', 'ag-cm-code-hd');
-      hd.appendChild(mk(doc, 'span', '', lang));
-      const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.copy);
-      cpBtn.type = 'button';
-      cpBtn.addEventListener('click', () => {
-        try {
-          G.navigator?.clipboard?.writeText?.(codeBody);
-          cpBtn.textContent = copyStrings.copied;
-          setTimeout(() => { cpBtn.textContent = copyStrings.copy; }, 1400);
-        } catch {}
-      });
-      hd.appendChild(cpBtn);
-      wrap.appendChild(hd);
-      wrap.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', codeBody));
-      container.appendChild(wrap);
-      lastIdx = fenceRe.lastIndex;
-    }
-    if (lastIdx < text.length || text.length === 0) emitSeg(text.slice(lastIdx));
+    container.appendChild(mk(doc, 'div', 'ag-cm-text', String(rawText || '')));
   }
 
   function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}) {
-    if (!Array.isArray(toolEvents) || toolEvents.length === 0) return;
+    if (!Array.isArray(toolEvents) || !toolEvents.length) return;
     const wrap = mk(doc, 'div', 'ag-cm-tools');
     for (const ev of toolEvents) {
       if (ev.diffText || ev.commandPreview) {
-        const card = mk(doc, 'div', 'ag-cm-diff-card');
+        const card = mk(doc, 'div', 'ag-cm-diff-card'), hd = mk(doc, 'div', 'ag-cm-diff-hd');
         card.setAttribute('data-testid', 'prism-cm-diff-card');
-        const hd = mk(doc, 'div', 'ag-cm-diff-hd');
-        const titleTxt = ev.diffText
-          ? `${ev.relPath || ev.summary} (+${ev.addedLines || 0}/-${ev.removedLines || 0})`
-          : `$ ${ev.commandPreview}`;
-        hd.appendChild(mk(doc, 'span', 'ag-cm-dd-name', titleTxt));
-        const stateTxt = ev.undone ? copy.undoneLbl : ev.status === 'applied' ? copy.appliedLbl : ev.status === 'rejected' ? copy.rejectedLbl : ev.name;
-        hd.appendChild(mk(doc, 'span', '', stateTxt));
+        hd.appendChild(mk(doc, 'span', 'ag-cm-dd-name', ev.diffText ? `${ev.relPath || ev.summary} (+${ev.addedLines || 0}/-${ev.removedLines || 0})` : `$ ${ev.commandPreview}`));
+        hd.appendChild(mk(doc, 'span', '', ev.undone ? copy.undoneLbl : ev.status === 'applied' ? copy.appliedLbl : ev.status === 'rejected' ? copy.rejectedLbl : ev.name));
         card.appendChild(hd);
-
         if (ev.diffText) {
           const pre = mk(doc, 'div', 'ag-cm-diff-pre');
           for (const line of String(ev.diffText).split('\n')) {
@@ -307,28 +301,18 @@
             pre.appendChild(dl);
           }
           card.appendChild(pre);
-        } else if (ev.outputPreview) {
-          card.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', ev.outputPreview));
-        }
+        } else if (ev.outputPreview) card.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', ev.outputPreview));
 
         if (ev.status === 'pending-approval' && ev.approvalId && typeof onApprove === 'function') {
-          const acts = mk(doc, 'div', 'ag-cm-diff-acts');
-          const okBtn = mk(doc, 'button', 'ag-cm-btn-ok', copy.approveBtn);
-          okBtn.type = 'button';
+          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), okBtn = mk(doc, 'button', 'ag-cm-btn-ok', copy.approveBtn), noBtn = mk(doc, 'button', 'ag-cm-btn-no', copy.rejectBtn);
+          okBtn.type = noBtn.type = 'button';
           okBtn.addEventListener('click', () => { okBtn.disabled = true; onApprove(ev, true); });
-          const noBtn = mk(doc, 'button', 'ag-cm-btn-no', copy.rejectBtn);
-          noBtn.type = 'button';
           noBtn.addEventListener('click', () => { noBtn.disabled = true; onApprove(ev, false); });
-          acts.appendChild(okBtn);
-          acts.appendChild(noBtn);
-          card.appendChild(acts);
+          acts.appendChild(okBtn); acts.appendChild(noBtn); card.appendChild(acts);
         } else if (ev.status === 'applied' && ev.undoId && !ev.undone && typeof onUndo === 'function') {
-          const acts = mk(doc, 'div', 'ag-cm-diff-acts');
-          const undoBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.undoBtn);
-          undoBtn.type = 'button';
-          undoBtn.addEventListener('click', () => onUndo(ev));
-          acts.appendChild(undoBtn);
-          card.appendChild(acts);
+          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), undoBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.undoBtn);
+          undoBtn.type = 'button'; undoBtn.addEventListener('click', () => onUndo(ev));
+          acts.appendChild(undoBtn); card.appendChild(acts);
         }
         wrap.appendChild(card);
       } else {
@@ -345,14 +329,11 @@
     if (!el || el.hidden === true || el.isConnected === false) return false;
     const st = el.style;
     if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
-    if (typeof el.closest === 'function' && el.closest('[hidden], .hidden')) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
-    return true;
+    if (el.closest?.('[hidden], .hidden')) return false;
+    return typeof el.checkVisibility !== 'function' || el.checkVisibility();
   }
 
-  function isExcluded(el) {
-    return Boolean(el && typeof el.closest === 'function' && el.closest(EXCLUDED_PANE_SEL));
-  }
+  const isExcluded = (el) => Boolean(el?.closest?.(EXCLUDED_PANE_SEL));
 
   function extractCleanText(node) {
     if (!node) return '';
@@ -360,28 +341,17 @@
       if (!n) return '';
       if (n.nodeType === 3) return n.nodeValue || '';
       if (n.nodeType !== 1) return '';
-      if (typeof n.matches === 'function') {
-        try { if (n.matches(NOISE_NODE_SEL)) return ''; } catch {}
-      }
+      try { if (n.matches?.(NOISE_NODE_SEL)) return ''; } catch {}
       const tag = String(n.tagName || '').toUpperCase();
       if (tag === 'BR') return '\n';
       let acc = '';
-      if (n.firstChild) {
-        for (let c = n.firstChild; c; c = c.nextSibling) acc += walk(c);
-      } else if (Array.isArray(n.children) && n.children.length > 0) {
-        for (let i = 0; i < n.children.length; i++) acc += walk(n.children[i]);
-      } else if (typeof n.textContent === 'string') {
-        acc = n.textContent;
-      }
+      if (n.firstChild) { for (let c = n.firstChild; c; c = c.nextSibling) acc += walk(c); }
+      else if (Array.isArray(n.children) && n.children.length) { for (let i = 0; i < n.children.length; i++) acc += walk(n.children[i]); }
+      else if (typeof n.textContent === 'string') acc = n.textContent;
       if (tag === 'PRE' || tag === 'CODE') return tag === 'PRE' ? `\n\`\`\`\n${acc.trim()}\n\`\`\`\n` : acc;
-      if (/^(?:P|DIV|LI|H[1-6]|BLOCKQUOTE|SECTION|ARTICLE)$/.test(tag)) return `${acc}\n`;
-      return acc;
+      return /^(?:P|DIV|LI|H[1-6]|BLOCKQUOTE|SECTION|ARTICLE)$/.test(tag) ? `${acc}\n` : acc;
     };
-    return walk(node)
-      .replace(/^(?:Agent said|You said)\s*\n+/i, '')
-      .replace(/^Worked for [^\n]+\n+/i, '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    return walk(node).replace(/^(?:Agent said|You said)\s*\n+/i, '').replace(/^Worked for [^\n]+\n+/i, '').replace(/\n{3,}/g, '\n\n').trim();
   }
 
   let _cachedFiberKey = '';
@@ -389,11 +359,9 @@
   let _metaCache = { ts: 0, title: '', href: '', value: null };
 
   function findActiveConversationView(doc) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    if (!doc?.querySelectorAll) return null;
     const views = doc.querySelectorAll('[data-testid="conversation-view"]');
-    for (let i = 0; i < views.length; i++) {
-      if (!isExcluded(views[i]) && isVisible(views[i])) return views[i];
-    }
+    for (let i = 0; i < views.length; i++) if (!isExcluded(views[i]) && isVisible(views[i])) return views[i];
     return null;
   }
 
@@ -403,10 +371,7 @@
       const host = activeView.getAttribute?.('data-cascade-id') ? activeView : activeView.closest?.('[data-cascade-id]');
       if (host) cascadeId = String(host.getAttribute?.('data-cascade-id') || '').trim();
     }
-    if (!cascadeId) {
-      const m = UUID_RE.exec(String(win?.location?.href || ''));
-      if (m) cascadeId = m[0];
-    }
+    if (!cascadeId) { const m = UUID_RE.exec(String(win?.location?.href || '')); if (m) cascadeId = m[0]; }
     if (!cascadeId && doc?.querySelectorAll) {
       const rows = doc.querySelectorAll('[data-testid="conversation-row-sidebar"]');
       for (let i = 0; i < rows.length; i++) {
@@ -417,35 +382,26 @@
         }
       }
     }
-
     const cacheKey = cascadeId || '__default__';
-    if (_cachedFiberWsByCascade.has(cacheKey)) {
-      return { cascadeId, candidateWorkspace: _cachedFiberWsByCascade.get(cacheKey) || '' };
-    }
-
+    if (_cachedFiberWsByCascade.has(cacheKey)) return { cascadeId, candidateWorkspace: _cachedFiberWsByCascade.get(cacheKey) || '' };
     let candidateWorkspace = '';
     try {
       const rootEl = doc?.getElementById?.('root');
-      if (rootEl && !_cachedFiberKey) {
-        _cachedFiberKey = Object.keys(rootEl).find((k) => k.startsWith('__reactFiber$')) || '';
-      }
+      if (rootEl && !_cachedFiberKey) _cachedFiberKey = Object.keys(rootEl).find((k) => k.startsWith('__reactFiber$')) || '';
       let cur = rootEl && _cachedFiberKey ? rootEl[_cachedFiberKey] : null;
       for (let step = 0; cur && step < 18 && !candidateWorkspace; step++) {
-        const val = cur.memoizedProps?.value;
-        const summaries = val?.store?.getState?.()?.trajectorySummaries?.summaries;
+        const val = cur.memoizedProps?.value, summaries = val?.store?.getState?.()?.trajectorySummaries?.summaries;
         if (summaries) {
-          const targetSummary = (cascadeId && summaries[cascadeId]) || Object.values(summaries)[0];
-          const wsList = targetSummary?.workspaces || targetSummary?.workspaceUris || [];
-          if (Array.isArray(wsList) && wsList.length > 0) {
-            const first = wsList[0];
-            const uri = typeof first === 'string' ? first : first?.workspaceFolderAbsoluteUri || first?.uri || '';
-            if (uri && uri.startsWith('file://')) candidateWorkspace = decodeURIComponent(uri.replace(/^file:\/\//i, ''));
+          const ts = (cascadeId && summaries[cascadeId]) || Object.values(summaries)[0];
+          const wl = ts?.workspaces || ts?.workspaceUris || [];
+          if (Array.isArray(wl) && wl.length) {
+            const f = wl[0], uri = typeof f === 'string' ? f : f?.workspaceFolderAbsoluteUri || f?.uri || '';
+            if (uri.startsWith('file://')) candidateWorkspace = decodeURIComponent(uri.replace(/^file:\/\//i, ''));
           }
         }
-        const projState = val?.core?.projectManagementService?.projectsStateProvider?.getState?.();
-        if (!candidateWorkspace && Array.isArray(projState) && projState.length > 0) {
-          const p0 = projState.find((p) => p?.active) || projState[0];
-          const pUri = p0?.uri || p0?.path || p0?.rootUri || '';
+        const ps = val?.core?.projectManagementService?.projectsStateProvider?.getState?.();
+        if (!candidateWorkspace && Array.isArray(ps) && ps.length) {
+          const p0 = ps.find((p) => p?.active) || ps[0], pUri = p0?.uri || p0?.path || p0?.rootUri || '';
           if (typeof pUri === 'string' && pUri.trim()) candidateWorkspace = decodeURIComponent(pUri.replace(/^file:\/\//i, ''));
         }
         cur = cur.sibling || cur.child;
@@ -458,22 +414,13 @@
     return { cascadeId, candidateWorkspace };
   }
 
-  // Ultra-fast O(1)/cached probe (<0.2ms) for UI controls — NEVER walks text content!
   function probeHostConversationMeta(doc, win) {
-    const windowTitle = String(doc?.title || '');
-    const href = String(win?.location?.href || '');
-    const now = Date.now();
-    if (_metaCache.value && now - _metaCache.ts < 1500 && _metaCache.title === windowTitle && _metaCache.href === href) {
-      return _metaCache.value;
-    }
+    const windowTitle = String(doc?.title || ''), href = String(win?.location?.href || ''), now = Date.now();
+    if (_metaCache.value && now - _metaCache.ts < 1500 && _metaCache.title === windowTitle && _metaCache.href === href) return _metaCache.value;
     const activeView = findActiveConversationView(doc);
     const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, activeView);
-    let turnCount = 0;
-    if (activeView && typeof activeView.querySelectorAll === 'function') {
-      const nodes = activeView.querySelectorAll('[data-testid="user-message-content"], [data-testid="agent-response"]');
-      turnCount = Math.min(20, nodes ? nodes.length : 0);
-    }
-    const res = { cascadeId, candidateWorkspace, windowTitle, turnCount };
+    const nodes = activeView?.querySelectorAll?.('[data-testid="user-message-content"], [data-testid="agent-response"]');
+    const res = { cascadeId, candidateWorkspace, windowTitle, turnCount: Math.min(20, nodes ? nodes.length : 0) };
     _metaCache = { ts: now, title: windowTitle, href, value: res };
     return res;
   }
@@ -527,23 +474,16 @@
 
   function injectIntoHostComposer(doc, win, text, autoSubmit = false) {
     if (!doc || !text) return false;
-    const candidates =
-      doc.querySelectorAll?.(
-        '.surface-composer [data-lexical-editor="true"], .surface-composer [contenteditable="true"], [data-testid="agent-input-box"] [contenteditable="true"], .surface-composer textarea'
-      ) || [];
+    const cands = doc.querySelectorAll?.('.surface-composer [data-lexical-editor="true"], .surface-composer [contenteditable="true"], [data-testid="agent-input-box"] [contenteditable="true"], .surface-composer textarea') || [];
     let editor = null;
-    for (let i = 0; i < candidates.length; i++) {
-      if (!isExcluded(candidates[i]) && isVisible(candidates[i])) { editor = candidates[i]; break; }
-    }
+    for (let i = 0; i < cands.length; i++) if (!isExcluded(cands[i]) && isVisible(cands[i])) { editor = cands[i]; break; }
     if (!editor) return false;
     const maybeSubmit = () => {
       if (!autoSubmit) return;
       setTimeout(() => {
         try {
           const scope = editor.closest?.('.surface-composer') || doc;
-          const sendBtn = scope.querySelector?.(
-            '[data-testid="send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="发送"]'
-          );
+          const sendBtn = scope.querySelector?.('[data-testid="send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="发送"]');
           if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.('aria-disabled') !== 'true') sendBtn.click?.();
         } catch {}
       }, 45);
@@ -552,34 +492,22 @@
     if (typeof editor.value === 'string' && editor.tagName === 'TEXTAREA') {
       editor.value = editor.value ? `${editor.value}\n\n${text}` : text;
       try { editor.dispatchEvent(new (win?.Event || Event)('input', { bubbles: true })); } catch {}
-      maybeSubmit();
-      return true;
+      maybeSubmit(); return true;
     }
     try {
       const lex = editor.__lexicalEditor;
-      if (lex && lex._commands && typeof lex._commands.keys === 'function' && typeof lex.dispatchCommand === 'function') {
+      if (lex?._commands && typeof lex._commands.keys === 'function' && typeof lex.dispatchCommand === 'function') {
         try { lex.focus?.(); } catch {}
-        for (const cmdKey of lex._commands.keys()) {
-          if (cmdKey && cmdKey.type === 'CONTROLLED_TEXT_INSERTION_COMMAND') {
-            lex.dispatchCommand(cmdKey, text);
-            maybeSubmit();
-            return true;
-          }
-        }
+        for (const k of lex._commands.keys()) if (k?.type === 'CONTROLLED_TEXT_INSERTION_COMMAND') { lex.dispatchCommand(k, text); maybeSubmit(); return true; }
       }
     } catch {}
-    try {
-      if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)) { maybeSubmit(); return true; }
-    } catch {}
+    try { if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)) { maybeSubmit(); return true; } } catch {}
     try {
       editor.textContent = text;
-      const EvCtor = win?.InputEvent || win?.Event;
-      if (typeof EvCtor === 'function') editor.dispatchEvent(new EvCtor('input', { bubbles: true, data: text, inputType: 'insertText' }));
-      maybeSubmit();
-      return true;
-    } catch {
-      return false;
-    }
+      const Ev = win?.InputEvent || win?.Event;
+      if (typeof Ev === 'function') editor.dispatchEvent(new Ev('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      maybeSubmit(); return true;
+    } catch { return false; }
   }
 
   function upsertMessageCard(doc, existingCard, msg, copy, callbacks = {}) {
@@ -597,8 +525,27 @@
         }
         card.appendChild(imgBar);
       }
-      const txt = mk(doc, 'div', 'ag-cm-text', msg.content || '');
-      card.appendChild(txt);
+      card.appendChild(mk(doc, 'div', 'ag-cm-text', msg.content || ''));
+      if (msg.content && (typeof callbacks.onEditUser === 'function' || G.navigator?.clipboard)) {
+        const uActs = mk(doc, 'div', 'ag-cm-u-acts');
+        if (typeof callbacks.onEditUser === 'function') {
+          const edBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.editBtn || 'Edit');
+          edBtn.type = 'button';
+          edBtn.addEventListener('click', () => callbacks.onEditUser(msg));
+          uActs.appendChild(edBtn);
+        }
+        const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.copy);
+        cpBtn.type = 'button';
+        cpBtn.addEventListener('click', () => {
+          try {
+            G.navigator?.clipboard?.writeText?.(msg.content);
+            cpBtn.textContent = copy.copied;
+            setTimeout(() => { cpBtn.textContent = copy.copy; }, 1200);
+          } catch {}
+        });
+        uActs.appendChild(cpBtn);
+        card.appendChild(uActs);
+      }
       return card;
     }
 
@@ -653,7 +600,7 @@
     const dispText = msg.content || (msg.streaming ? '...' : '');
     if (s.contentBox.__raw !== dispText) {
       s.contentBox.__raw = dispText;
-      renderFormattedContent(doc, s.contentBox, dispText, copy);
+      renderFormattedContent(doc, s.contentBox, dispText, copy, callbacks.onInsertCode);
     }
 
     s.relaySlot.replaceChildren();

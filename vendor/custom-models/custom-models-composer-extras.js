@@ -6,14 +6,45 @@
   if (!G) return;
 
   const SESSION_STORAGE_KEY = 'ag_prism_cm_threads_v2';
+  const ARCHIVE_STORAGE_KEY = 'ag_prism_cm_history_v1';
   const WIDTH_STORAGE_KEY = 'ag_prism_cm_drawer_w';
   const DOCK_STORAGE_KEY = 'ag_prism_cm_docked';
   const MAX_SAVED_THREADS = 12;
+  const MAX_HISTORY_ARCHIVES = 20;
   const MIN_DRAWER_W = 360;
   const MAX_DRAWER_W = 780;
 
+  function sanitizeMsgForStore(m, maxChars) {
+    return {
+      role: m.role,
+      modelLabel: m.modelLabel,
+      effort: m.effort,
+      content: String(m.content || '').slice(0, maxChars),
+      reasoning: String(m.reasoning || '').slice(0, Math.floor(maxChars / 2)),
+      latencyMs: m.latencyMs,
+      error: m.error,
+      toolEvents: Array.isArray(m.toolEvents)
+        ? m.toolEvents.slice(-10).map((e) => ({
+            name: e.name, summary: e.summary, relPath: e.relPath, status: e.status,
+            addedLines: e.addedLines, removedLines: e.removedLines,
+            diffText: e.diffText ? String(e.diffText).slice(0, 3200) : undefined,
+            commandPreview: e.commandPreview,
+            outputPreview: e.outputPreview ? String(e.outputPreview).slice(0, 500) : undefined,
+            undone: e.undone,
+          }))
+        : [],
+    };
+  }
+
+  function deriveThreadTitle(msgs) {
+    const firstUser = (msgs || []).find((m) => m && m.role === 'user' && String(m.content || '').trim());
+    const raw = String(firstUser?.content || (msgs?.[0]?.content) || 'Session').replace(/\s+/g, ' ').trim();
+    return raw.length > 44 ? `${raw.slice(0, 43)}…` : raw;
+  }
+
   function createSessionVault(win) {
     const memThreads = new Map();
+    let archives = [];
     const getStore = () => {
       try { if (win?.localStorage) return win.localStorage; } catch {}
       try { if (win?.sessionStorage) return win.sessionStorage; } catch {}
@@ -35,36 +66,17 @@
           try { store.setItem(SESSION_STORAGE_KEY, raw); win.sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch {}
         }
       }
+      const archRaw = store?.getItem?.(ARCHIVE_STORAGE_KEY);
+      if (archRaw) {
+        const parsedArch = JSON.parse(archRaw);
+        if (Array.isArray(parsedArch)) archives = parsedArch.filter((x) => x && x.id && Array.isArray(x.messages)).slice(0, MAX_HISTORY_ARCHIVES);
+      }
     } catch {}
 
     const serializeVault = (maxThreads, maxMsgs, maxChars) => {
       const serializable = {};
-      const keys = [...memThreads.keys()].slice(-maxThreads);
-      for (const k of keys) {
-        const msgs = memThreads.get(k) || [];
-        serializable[k] = msgs.slice(-maxMsgs).map((m) => ({
-          role: m.role,
-          modelLabel: m.modelLabel,
-          effort: m.effort,
-          content: String(m.content || '').slice(0, maxChars),
-          reasoning: String(m.reasoning || '').slice(0, Math.floor(maxChars / 2)),
-          latencyMs: m.latencyMs,
-          error: m.error,
-          toolEvents: Array.isArray(m.toolEvents)
-            ? m.toolEvents.slice(-10).map((e) => ({
-                name: e.name,
-                summary: e.summary,
-                relPath: e.relPath,
-                status: e.status,
-                addedLines: e.addedLines,
-                removedLines: e.removedLines,
-                diffText: e.diffText ? String(e.diffText).slice(0, 3200) : undefined,
-                commandPreview: e.commandPreview,
-                outputPreview: e.outputPreview ? String(e.outputPreview).slice(0, 500) : undefined,
-                undone: e.undone,
-              }))
-            : [],
-        }));
+      for (const k of [...memThreads.keys()].slice(-maxThreads)) {
+        serializable[k] = (memThreads.get(k) || []).slice(-maxMsgs).map((m) => sanitizeMsgForStore(m, maxChars));
       }
       return JSON.stringify(serializable);
     };
@@ -72,32 +84,72 @@
     const persist = () => {
       const store = getStore();
       if (!store) return;
+      try { store.setItem(SESSION_STORAGE_KEY, serializeVault(MAX_SAVED_THREADS, 28, 22000)); }
+      catch { try { store.setItem(SESSION_STORAGE_KEY, serializeVault(6, 12, 8000)); } catch {} }
       try {
-        store.setItem(SESSION_STORAGE_KEY, serializeVault(MAX_SAVED_THREADS, 28, 22000));
-      } catch {
-        try { store.setItem(SESSION_STORAGE_KEY, serializeVault(6, 12, 8000)); } catch {}
+        const slimArch = archives.slice(0, MAX_HISTORY_ARCHIVES).map((a) => ({
+          id: a.id, title: a.title, updatedAt: a.updatedAt,
+          messages: (a.messages || []).slice(-24).map((m) => sanitizeMsgForStore(m, 16000)),
+        }));
+        store.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(slimArch));
+      } catch {}
+    };
+
+    const pushArchiveSnapshot = (msgs) => {
+      if (!Array.isArray(msgs) || msgs.length === 0) return '';
+      const cleanMsgs = msgs.filter((m) => m && (m.content || m.reasoning || m.toolEvents?.length));
+      if (cleanMsgs.length === 0) return '';
+      const title = deriveThreadTitle(cleanMsgs);
+      const top = archives[0];
+      if (top && top.title === title && top.messages.length === cleanMsgs.length) {
+        top.messages = cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000));
+        top.updatedAt = Date.now();
+        return top.id;
       }
+      const id = `hist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      archives.unshift({ id, title, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000)) });
+      if (archives.length > MAX_HISTORY_ARCHIVES) archives.length = MAX_HISTORY_ARCHIVES;
+      return id;
     };
 
     return {
       load(threadKey) {
-        const key = String(threadKey || 'global').trim() || 'global';
-        return memThreads.get(key) || [];
+        return memThreads.get(String(threadKey || 'global').trim() || 'global') || [];
       },
       save(threadKey, messages) {
         const key = String(threadKey || 'global').trim() || 'global';
         if (memThreads.has(key)) memThreads.delete(key);
         memThreads.set(key, Array.isArray(messages) ? messages : []);
-        while (memThreads.size > MAX_SAVED_THREADS) {
-          const oldest = memThreads.keys().next().value;
-          if (oldest) memThreads.delete(oldest);
-        }
+        while (memThreads.size > MAX_SAVED_THREADS) { const oldest = memThreads.keys().next().value; if (oldest) memThreads.delete(oldest); }
         persist();
       },
       clear(threadKey) {
-        const key = String(threadKey || 'global').trim() || 'global';
-        memThreads.set(key, []);
+        memThreads.set(String(threadKey || 'global').trim() || 'global', []);
         persist();
+      },
+      archiveAndNew(threadKey, currentMessages) {
+        const snap = Array.isArray(currentMessages) ? currentMessages.slice() : [];
+        const archivedId = pushArchiveSnapshot(snap);
+        memThreads.set(String(threadKey || 'global').trim() || 'global', []);
+        persist();
+        return { archivedId, restoredMessages: snap };
+      },
+      listHistory() {
+        return archives.map((a) => ({ id: a.id, title: a.title, count: a.messages.length, updatedAt: a.updatedAt }));
+      },
+      loadHistory(archiveId, threadKey, currentMessages) {
+        const found = archives.find((a) => a.id === archiveId);
+        if (!found) return null;
+        if (Array.isArray(currentMessages) && currentMessages.length > 0) pushArchiveSnapshot(currentMessages);
+        const cloned = found.messages.map((m) => ({ ...m }));
+        memThreads.set(String(threadKey || 'global').trim() || 'global', cloned);
+        persist();
+        return cloned;
+      },
+      deleteHistory(archiveId) {
+        archives = archives.filter((a) => a.id !== archiveId);
+        persist();
+        return this.listHistory();
       },
     };
   }
@@ -212,34 +264,25 @@
     if (!taEl || typeof taEl.value !== 'string') return null;
     const pos = typeof taEl.selectionStart === 'number' ? taEl.selectionStart : taEl.value.length;
     const before = taEl.value.slice(0, pos);
-    const slashMatch = /(?:^|\s)\/([a-z0-9_-]{0,40})$/i.exec(before);
-    if (slashMatch) {
-      const tokenLen = slashMatch[1].length + 1;
-      return { kind: 'skill', query: slashMatch[1], start: pos - tokenLen, end: pos };
-    }
-    const atMatch = /(?:^|\s)@([a-z0-9_./-]{0,80})$/i.exec(before);
-    if (atMatch) {
-      const tokenLen = atMatch[1].length + 1;
-      return { kind: 'file', query: atMatch[1], start: pos - tokenLen, end: pos };
-    }
+    const sm = /(?:^|\s)\/([a-z0-9_-]{0,40})$/i.exec(before);
+    if (sm) return { kind: 'skill', query: sm[1], start: pos - sm[1].length - 1, end: pos };
+    const am = /(?:^|\s)@([a-z0-9_./-]{0,80})$/i.exec(before);
+    if (am) return { kind: 'file', query: am[1], start: pos - am[1].length - 1, end: pos };
     return null;
   }
 
   function replaceComposerTrigger(taEl, trigger, replacementText) {
     if (!taEl || !trigger) return;
-    const val = String(taEl.value || '');
-    const prefix = val.slice(0, trigger.start);
-    const suffix = val.slice(trigger.end);
-    taEl.value = `${prefix}${replacementText}${suffix}`;
+    const val = String(taEl.value || ''), prefix = val.slice(0, trigger.start);
+    taEl.value = `${prefix}${replacementText}${val.slice(trigger.end)}`;
     const nextPos = prefix.length + replacementText.length;
     try { taEl.setSelectionRange?.(nextPos, nextPos); taEl.focus?.(); } catch {}
   }
 
   function autoResizeTextarea(taEl) {
-    if (!taEl || !taEl.style) return;
+    if (!taEl?.style) return;
     taEl.style.height = 'auto';
-    const sh = Number(taEl.scrollHeight) || 48;
-    taEl.style.height = `${Math.max(48, Math.min(150, sh))}px`;
+    taEl.style.height = `${Math.max(48, Math.min(150, Number(taEl.scrollHeight) || 48))}px`;
   }
 
   function createPopoverKeyNav(getPopoverEl) {
@@ -397,6 +440,71 @@
       popoverEl.appendChild(listWrap);
       renderSkills();
       setTimeout(() => { try { searchInp.focus?.(); } catch {} }, 0);
+    } else if (kind === 'workspace') {
+      const { explicitWorkspace, resolvedWorkspace, candidateWorkspace, onBindWorkspace } = opts;
+      popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', copy.wsPrompt || 'Workspace Root'));
+      const wsInp = mk(doc, 'input', 'ag-cm-ta');
+      wsInp.setAttribute('data-testid', 'prism-cm-ws-input');
+      wsInp.placeholder = '/path/to/project';
+      wsInp.value = explicitWorkspace || resolvedWorkspace || candidateWorkspace || '';
+      wsInp.style.minHeight = '28px'; wsInp.style.padding = '4px 8px';
+      wsInp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault?.(); onBindWorkspace?.(wsInp.value.trim()); }
+        else if (ev.key === 'Escape') { ev.preventDefault?.(); closePopover?.(); }
+      });
+      popoverEl.appendChild(wsInp);
+      const cands = [...new Set([candidateWorkspace, resolvedWorkspace].filter(Boolean))];
+      for (const cPath of cands) {
+        const it = mk(doc, 'button', 'ag-cm-pop-item', `📁 ${cPath}`);
+        it.type = 'button';
+        it.addEventListener('click', () => onBindWorkspace?.(cPath));
+        popoverEl.appendChild(it);
+      }
+      const actRow = mk(doc, 'div', 'ag-cm-diff-acts');
+      const saveBtn = mk(doc, 'button', 'ag-cm-btn-ok', copy.wsBindBtn || 'Bind');
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', () => onBindWorkspace?.(wsInp.value.trim()));
+      actRow.appendChild(saveBtn);
+      if (explicitWorkspace) {
+        const autoBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.wsAutoBtn || 'Auto');
+        autoBtn.type = 'button';
+        autoBtn.addEventListener('click', () => onBindWorkspace?.(''));
+        actRow.appendChild(autoBtn);
+      }
+      popoverEl.appendChild(actRow);
+      setTimeout(() => { try { wsInp.focus?.(); wsInp.select?.(); } catch {} }, 0);
+    } else if (kind === 'history') {
+      const { historyList = [], onLoadHistory, onDeleteHistory } = opts;
+      popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', copy.histBtn || 'History'));
+      const listWrap = mk(doc, 'div', '');
+      const renderHist = (items) => {
+        listWrap.replaceChildren();
+        if (!items.length) {
+          listWrap.appendChild(mk(doc, 'div', 'ag-cm-empty', copy.histEmpty || 'No archived chats yet'));
+          return;
+        }
+        for (const h of items) {
+          const row = mk(doc, 'div', 'ag-cm-pop-item');
+          const loadBtn = mk(doc, 'span', 'ag-cm-dd-name', h.title);
+          loadBtn.style.cursor = 'pointer';
+          row.addEventListener('click', () => onLoadHistory?.(h.id));
+          const right = mk(doc, 'span', 'ag-cm-hd-right');
+          right.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', `${h.count}`));
+          const delBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', '×');
+          delBtn.type = 'button';
+          delBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation?.();
+            const next = onDeleteHistory?.(h.id) || [];
+            renderHist(next);
+          });
+          right.appendChild(delBtn);
+          row.appendChild(loadBtn);
+          row.appendChild(right);
+          listWrap.appendChild(row);
+        }
+      };
+      renderHist(historyList);
+      popoverEl.appendChild(listWrap);
     }
   }
 
@@ -482,11 +590,19 @@
     };
   }
 
+  function isSafeHref(raw) {
+    const s = String(raw || '').trim();
+    if (!/^(?:https?:\/\/|mailto:)/i.test(s)) return false;
+    try {
+      const u = new URL(s);
+      return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'mailto:';
+    } catch { return false; }
+  }
+
   function appendInlineMd(doc, parent, lineText, mk) {
     const src = String(lineText || '');
-    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
-    let last = 0;
-    let m;
+    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<!!)\[([^\]\n]{1,160})\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\))/g;
+    let last = 0, m;
     const addTxt = (s) => {
       if (!s) return;
       parent.appendChild(typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : mk(doc, 'span', '', s));
@@ -495,11 +611,25 @@
       if (m.index > last) addTxt(src.slice(last, m.index));
       const tok = m[0];
       if (tok[0] === '`') parent.appendChild(mk(doc, 'code', 'ag-cm-md-code', tok.slice(1, -1)));
-      else parent.appendChild(mk(doc, 'strong', 'ag-cm-md-b', tok.slice(2, -2)));
+      else if (tok[0] === '*') parent.appendChild(mk(doc, 'strong', 'ag-cm-md-b', tok.slice(2, -2)));
+      else if (m[2] && m[3] && isSafeHref(m[3])) {
+        const a = mk(doc, 'a', 'ag-cm-md-a', m[2]);
+        a.setAttribute('href', m[3]); a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer');
+        parent.appendChild(a);
+      } else addTxt(tok);
       last = re.lastIndex;
     }
     if (last < src.length) addTxt(src.slice(last));
   }
+
+  function splitPipeCells(line) {
+    let s = line.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|')) s = s.slice(0, -1);
+    return s.split('|').map((c) => c.trim());
+  }
+
+  const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
 
   function renderMarkdownSegment(doc, container, rawSegment, mk) {
     const text = String(rawSegment || '').replace(/\r\n/g, '\n');
@@ -508,9 +638,7 @@
       return;
     }
     const lines = text.split('\n');
-    let paraLines = [];
-    let listEl = null;
-    let listKind = '';
+    let paraLines = [], listEl = null, listKind = '';
     const flushPara = () => {
       if (!paraLines.length) return;
       const p = mk(doc, 'p', 'ag-cm-md-p');
@@ -523,8 +651,39 @@
     };
     const flushList = () => { listEl = null; listKind = ''; };
 
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
       if (!line.trim()) { flushPara(); flushList(); continue; }
+      if (line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+        flushPara(); flushList();
+        const headers = splitPipeCells(line);
+        const aligns = splitPipeCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : 'left'));
+        const tblWrap = mk(doc, 'div', 'ag-cm-tbl-wrap'), tbl = mk(doc, 'table', 'ag-cm-tbl');
+        const thead = mk(doc, 'thead', ''), trH = mk(doc, 'tr', '');
+        headers.forEach((hTxt, ci) => {
+          const th = mk(doc, 'th', '');
+          if (aligns[ci] && aligns[ci] !== 'left') th.style.textAlign = aligns[ci];
+          appendInlineMd(doc, th, hTxt, mk);
+          trH.appendChild(th);
+        });
+        thead.appendChild(trH); tbl.appendChild(thead);
+        const tbody = mk(doc, 'tbody', '');
+        i += 2;
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          const cells = splitPipeCells(lines[i]), trB = mk(doc, 'tr', '');
+          for (let ci = 0; ci < headers.length; ci++) {
+            const td = mk(doc, 'td', '');
+            if (aligns[ci] && aligns[ci] !== 'left') td.style.textAlign = aligns[ci];
+            appendInlineMd(doc, td, cells[ci] || '', mk);
+            trB.appendChild(td);
+          }
+          tbody.appendChild(trB);
+          i++;
+        }
+        i--;
+        tbl.appendChild(tbody); tblWrap.appendChild(tbl); container.appendChild(tblWrap);
+        continue;
+      }
       const hm = line.match(/^(#{1,4})\s+(.+)$/);
       if (hm) {
         flushPara(); flushList();
@@ -545,9 +704,7 @@
         flushPara();
         const want = ulm ? 'ul' : 'ol';
         if (listKind !== want || !listEl) {
-          listKind = want;
-          listEl = mk(doc, want, 'ag-cm-md-list');
-          container.appendChild(listEl);
+          listKind = want; listEl = mk(doc, want, 'ag-cm-md-list'); container.appendChild(listEl);
         }
         const li = mk(doc, 'li', '');
         appendInlineMd(doc, li, (ulm || olm)[1], mk);
@@ -568,6 +725,43 @@
     flushPara();
   }
 
+  function renderRichMessageContent(doc, container, rawText, copyStrings, mk, onInsertCode) {
+    container.replaceChildren();
+    const text = String(rawText || '');
+    const fenceRe = /```([a-zA-Z0-9_+.-]*)(?:[ \t]*\r?\n([\s\S]*?)(?:```|$)|[ \t]*$)/g;
+    let lastIdx = 0, match;
+    while ((match = fenceRe.exec(text)) !== null) {
+      if (match.index > lastIdx) renderMarkdownSegment(doc, container, text.slice(lastIdx, match.index), mk);
+      const lang = match[1] || 'code', codeBody = match[2] || '';
+      const wrap = mk(doc, 'div', 'ag-cm-code-wrap'), hd = mk(doc, 'div', 'ag-cm-code-hd');
+      hd.appendChild(mk(doc, 'span', '', lang));
+      const btnGrp = mk(doc, 'span', 'ag-cm-hd-right');
+      if (typeof onInsertCode === 'function' && codeBody.trim()) {
+        const insBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.insertCode || 'Insert');
+        insBtn.type = 'button';
+        insBtn.addEventListener?.('click', () => onInsertCode(codeBody));
+        btnGrp.appendChild(insBtn);
+      }
+      const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.copy);
+      cpBtn.type = 'button';
+      cpBtn.addEventListener?.('click', () => {
+        try {
+          G.navigator?.clipboard?.writeText?.(codeBody);
+          cpBtn.textContent = copyStrings.copied;
+          setTimeout(() => { cpBtn.textContent = copyStrings.copy; }, 1400);
+        } catch {}
+      });
+      btnGrp.appendChild(cpBtn);
+      hd.appendChild(btnGrp);
+      wrap.appendChild(hd);
+      wrap.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', codeBody));
+      container.appendChild(wrap);
+      lastIdx = fenceRe.lastIndex;
+      if (match[0].length === 0) break;
+    }
+    if (lastIdx < text.length || text.length === 0) renderMarkdownSegment(doc, container, text.slice(lastIdx), mk);
+  }
+
   const extrasApi = {
     createRpcBridge,
     createSessionVault,
@@ -582,6 +776,7 @@
     isOwnedMutationOnly,
     mountComposerPopoverMenu,
     renderMarkdownSegment,
+    renderRichMessageContent,
   };
 
   G.__agPrismCustomModelsComposerExtras = extrasApi;

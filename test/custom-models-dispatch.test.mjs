@@ -147,10 +147,10 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
     assert.ok(started.port > 0);
     assert.equal(started.host, '127.0.0.1');
 
-    // Verify MCP tools/list exposes all 6 tools
+    // Verify MCP tools/list exposes all 8 tools
     const mcpHandle = createMcpRequestHandler(svc, { homeDir: homeTmp });
     const listTools = await mcpHandle({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
-    assert.equal(listTools.result.tools.length, 6);
+    assert.equal(listTools.result.tools.length, 8);
 
     // Call dispatch_parallel_tasks via MCP (routing through tryForwardViaDaemonBridge -> CustomModelsTaskBridgeServer -> svc)
     const mcpParallel = await mcpHandle({
@@ -263,6 +263,75 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
     assert.equal(undoMcp.result.isError, undefined);
     assert.equal(fs.existsSync(path.join(wsDir, 'src', 'ui', 'card.js')), false, 'Undo must remove dispatched UI file');
     assert.equal(fs.existsSync(path.join(wsDir, 'src', 'api', 'route.js')), false, 'Undo must remove dispatched API file');
+
+    // 6) Security: writeMode="confirm" MUST Fail-Closed when UI broadcaster is offline or waitForApproval is omitted
+    const { runCustomModelAgentLoop } = await import('../vendor/custom-models/agent-loop.mjs');
+    const headlessLoopRes = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'gpt-6.2-astra' },
+      messages: [{ role: 'user', content: 'Write file' }],
+      workspaceRoot: wsDir,
+      homeDir: homeTmp,
+      enableTools: true,
+      writeMode: 'confirm',
+      waitForApproval: undefined,
+      skipDnsLookup: true,
+      fetchImpl: svc._fetchImpl,
+    });
+    assert.equal(
+      headlessLoopRes.toolEvents.some((e) => e.status === 'rejected'),
+      true,
+      'Agent loop must Fail-Closed (reject write) when writeMode="confirm" lacks waitForApproval'
+    );
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'api', 'route.js')), false, 'Rejected confirm write must not touch disk');
+
+    svc.setLiveUiBroadcaster(null);
+    await assert.rejects(
+      () => svc.dispatchCodingTask({ workspaceRoot: wsDir, writeMode: 'confirm', model: 'gpt-6.2-astra', task: 'Try confirm headless' }),
+      /requires an active Antigravity window/i
+    );
+    svc.setLiveUiBroadcaster((ev) => liveUiEvents.push(ev));
+
+    // 7) Async hybrid dispatch (waitTimeoutMs -> get_dispatched_task -> cancel_dispatched_task)
+    let releaseSlow = null;
+    const slowSvc = createCustomModelsService({
+      configPath: cfgPath,
+      homeDir: homeTmp,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        await new Promise((resolve, reject) => {
+          releaseSlow = resolve;
+          init.signal.addEventListener('abort', () => reject(init.signal.reason || new Error('Aborted')), { once: true });
+        });
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Async task finished!"}}]}', 'data: [DONE]']);
+      },
+    });
+    const asyncStart = await slowSvc.handleAction('dispatch-task', {
+      workspaceRoot: wsDir,
+      model: 'gpt-6.2-astra',
+      title: 'Long Max Review',
+      task: 'Analyze deeply',
+      waitTimeoutMs: 25,
+    });
+    assert.equal(asyncStart.asyncPending, true, 'Long-running task must return asyncPending before MCP deadline');
+    assert.ok(asyncStart.taskId);
+    setTimeout(() => releaseSlow?.(), 20);
+    const asyncDone = await slowSvc.handleAction('get-dispatched-task', { taskId: asyncStart.taskId, waitMs: 2000 });
+    assert.equal(asyncDone.status, 'completed');
+    assert.match(asyncDone.content, /Async task finished!/);
+
+    // Test cancellation prevents orphan execution
+    const toCancel = await slowSvc.handleAction('dispatch-task', {
+      workspaceRoot: wsDir,
+      model: 'gpt-6.2-astra',
+      title: 'Orphan Guard Test',
+      task: 'Will be cancelled',
+      waitTimeoutMs: 15,
+    });
+    assert.equal(toCancel.asyncPending, true);
+    const cancelledRes = await slowSvc.handleAction('cancel-dispatched-task', { taskId: toCancel.taskId });
+    assert.equal(cancelledRes.cancelled, true);
+    const afterCancel = await slowSvc.handleAction('get-dispatched-task', { taskId: toCancel.taskId, waitMs: 10 });
+    assert.equal(afterCancel.status, 'cancelled');
   } finally {
     if (bridgeSrv) await bridgeSrv.stop();
     if (prevBridgeEnv === undefined) delete process.env.PRISM_CM_BRIDGE_STATE_PATH;

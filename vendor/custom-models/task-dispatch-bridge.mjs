@@ -171,6 +171,61 @@ export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir 
   }
 }
 
+const MAX_TRACKED_TASKS = 40;
+
+function ensureTaskStore(svc) {
+  if (!(svc._dispatchedTasks instanceof Map)) svc._dispatchedTasks = new Map();
+  return svc._dispatchedTasks;
+}
+
+function notifyTaskWaiters(rec) {
+  if (!rec?.waiters) return;
+  for (const resolve of [...rec.waiters]) {
+    rec.waiters.delete(resolve);
+    try { resolve(); } catch {}
+  }
+}
+
+function waitForTaskSettleOrWindow(rec, waitMs) {
+  if (!rec || rec.done || waitMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onWake = () => {
+      clearTimeout(timer);
+      rec.waiters.delete(onWake);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      rec.waiters.delete(onWake);
+      resolve();
+    }, waitMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    rec.waiters.add(onWake);
+  });
+}
+
+function formatPendingTaskSnapshot(rec) {
+  const pendingApprovalIds = (rec.toolEvents || [])
+    .filter((e) => e.status === 'pending-approval' && e.approvalId)
+    .map((e) => e.approvalId);
+  return {
+    ok: true,
+    asyncPending: true,
+    status: rec.status,
+    taskId: rec.taskId,
+    title: rec.title,
+    model: rec.model,
+    modelId: rec.modelId,
+    reasoningEffort: rec.reasoningEffort,
+    latencyMs: Math.max(1, Date.now() - rec.createdAt),
+    content: rec.content || '',
+    reasoning: rec.reasoning || '',
+    toolEvents: rec.toolEvents || [],
+    pendingApprovalIds,
+    changedFiles: [],
+    undoIds: [],
+  };
+}
+
 export async function executeServiceDispatchTask(svc, input = {}) {
   const taskPrompt = String(input.task || input.prompt || '').trim();
   if (!taskPrompt) throw new Error('task description is required');
@@ -178,6 +233,13 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   if (!target) throw new Error('No matching enabled custom model found in Obsidian Prism');
   const ws = svc.resolveWorkspace({ explicitWorkspace: input.workspaceRoot || '', windowTitle: input.windowTitle || '' });
   if (!ws.ok || !ws.workspaceRoot) throw new Error('Valid workspaceRoot directory is required for dispatch_coding_task');
+
+  const mode = input.writeMode === 'confirm' ? 'confirm' : 'auto';
+  if (mode === 'confirm' && typeof svc._liveBroadcaster !== 'function') {
+    throw new Error(
+      'writeMode="confirm" requires an active Antigravity window connected to PrismDaemon so you can approve diffs in the Copilot drawer. Open Antigravity or use writeMode="auto" (with undoIds rollback).'
+    );
+  }
 
   const allowedPaths = Array.isArray(input.allowedPaths)
     ? input.allowedPaths.map((p) => String(p || '').trim()).filter(Boolean)
@@ -188,10 +250,40 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   const taskId = `dispatch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const title = String(input.title || '').trim() || taskPrompt.split(/\r?\n/)[0].slice(0, 72);
   const effort = normalizeReasoningEffort(input.reasoningEffort, target.reasoningEffort || 'high');
-  const mode = input.writeMode === 'confirm' ? 'confirm' : 'auto';
   const emitUi = (ev) => {
     try { svc._liveBroadcaster?.({ taskId, autoOpen: input.autoOpenDrawer !== false, ...ev }); } catch {}
   };
+
+  const store = ensureTaskStore(svc);
+  while (store.size >= MAX_TRACKED_TASKS) {
+    const oldestKey = store.keys().next().value;
+    if (!oldestKey) break;
+    const old = store.get(oldestKey);
+    if (old && !old.done) break;
+    store.delete(oldestKey);
+  }
+
+  const taskAc = new AbortController();
+  const rec = {
+    taskId,
+    title,
+    model: target.displayName,
+    modelId: target.modelId,
+    reasoningEffort: effort,
+    writeMode: mode,
+    status: 'running',
+    done: false,
+    createdAt: Date.now(),
+    content: '',
+    reasoning: '',
+    toolEvents: [],
+    result: null,
+    error: null,
+    abortController: taskAc,
+    waiters: new Set(),
+    donePromise: null,
+  };
+  store.set(taskId, rec);
 
   emitUi({
     type: 'start',
@@ -201,55 +293,190 @@ export async function executeServiceDispatchTask(svc, input = {}) {
     effort,
   });
 
-  try {
-    const agySys = composeAntigravitySystemPrompt({
-      baseSystemPrompt: `${target.systemPrompt || ''}${scopeNote}`.trim(),
-      workspaceRoot: ws.workspaceRoot,
-      homeDir: svc._homeDir,
-      enableAgyPrompt: true,
-    });
-    const res = await runCustomModelAgentLoop({
-      entry: target,
-      messages: [{ role: 'user', content: taskPrompt }],
-      systemPrompt: agySys,
-      reasoningEffort: effort,
-      maxOutputTokens: target.maxOutputTokens,
-      workspaceRoot: ws.workspaceRoot,
-      homeDir: svc._homeDir,
-      enableTools: true,
-      allowTerminal: input.allowTerminal !== false,
-      allowedPaths,
-      pathLockManager: svc._pathLockManager,
-      writeMode: mode,
-      undoManager: svc._undoManager,
-      waitForApproval: (approvalId, sig) => svc._waitForToolApproval(approvalId, sig),
-      onChunk: (chunk) => emitUi({ type: 'chunk', content: chunk.content, reasoning: chunk.reasoning, toolEvents: chunk.toolEvents }),
-      fetchImpl: svc._fetchImpl,
-      dnsLookup: svc._dnsLookup,
-      skipDnsLookup: svc._skipDnsLookup,
-    });
+  rec.donePromise = (async () => {
+    try {
+      const agySys = composeAntigravitySystemPrompt({
+        baseSystemPrompt: `${target.systemPrompt || ''}${scopeNote}`.trim(),
+        workspaceRoot: ws.workspaceRoot,
+        homeDir: svc._homeDir,
+        enableAgyPrompt: true,
+      });
+      const res = await runCustomModelAgentLoop({
+        entry: target,
+        messages: [{ role: 'user', content: taskPrompt }],
+        systemPrompt: agySys,
+        reasoningEffort: effort,
+        maxOutputTokens: target.maxOutputTokens,
+        workspaceRoot: ws.workspaceRoot,
+        homeDir: svc._homeDir,
+        enableTools: true,
+        allowTerminal: input.allowTerminal !== false,
+        allowedPaths,
+        pathLockManager: svc._pathLockManager,
+        writeMode: mode,
+        undoManager: svc._undoManager,
+        waitForApproval: (approvalId, sig) => svc._waitForToolApproval(approvalId, sig),
+        signal: taskAc.signal,
+        onChunk: (chunk) => {
+          rec.content = chunk.content || '';
+          rec.reasoning = chunk.reasoning || '';
+          rec.toolEvents = chunk.toolEvents || [];
+          const awaiting = rec.toolEvents.some((e) => e.status === 'pending-approval');
+          const prevStatus = rec.status;
+          rec.status = awaiting ? 'pending-approval' : 'running';
+          if (awaiting && prevStatus !== 'pending-approval') notifyTaskWaiters(rec);
+          emitUi({ type: 'chunk', content: chunk.content, reasoning: chunk.reasoning, toolEvents: chunk.toolEvents });
+        },
+        fetchImpl: svc._fetchImpl,
+        dnsLookup: svc._dnsLookup,
+        skipDnsLookup: svc._skipDnsLookup,
+      });
 
-    emitUi({ type: 'done', content: res.content, reasoning: res.reasoning, toolEvents: res.toolEvents, latencyMs: res.latencyMs });
-    const changedFiles = (res.toolEvents || []).filter((e) => e.relPath && e.status === 'applied');
-    return {
-      ok: true,
-      taskId,
-      title,
-      model: target.displayName,
-      modelId: target.modelId,
-      reasoningEffort: effort,
-      latencyMs: res.latencyMs,
-      content: res.content,
-      reasoning: res.reasoning,
-      changedFiles: changedFiles.map((e) => ({ path: e.relPath, added: e.addedLines || 0, removed: e.removedLines || 0, undoId: e.undoId, diff: e.diffText })),
-      undoIds: changedFiles.map((e) => e.undoId).filter(Boolean),
-      toolEvents: res.toolEvents,
-    };
-  } catch (err) {
-    const msg = sanitizeSecretText(err?.message || String(err));
-    emitUi({ type: 'done', error: true, content: `[Error] ${msg}` });
-    throw err;
+      emitUi({ type: 'done', content: res.content, reasoning: res.reasoning, toolEvents: res.toolEvents, latencyMs: res.latencyMs });
+      const changedFiles = (res.toolEvents || []).filter((e) => e.relPath && e.status === 'applied');
+      const finalResult = {
+        ok: true,
+        status: 'completed',
+        taskId,
+        title,
+        model: target.displayName,
+        modelId: target.modelId,
+        reasoningEffort: effort,
+        latencyMs: res.latencyMs,
+        content: res.content,
+        reasoning: res.reasoning,
+        changedFiles: changedFiles.map((e) => ({ path: e.relPath, added: e.addedLines || 0, removed: e.removedLines || 0, undoId: e.undoId, diff: e.diffText })),
+        undoIds: changedFiles.map((e) => e.undoId).filter(Boolean),
+        toolEvents: res.toolEvents,
+      };
+      rec.done = true;
+      rec.status = 'completed';
+      rec.result = finalResult;
+      notifyTaskWaiters(rec);
+      return finalResult;
+    } catch (err) {
+      const msg = sanitizeSecretText(err?.message || String(err));
+      rec.done = true;
+      rec.status = taskAc.signal.aborted ? 'cancelled' : 'failed';
+      rec.error = msg;
+      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: true, content: `[Error] ${msg}` });
+      notifyTaskWaiters(rec);
+      throw err;
+    }
+  })();
+  // Prevent unhandled rejection when async polling returns early before donePromise settles
+  rec.donePromise.catch(() => {});
+
+  const waitTimeoutMs = Number(input.waitTimeoutMs) || 0;
+  if (waitTimeoutMs > 0) {
+    await waitForTaskSettleOrWindow(rec, waitTimeoutMs);
+    if (!rec.done) return formatPendingTaskSnapshot(rec);
   }
+  return await rec.donePromise;
+}
+
+export async function getServiceDispatchedTask(svc, input = {}) {
+  const taskId = String(input.taskId || '').trim();
+  if (!taskId) throw new Error('taskId is required');
+  const rec = ensureTaskStore(svc).get(taskId);
+  if (!rec) throw new Error(`Dispatched task not found: ${taskId}`);
+  const waitMs = Math.min(125000, Math.max(0, Number(input.waitMs ?? 90000)));
+  if (!rec.done && waitMs > 0 && rec.status !== 'pending-approval') {
+    await waitForTaskSettleOrWindow(rec, waitMs);
+  }
+  if (!rec.done) return formatPendingTaskSnapshot(rec);
+  if (rec.result) return rec.result;
+  return {
+    ok: false,
+    status: rec.status,
+    taskId: rec.taskId,
+    title: rec.title,
+    model: rec.model,
+    error: rec.error || `Task ${rec.status}`,
+  };
+}
+
+export function cancelServiceDispatchedTask(svc, input = {}) {
+  const store = ensureTaskStore(svc);
+  const taskId = String(input.taskId || '').trim();
+  if (!taskId) throw new Error('taskId is required');
+  const rec = store.get(taskId);
+  if (!rec) return { ok: false, error: `Dispatched task not found: ${taskId}` };
+  if (!rec.done) {
+    rec.emittedCancelUi = true;
+    rec.status = 'cancelled';
+    rec.done = true;
+    rec.error = 'Cancelled by caller';
+    try { rec.abortController.abort(new Error('Cancelled by caller')); } catch {}
+    try { svc._liveBroadcaster?.({ taskId, type: 'done', error: true, content: '[Cancelled]' }); } catch {}
+    notifyTaskWaiters(rec);
+  }
+  return { ok: true, taskId, status: rec.status, cancelled: true };
+}
+
+export async function executeServiceAskModel(svc, input = {}) {
+  const prompt = String(input.prompt || '').trim();
+  if (!prompt) throw new Error('prompt is required');
+  const target = svc._findTargetModelFlexible(input.model || input.id || '');
+  if (!target) throw new Error('No matching enabled custom model found in Obsidian Prism.');
+  const hasWs = Boolean(typeof input.workspaceRoot === 'string' && input.workspaceRoot.trim());
+  return await svc.streamChat({
+    id: target.id,
+    messages: [{ role: 'user', content: prompt }],
+    reasoningEffort: input.reasoningEffort,
+    workspaceRoot: hasWs ? input.workspaceRoot.trim() : '',
+    enableTools: hasWs,
+    readOnlyToolsOnly: true,
+    useAgyPrompt: hasWs,
+    systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt : undefined,
+    maxTotalTimeoutMs: Number(input.maxTotalTimeoutMs) || 145000,
+  });
+}
+
+export async function executeServiceCompareModels(svc, input = {}) {
+  const prompt = String(input.prompt || '').trim();
+  if (!prompt) throw new Error('prompt is required');
+  const state = svc.reloadFromDisk();
+  const enabled = (state.models || []).filter((m) => m.enabled && (m.hasApiKey || m.keylessAllowed));
+  let targets = [];
+  const rawModels = Array.isArray(input.models) ? input.models : Array.isArray(input.modelIds) ? input.modelIds : [];
+  if (rawModels.length > 0) {
+    for (const q of rawModels.slice(0, 4)) {
+      const found = svc._findTargetModelFlexible(q);
+      if (found && !targets.some((t) => t.id === found.id)) targets.push(found);
+    }
+  } else {
+    targets = enabled.slice(0, 3);
+  }
+  if (targets.length === 0) throw new Error('No ready enabled custom models available for comparison.');
+  const perModelTimeoutMs = Math.min(140000, Math.max(5000, Number(input.perModelTimeoutMs) || 125000));
+  const settled = await Promise.allSettled(
+    targets.map((t) =>
+      svc.streamChat({
+        id: t.id,
+        messages: [{ role: 'user', content: prompt }],
+        reasoningEffort: input.reasoningEffort,
+        systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt : undefined,
+        enableTools: false,
+        useAgyPrompt: false,
+        maxTotalTimeoutMs: perModelTimeoutMs,
+      })
+    )
+  );
+  const items = settled.map((item, idx) => {
+    const t = targets[idx];
+    if (item.status === 'fulfilled') {
+      const r = item.value;
+      return { ok: true, displayName: t.displayName, modelId: t.modelId, latencyMs: r.latencyMs, content: r.content || '' };
+    }
+    return {
+      ok: false,
+      displayName: t.displayName,
+      modelId: t.modelId,
+      error: sanitizeSecretText(item.reason?.message || String(item.reason)),
+    };
+  });
+  return { ok: true, items };
 }
 
 export async function executeServiceParallelTasks(svc, input = {}) {

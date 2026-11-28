@@ -31,6 +31,30 @@ const SAFE_MCP_READONLY_TOOLS = new Set([
   'fetch_web_url',
 ]);
 
+export function resolveStepReasoningEffort(baseEffort, step, prevCallsWereReadOnly = true) {
+  const eff = String(baseEffort || '').trim().toLowerCase();
+  if (!eff || eff === 'off' || step <= 0) return baseEffort;
+  if (eff === 'max') return prevCallsWereReadOnly ? 'high' : 'xhigh';
+  if (eff === 'xhigh' && prevCallsWereReadOnly) return 'high';
+  return baseEffort;
+}
+
+export function buildFoldedTurnMessages(workingMessages) {
+  const keepVerbatimTail = 6;
+  if (workingMessages.length <= keepVerbatimTail + 1) return workingMessages;
+  const cutoff = workingMessages.length - keepVerbatimTail;
+  return workingMessages.map((msg, idx) => {
+    if (idx === 0 || idx >= cutoff || msg.role !== 'tool') return msg;
+    const raw = String(msg.content || '');
+    if (raw.length <= 3600) return msg;
+    if (!msg.__foldedContent) {
+      const omitted = raw.length - 1800;
+      msg.__foldedContent = `${raw.slice(0, 1200)}\n...[folded ${omitted} chars from earlier step; call read_workspace_file with startLine/endLine if exact middle lines are needed]...\n${raw.slice(-600)}`;
+    }
+    return { ...msg, content: msg.__foldedContent };
+  });
+}
+
 export async function runCustomModelAgentLoop({
   entry,
   messages,
@@ -48,6 +72,7 @@ export async function runCustomModelAgentLoop({
   undoManager,
   waitForApproval,
   signal,
+  maxTotalTimeoutMs,
   onChunk,
   fetchImpl,
   dnsLookup,
@@ -88,7 +113,11 @@ export async function runCustomModelAgentLoop({
   };
 
   const requestUserApprovalIfNeeded = async (evRecord) => {
-    if (writeMode === 'auto' || typeof waitForApproval !== 'function') return true;
+    if (writeMode === 'auto') return true;
+    if (typeof waitForApproval !== 'function') {
+      evRecord.error = 'Approval channel unavailable (fail-closed)';
+      return false;
+    }
     const approvalId = `apr-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
     evRecord.approvalId = approvalId;
     evRecord.status = 'pending-approval';
@@ -98,14 +127,20 @@ export async function runCustomModelAgentLoop({
     return Boolean(decision && decision.approved);
   };
 
+  let prevCallsWereReadOnly = true;
+
   for (let step = 0; step < MAX_AGENT_TOOL_STEPS; step += 1) {
+    if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
     const stepBaseContent = aggregatedContent ? `${aggregatedContent}\n\n` : '';
     const stepBaseReasoning = aggregatedReasoning ? `${aggregatedReasoning}\n\n` : '';
+    const stepEffort = resolveStepReasoningEffort(reasoningEffort, step, prevCallsWereReadOnly);
+    const turnInputMessages = buildFoldedTurnMessages(workingMessages);
 
-    const turnRes = await streamProviderChat(entry, workingMessages, {
+    const turnRes = await streamProviderChat(entry, turnInputMessages, {
       systemPrompt,
-      reasoningEffort,
+      reasoningEffort: stepEffort,
       maxOutputTokens,
+      maxTotalTimeoutMs,
       tools: activeTools.length > 0 ? activeTools : undefined,
       signal,
       fetchImpl,
@@ -147,7 +182,9 @@ export async function runCustomModelAgentLoop({
     }
     workingMessages.push(assistantTurnMsg);
 
+    let stepHadError = false;
     for (const tc of calls) {
+      if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
       const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
       const evRecord = {
         id: tc.id,
@@ -258,6 +295,7 @@ export async function runCustomModelAgentLoop({
           toolOutputText = `Unsupported tool: ${tc.name}`;
         }
       } catch (err) {
+        stepHadError = true;
         evRecord.status = 'error';
         evRecord.error = sanitizeSecretText(err?.message || String(err)).slice(0, 240);
         toolOutputText = `Tool execution error: ${evRecord.error}`;
@@ -271,6 +309,7 @@ export async function runCustomModelAgentLoop({
         content: toolOutputText,
       });
     }
+    prevCallsWereReadOnly = !stepHadError && calls.every((c) => SAFE_MCP_READONLY_TOOLS.has(c.name));
   }
 
   return {

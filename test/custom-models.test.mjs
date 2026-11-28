@@ -245,6 +245,8 @@ test('CustomModels: service CRUD, 0600 store, sanitized export/import & MCP serv
       'dispatch_coding_task',
       'dispatch_parallel_tasks',
       'undo_dispatched_edits',
+      'get_dispatched_task',
+      'cancel_dispatched_task',
     ]);
 
     const callRes = await mcpHandle({
@@ -837,4 +839,179 @@ test('CustomModels Round-2: localStorage session vault persistence, legacy migra
   assert.equal(paceOk.label, 'Dengeli');
   const paceIdle = usageCore.groupQuotaPace({ windows: { '5h': { remaining: 1.0, resetAt: Date.now() + 3600_000 } } }, 'tr');
   assert.equal(paceIdle.label, 'Beklemede');
+});
+
+test('CustomModels Round-3: max-effort token scaling, SSE EOF/idle watchdog, Anthropic cache_control, tiered loop, multi-session vault, GFM & cross-channel Copilot', async () => {
+  const { resolveStepReasoningEffort, buildFoldedTurnMessages } = await import('../vendor/custom-models/agent-loop.mjs');
+  const extras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+  const ctxMenuMod = require(path.join(ROOT, 'context-menu-btw.js'));
+
+  // 1) Tiered effort schedule & older tool output folding
+  assert.equal(resolveStepReasoningEffort('max', 0, true), 'max');
+  assert.equal(resolveStepReasoningEffort('max', 1, true), 'high');
+  assert.equal(resolveStepReasoningEffort('max', 2, false), 'xhigh');
+  const hugeTool = 'X'.repeat(5000);
+  const rawMsgs = [
+    { role: 'user', content: 'Audit' },
+    { role: 'tool', toolCallId: 't1', content: hugeTool },
+    ...Array.from({ length: 6 }, (_, i) => ({ role: 'assistant', content: `step ${i}` })),
+  ];
+  const folded1 = buildFoldedTurnMessages(rawMsgs);
+  const folded2 = buildFoldedTurnMessages(rawMsgs);
+  assert.ok(folded1[1].content.length < 2200 && folded1[1].content.includes('[folded'));
+  assert.equal(folded1[1].content, folded2[1].content, 'Folded digest must remain byte-stable for KV cache');
+
+  // 2) OpenAI-compatible max effort auto-scales max_tokens to >=64000 & surfaces length-exhaustion notice instead of blank ""
+  let sentBody = null;
+  const maxExhausted = await streamProviderChat(
+    { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5', maxOutputTokens: 16000 },
+    [{ role: 'user', content: 'Deep review' }],
+    {
+      reasoningEffort: 'max',
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        sentBody = JSON.parse(init.body);
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"Exhaustive thinking..."}}]}',
+          'data: {"choices":[{"delta":{},"finish_reason":"length"}]}',
+          'data: [DONE]',
+        ]);
+      },
+    }
+  );
+  assert.equal(sentBody.max_tokens, 64000, 'max effort on relay must scale max_tokens up to 64000');
+  assert.equal(maxExhausted.truncated, true);
+  assert.match(maxExhausted.content, /Thinking Exhausted max_tokens/);
+
+  // 3) Premature SSE EOF mid-thinking rejects instead of returning silent empty content
+  await assert.rejects(
+    () =>
+      streamProviderChat(
+        { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+        [{ role: 'user', content: 'Hello' }],
+        {
+          skipDnsLookup: true,
+          fetchImpl: async () =>
+            makeSseResponse(['data: {"choices":[{"delta":{"reasoning_content":"Half thought..."}}]}']),
+        }
+      ),
+    /disconnected prematurely/i
+  );
+
+  // 4) SSE keepalive comments (: ping) must NOT reset idle chunk watchdog
+  await assert.rejects(
+    () =>
+      streamProviderChat(
+        { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+        [{ role: 'user', content: 'Stall test' }],
+        {
+          idleTimeoutMs: 45,
+          firstByteTimeoutMs: 200,
+          skipDnsLookup: true,
+          fetchImpl: async (_u, init) => {
+            const enc = new TextEncoder();
+            const body = new ReadableStream({
+              start(ctl) {
+                ctl.enqueue(enc.encode(': keepalive\n\n'));
+                const t = setInterval(() => {
+                  try { ctl.enqueue(enc.encode(': ping\n\n')); } catch {}
+                }, 15);
+                init.signal.addEventListener('abort', () => { clearInterval(t); try { ctl.error(init.signal.reason); } catch {} }, { once: true });
+              },
+            });
+            return { ok: true, status: 200, headers: { get: () => 'text/event-stream' }, body };
+          },
+        }
+      ),
+    /timed out/i
+  );
+
+  // 5) Anthropic native cache_control breakpoints on >=1024-char system prompt & last tool
+  let antCachedBody = null;
+  await streamProviderChat(
+    { protocol: 'anthropic-messages', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant', modelId: 'claude-opus-4-6' },
+    [{ role: 'user', content: 'Hi' }],
+    {
+      systemPrompt: 'S'.repeat(1200),
+      tools: [{ name: 't1', description: 'd', parameters: { type: 'object' } }],
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        antCachedBody = JSON.parse(init.body);
+        return makeSseResponse(['data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Cached"}}', 'data: {"type":"message_stop"}']);
+      },
+    }
+  );
+  assert.deepEqual(antCachedBody.system[0].cache_control, { type: 'ephemeral' });
+  assert.deepEqual(antCachedBody.tools[0].cache_control, { type: 'ephemeral' });
+
+  // 6) Multi-session history archive/restore + unclosed streaming code fence + GFM table + safe/blocked links
+  const storeMap = new Map();
+  const vault = extras.createSessionVault({
+    localStorage: { getItem: (k) => storeMap.get(k) || null, setItem: (k, v) => storeMap.set(k, String(v)), removeItem: (k) => storeMap.delete(k) },
+  });
+  const arch = vault.archiveAndNew('cas-a', [{ role: 'user', content: 'Design database schema' }, { role: 'assistant', content: 'Here is DDL' }]);
+  assert.ok(arch.archivedId);
+  assert.equal(vault.load('cas-a').length, 0);
+  assert.equal(vault.listHistory().length, 1);
+  assert.equal(vault.listHistory()[0].title, 'Design database schema');
+  const restored = vault.loadHistory(arch.archivedId, 'cas-a', []);
+  assert.equal(restored.length, 2);
+  assert.equal(vault.deleteHistory(arch.archivedId).length, 0);
+
+  const mkEl = (_d, tag, cls, txt) => ({
+    tag, cls: cls || '', txt: txt ?? '', style: {}, attrs: {}, children: [],
+    setAttribute(k, v) { this.attrs[k] = v; },
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren() { this.children = []; },
+  });
+  const docStub = { createTextNode: (t) => ({ tag: '#text', txt: t }) };
+  const box = mkEl(docStub, 'div', 'box');
+  extras.renderRichMessageContent(
+    docStub,
+    box,
+    '| Col A | Col B |\n| :--- | ---: |\n| [Safe](https://example.com) | [Bad](javascript:alert(1)) |\n\n```js\nconst streaming = true;',
+    { copy: 'Copy', copied: 'Copied', insertCode: 'Insert' },
+    mkEl,
+    () => {}
+  );
+  assert.equal(box.children[0].cls, 'ag-cm-tbl-wrap', 'GFM pipe table must render as pure-DOM table');
+  assert.equal(box.children[1].cls, 'ag-cm-code-wrap', 'Unclosed streaming ```js fence must immediately render inside .ag-cm-code-wrap without waiting for closing fence');
+  const tblJson = JSON.stringify(box.children[0]);
+  assert.equal(tblJson.includes('"href":"https://example.com"'), true, 'https:// link must render as safe anchor');
+  assert.equal(tblJson.includes('"href":"javascript:'), false, 'javascript: URI scheme must never render as anchor href');
+
+  // 7) Ch16 Context Menu dynamically exposes 'copilot' item when Ch17 openWithContext is mounted
+  let copilotPayload = null;
+  const cmDoc = {
+    body: {
+      nodeType: 1, tagName: 'BODY', children: [], appendChild(c) { this.children.push(c); return c; },
+    },
+    documentElement: { clientWidth: 1280, clientHeight: 800, getAttribute: () => 'zh-CN' },
+    createElement: (t) => ({
+      nodeType: 1, tagName: t.toUpperCase(), style: {}, attrs: {}, children: [],
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] || null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(c) { this.children.push(c); return c; },
+      addEventListener(ev, fn) { this['_on_' + ev] = fn; },
+      remove() {},
+    }),
+    createElementNS: (_ns, t) => ({ setAttribute() {}, appendChild() {}, tagName: t }),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelectorAll: () => [],
+  };
+  const cmWin = {
+    innerWidth: 1280, innerHeight: 800,
+    addEventListener() {}, removeEventListener() {},
+    getSelection: () => ({ isCollapsed: false, toString: () => 'selected code' }),
+    __agPrismCustomModels: { openWithContext: (p) => { copilotPayload = p; return true; } },
+  };
+  const menuCtl = ctxMenuMod.createContextMenuController({ doc: cmDoc, win: cmWin });
+  const menuEl = menuCtl.openAt(100, 100, { selectedText: 'const bug = 1;' });
+  assert.ok(menuCtl.getState().actions.includes('copilot'), 'Context menu must include copilot action when Ch17 is active');
+  const copilotBtn = menuEl.children.find((c) => c.attrs?.['data-ctx-action'] === 'copilot');
+  copilotBtn._on_click({});
+  assert.deepEqual(copilotPayload, { quote: 'const bug = 1;' });
+  menuCtl.destroy();
 });

@@ -653,17 +653,22 @@
       }
     });
 
-    impBtn.addEventListener('click', async () => {
-      let raw = '';
-      try { if (typeof G.prompt === 'function') raw = G.prompt(t.importPrompt, '') || ''; } catch {}
-      if (!raw) { try { raw = (await G.navigator?.clipboard?.readText?.()) || ''; } catch {} }
-      if (!raw.trim()) return;
+    const applyImportJson = async (raw) => {
+      if (!raw || !raw.trim()) return;
       const res = await getBridge()?.call('import-config', { json: raw.trim() });
       if (res?.ok) {
         currentState = res; selectedProvId = res.providers?.[0]?.id || '';
         getClient()?.applyState?.(res); renderProviderSidebar(); loadProviderIntoForm(getSelectedProvider());
         setNotice(fmt(t.importOk, [res.importedCount || 0]), false);
       } else setNotice(res?.error || 'Import failed', true);
+    };
+    impBtn.addEventListener('click', async () => {
+      let raw = '';
+      try { raw = (await G.navigator?.clipboard?.readText?.()) || ''; } catch {}
+      if (raw.trim().startsWith('{') || raw.trim().startsWith('[')) return applyImportJson(raw);
+      const fp = mk(doc, 'input', ''); fp.type = 'file'; fp.accept = '.json,application/json';
+      fp.addEventListener('change', async () => { try { const f = fp.files?.[0]; if (f) await applyImportJson(await f.text()); } catch {} });
+      fp.click?.();
     });
 
     body.appendChild(listCol);

@@ -37,15 +37,20 @@ Dispatches up to 4 independent subtasks concurrently across different external m
   - `tasks` *(required array, 1–4 items)*: Each item accepts `{ title, model, task, allowedPaths, reasoningEffort, allowTerminal }`.
 - **CRITICAL RULE FOR PARALLEL DISPATCH**: Assign **disjoint `allowedPaths`** to each parallel task (e.g. Task 1 owns `["src/frontend/**"]`, Task 2 owns `["src/backend/**", "test/**"]`) so two models never overwrite the same module logic simultaneously.
 
-### 4. `undo_dispatched_edits` — Instant Atomic Rollback
+### 4. `get_dispatched_task` & `cancel_dispatched_task` — Long-Running / `max`-Effort & `confirm`-Mode Task Control
+When a heavy `max`-effort or `writeMode: "confirm"` task runs longer than `130s`, `dispatch_coding_task` returns early with `[RUNNING IN BACKGROUND]` or `[AWAITING USER APPROVAL IN DRAWER]` and a `taskId` (preventing MCP `3m0s` deadline timeouts and orphan tasks):
+- `get_dispatched_task`: `{ taskId, waitMs? }` — Long-polls up to `90s` (`<= 125s`) and returns the completed diff/summary once done.
+- `cancel_dispatched_task`: `{ taskId }` — Immediately aborts the in-flight stream and any pending tool steps.
+
+### 5. `undo_dispatched_edits` — Instant Atomic Rollback
 Reverts one or more file edits recorded by `dispatch_coding_task` or `dispatch_parallel_tasks` in reverse chronological order.
 - **Arguments**:
   - `undoIds` *(required string[])*: List of `undoId` tokens returned in `dispatch_coding_task` / `dispatch_parallel_tasks` output.
 
-### 5. `ask_custom_model` & `compare_custom_models` — Read-Only Consultation & Multi-Model Review
+### 6. `ask_custom_model` & `compare_custom_models` — Read-Only Consultation & Multi-Model Review
 Use these when no file modification is needed (architecture trade-offs, bug hypothesis generation, security audit, or side-by-side second opinions):
-- `ask_custom_model`: `{ prompt, model?, systemPrompt?, reasoningEffort? }`
-- `compare_custom_models`: `{ prompt, modelIds?, systemPrompt?, reasoningEffort? }`
+- `ask_custom_model`: `{ prompt, model?, workspaceRoot?, systemPrompt?, reasoningEffort? }`
+- `compare_custom_models`: `{ prompt, models?, reasoningEffort? }`
 
 ## Standard Coordinator Workflow
 

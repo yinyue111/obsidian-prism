@@ -13,7 +13,9 @@ import {
 } from './providers-catalog.mjs';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 20000;
-const DEFAULT_CHAT_TIMEOUT_MS = 180000;
+const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 90000;
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45000;
+const DEFAULT_MAX_TOTAL_TIMEOUT_MS = 900000;
 const MAX_IMAGES_PER_MESSAGE = 4;
 const MAX_IMAGE_BASE64_LEN = 3600000; // ~2.6 MB binary
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -24,26 +26,53 @@ const GEMINI_THINK_BUDGETS = { off: 0, low: 2048, medium: 8192, high: 16384, xhi
 function createTimeoutController(timeoutMs, externalSignal = null) {
   const ac = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    ac.abort(new Error(`Request timed out after ${timeoutMs}ms`));
-  }, timeoutMs);
+  const timer = setTimeout(() => { timedOut = true; ac.abort(new Error(`Request timed out after ${timeoutMs}ms`)); }, timeoutMs);
   if (typeof timer.unref === 'function') timer.unref();
-
   const onExternalAbort = () => ac.abort(externalSignal?.reason || new Error('Cancelled'));
   if (externalSignal) {
     if (externalSignal.aborted) onExternalAbort();
     else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-
   return {
     signal: ac.signal,
     isTimedOut: () => timedOut,
     cleanup: () => {
       clearTimeout(timer);
-      if (externalSignal) {
-        try { externalSignal.removeEventListener('abort', onExternalAbort); } catch {}
-      }
+      if (externalSignal) { try { externalSignal.removeEventListener('abort', onExternalAbort); } catch {} }
+    },
+  };
+}
+
+export function createStreamWatchdog({
+  firstByteTimeoutMs = DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  idleTimeoutMs = DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  maxTotalTimeoutMs = DEFAULT_MAX_TOTAL_TIMEOUT_MS,
+  externalSignal = null,
+} = {}) {
+  const ac = new AbortController();
+  let timedOut = false, phase = 'ttft', idleTimer = null;
+  const armIdle = (ms, stageLabel) => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { timedOut = true; ac.abort(new Error(`Stream ${stageLabel} timed out after ${ms}ms without data`)); }, ms);
+    if (typeof idleTimer.unref === 'function') idleTimer.unref();
+  };
+  armIdle(firstByteTimeoutMs, 'first-byte');
+  const totalTimer = setTimeout(() => { timedOut = true; ac.abort(new Error(`Stream exceeded max wall time (${maxTotalTimeoutMs}ms)`)); }, maxTotalTimeoutMs);
+  if (typeof totalTimer.unref === 'function') totalTimer.unref();
+  const onExternalAbort = () => ac.abort(externalSignal?.reason || new Error('Cancelled'));
+  if (externalSignal) {
+    if (externalSignal.aborted) onExternalAbort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  return {
+    signal: ac.signal,
+    touchData: () => { phase = 'streaming'; if (!ac.signal.aborted) armIdle(idleTimeoutMs, 'idle-chunk'); },
+    isTimedOut: () => timedOut,
+    getPhase: () => phase,
+    cleanup: () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(totalTimer);
+      if (externalSignal) { try { externalSignal.removeEventListener('abort', onExternalAbort); } catch {} }
     },
   };
 }
@@ -68,10 +97,7 @@ async function readErrorSnippet(res) {
     const clean = sanitizeSecretText(String(raw || '').trim());
     try {
       const parsed = JSON.parse(clean);
-      const msg =
-        parsed?.error?.message ||
-        parsed?.message ||
-        (typeof parsed?.error === 'string' ? parsed.error : '');
+      const msg = parsed?.error?.message || parsed?.message || (typeof parsed?.error === 'string' ? parsed.error : '');
       if (msg) return sanitizeSecretText(String(msg)).slice(0, 320);
     } catch {}
     return clean.slice(0, 320) || `HTTP ${res.status}`;
@@ -87,9 +113,7 @@ function safeParseJsonArgs(raw) {
   try {
     const parsed = JSON.parse(s);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
+  } catch { return {}; }
 }
 
 function normalizeImagesArray(rawImages) {
@@ -247,9 +271,20 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
     const effectiveMaxTokens = thinkBudget > 0 ? Math.max(maxTokens, thinkBudget + 8000) : maxTokens;
     const bodyObj = { model: modelId, max_tokens: effectiveMaxTokens, messages: chatMsgs, stream: true };
     if (thinkBudget > 0) bodyObj.thinking = { type: 'enabled', budget_tokens: thinkBudget };
-    if (sysParts.length > 0) bodyObj.system = sysParts.join('\n\n');
+    const sysJoined = sysParts.join('\n\n');
+    if (sysJoined) {
+      bodyObj.system =
+        sysJoined.length >= 1024
+          ? [{ type: 'text', text: sysJoined, cache_control: { type: 'ephemeral' } }]
+          : sysJoined;
+    }
     if (hasTools) {
-      bodyObj.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+      const enableToolCache = sysJoined.length >= 1024 || tools.length >= 4;
+      bodyObj.tools = tools.map((t, idx) => {
+        const item = { name: t.name, description: t.description, input_schema: t.parameters };
+        if (enableToolCache && idx === tools.length - 1) item.cache_control = { type: 'ephemeral' };
+        return item;
+      });
     }
     return { endpoint: `${baseUrl}/messages`, bodyObj };
   }
@@ -282,9 +317,11 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
         contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
       }
     }
-    const generationConfig = { maxOutputTokens: maxTokens };
-    if (normEffort && GEMINI_THINK_BUDGETS[normEffort] !== undefined) {
-      generationConfig.thinkingConfig = { thinkingBudget: GEMINI_THINK_BUDGETS[normEffort] };
+    const gemBudget = normEffort && GEMINI_THINK_BUDGETS[normEffort] !== undefined ? GEMINI_THINK_BUDGETS[normEffort] : undefined;
+    const gemMaxTokens = gemBudget && gemBudget > 0 && maxTokens > 512 ? Math.max(maxTokens, gemBudget + 8192) : maxTokens;
+    const generationConfig = { maxOutputTokens: gemMaxTokens };
+    if (gemBudget !== undefined) {
+      generationConfig.thinkingConfig = { thinkingBudget: gemBudget };
     }
     const bodyObj = { contents, generationConfig };
     if (sysParts.length > 0) bodyObj.systemInstruction = { parts: [{ text: sysParts.join('\n\n') }] };
@@ -351,9 +388,15 @@ function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxT
     opts.useMaxCompletionTokens !== undefined
       ? opts.useMaxCompletionTokens
       : /api\.openai\.com/i.test(baseUrl) && /^(?:o[134]|gpt-[56]|codex)/i.test(modelId);
+  let effOaiMaxTokens = maxTokens;
+  if (!isOfficialOpenAiReasoning && maxTokens > 512 && normEffort && normEffort !== 'off') {
+    if (normEffort === 'max') effOaiMaxTokens = Math.max(maxTokens, 64000);
+    else if (normEffort === 'xhigh') effOaiMaxTokens = Math.max(maxTokens, 40960);
+    else if (normEffort === 'high' && /claude/i.test(modelId)) effOaiMaxTokens = Math.max(maxTokens, 24576);
+  }
   const bodyObj = { model: modelId, messages: oaiMsgs, stream: true };
-  if (isOfficialOpenAiReasoning) bodyObj.max_completion_tokens = maxTokens;
-  else bodyObj.max_tokens = maxTokens;
+  if (isOfficialOpenAiReasoning) bodyObj.max_completion_tokens = effOaiMaxTokens;
+  else bodyObj.max_tokens = effOaiMaxTokens;
 
   if (normEffort && normEffort !== 'off') {
     bodyObj.reasoning_effort = normEffort;
@@ -426,10 +469,20 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   };
 
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
-  const tc = createTimeoutController(opts.timeoutMs || DEFAULT_CHAT_TIMEOUT_MS, opts.signal);
+  const explicitTimeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
+  const tc = createStreamWatchdog({
+    firstByteTimeoutMs: explicitTimeoutMs || Number(opts.firstByteTimeoutMs) || DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+    idleTimeoutMs: explicitTimeoutMs
+      ? Math.min(explicitTimeoutMs, DEFAULT_STREAM_IDLE_TIMEOUT_MS)
+      : Number(opts.idleTimeoutMs) || DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    maxTotalTimeoutMs: explicitTimeoutMs || Number(opts.maxTotalTimeoutMs) || DEFAULT_MAX_TOTAL_TIMEOUT_MS,
+    externalSignal: opts.signal,
+  });
   const t0 = Date.now();
   let fullContent = '';
   let fullReasoning = '';
+  let sawTerminal = false;
+  let finishReason = '';
   const toolCallAccum = new Map();
   const thinkingBlockAccum = new Map();
 
@@ -506,12 +559,18 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     }
 
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${await readErrorSnippet(res)}`);
+    tc.touchData();
 
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
     const isJsonNonStream = contentType.includes('application/json') && protocol !== 'ollama';
 
     if (isJsonNonStream) {
       const json = await res.json();
+      tc.touchData();
+      sawTerminal = true;
+      finishReason = String(
+        json?.stop_reason || json?.candidates?.[0]?.finishReason || json?.choices?.[0]?.finish_reason || ''
+      );
       if (protocol === 'anthropic-messages' && Array.isArray(json?.content)) {
         json.content.forEach((blk, idx) => {
           if (blk?.type === 'thinking' && blk.thinking) {
@@ -562,7 +621,12 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         if (!trimmed) return;
         let obj;
         try { obj = JSON.parse(trimmed); } catch { return; }
+        tc.touchData();
         if (obj?.error) throw new Error(sanitizeSecretText(String(obj.error)));
+        if (obj?.done) {
+          sawTerminal = true;
+          finishReason = String(obj.done_reason || 'stop');
+        }
         const msg = obj?.message || {};
         if (msg.thinking) emitDelta({ reasoningDelta: String(msg.thinking) });
         if (msg.content) splitter.push(String(msg.content));
@@ -582,16 +646,27 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         const trimmed = line.trim();
         if (!trimmed || !trimmed.startsWith('data:')) return;
         const dataStr = trimmed.slice(5).trim();
-        if (!dataStr || dataStr === '[DONE]') return;
+        if (!dataStr) return;
+        if (dataStr === '[DONE]') {
+          tc.touchData();
+          sawTerminal = true;
+          return;
+        }
         let obj;
         try { obj = JSON.parse(dataStr); } catch { return; }
+        tc.touchData();
         if (obj?.error) {
           const msg = obj.error?.message || (typeof obj.error === 'string' ? obj.error : 'Stream error');
           throw new Error(sanitizeSecretText(String(msg)));
         }
         if (protocol === 'anthropic-messages') {
           const bIdx = obj?.index ?? 0;
-          if (obj?.type === 'content_block_start') {
+          if (obj?.type === 'message_stop') {
+            sawTerminal = true;
+          } else if (obj?.type === 'message_delta' && obj?.delta?.stop_reason) {
+            finishReason = String(obj.delta.stop_reason);
+            sawTerminal = true;
+          } else if (obj?.type === 'content_block_start') {
             const cb = obj.content_block;
             if (cb?.type === 'tool_use') {
               const hasInitInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0;
@@ -615,6 +690,11 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
             }
           }
         } else if (protocol === 'google-gemini') {
+          const gfr = obj?.candidates?.[0]?.finishReason;
+          if (gfr) {
+            finishReason = String(gfr);
+            sawTerminal = true;
+          }
           const parts = obj?.candidates?.[0]?.content?.parts || [];
           for (const p of parts) {
             if (p?.thought && p.text) emitDelta({ reasoningDelta: String(p.text) });
@@ -628,6 +708,11 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
             }
           }
         } else {
+          const ofr = obj?.choices?.[0]?.finish_reason;
+          if (ofr) {
+            finishReason = String(ofr);
+            sawTerminal = true;
+          }
           const delta = obj?.choices?.[0]?.delta || obj?.choices?.[0]?.message || {};
           const rDelta = delta.reasoning_content || delta.reasoning || '';
           if (rDelta) emitDelta({ reasoningDelta: String(rDelta) });
@@ -659,6 +744,23 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       toolCalls.push(callObj);
     }
 
+    if (!isJsonNonStream && !sawTerminal && !fullContent.trim() && toolCalls.length === 0) {
+      throw new Error(
+        fullReasoning
+          ? 'Upstream stream disconnected prematurely during thinking before emitting response (incomplete SSE EOF)'
+          : 'Upstream stream closed without emitting any response'
+      );
+    }
+
+    let truncatedByLength = false;
+    if (/^(?:length|max_tokens)$/i.test(finishReason) && !fullContent.trim() && fullReasoning.trim() && toolCalls.length === 0) {
+      truncatedByLength = true;
+      emitDelta({
+        contentDelta:
+          '[思考预算耗尽 / Thinking Exhausted max_tokens] 本轮输出 Token 配额已被深度思考全部占用，正文在输出前触达上限（完整思考过程已保留在上方）。建议将思考强度调至 High/XHigh，或追问「请基于上述思考直接输出结论」。',
+      });
+    }
+
     const thinkingBlocks = [];
     for (const blk of thinkingBlockAccum.values()) {
       if (blk.type === 'redacted_thinking' && blk.data) {
@@ -674,6 +776,8 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       reasoning: fullReasoning,
       toolCalls,
       thinkingBlocks,
+      finishReason,
+      truncated: Boolean((!isJsonNonStream && !sawTerminal) || truncatedByLength),
       latencyMs: Math.max(1, Date.now() - t0),
       modelId,
       protocol,

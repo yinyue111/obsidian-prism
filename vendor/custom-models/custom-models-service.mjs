@@ -36,7 +36,14 @@ import {
   discoverLocalMcpServers,
 } from './agy-env.mjs';
 import { runCustomModelAgentLoop } from './agent-loop.mjs';
-import { executeServiceDispatchTask, executeServiceParallelTasks } from './task-dispatch-bridge.mjs';
+import {
+  executeServiceDispatchTask,
+  executeServiceParallelTasks,
+  getServiceDispatchedTask,
+  cancelServiceDispatchedTask,
+  executeServiceAskModel,
+  executeServiceCompareModels,
+} from './task-dispatch-bridge.mjs';
 
 const MAX_CONCURRENT_STREAMS = 6;
 const MAX_IMPORT_JSON_BYTES = 256 * 1024;
@@ -646,6 +653,7 @@ export class CustomModelsService {
         undoManager: this._undoManager,
         waitForApproval: (approvalId, sig) => this._waitForToolApproval(approvalId, sig),
         signal: ac.signal,
+        maxTotalTimeoutMs: input.maxTotalTimeoutMs,
         onChunk,
         fetchImpl: this._fetchImpl,
         dnsLookup: this._dnsLookup,
@@ -673,6 +681,11 @@ export class CustomModelsService {
     this._activeStreams.clear();
     for (const [, p] of this._pendingApprovals.entries()) { clearTimeout(p.timer); p.resolve({ approved: false }); }
     this._pendingApprovals.clear();
+    if (this._dispatchedTasks instanceof Map) {
+      for (const [taskId] of this._dispatchedTasks.entries()) {
+        try { cancelServiceDispatchedTask(this, { taskId }); } catch {}
+      }
+    }
     return { ok: true, cancelled: count };
   }
 
@@ -698,8 +711,12 @@ export class CustomModelsService {
       case 'approve-tool': return this.resolveApproval(payload);
       case 'undo-edit': return this.undoFileEdit(payload);
       case 'undo-batch': return this.undoBatchEdits(payload);
+      case 'ask-model': return await executeServiceAskModel(this, payload);
+      case 'compare-models': return await executeServiceCompareModels(this, payload);
       case 'dispatch-task': return await this.dispatchCodingTask(payload);
       case 'dispatch-parallel': return await this.dispatchParallelTasks(payload);
+      case 'get-dispatched-task': return await getServiceDispatchedTask(this, payload);
+      case 'cancel-dispatched-task': return cancelServiceDispatchedTask(this, payload);
       case 'chat-stream': return await this.streamChat(payload, hooks);
       case 'cancel-chat': return this.cancelStream(payload);
       case 'export-config': return this.exportSanitizedConfig();

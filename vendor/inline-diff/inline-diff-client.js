@@ -54,12 +54,12 @@ const NO_TR_ATTRS = [['translate', 'no'], ['data-no-translate', 'true'], ['data-
 const S_CNT = '[data-testid="diff-line-count"]', S_CHG = '[data-testid="changed-files-card"]', P = 'ag-cs-inline-diff-';
 const ga = (e, k) => e?.getAttribute?.(k), sa = (e, k, v) => e?.setAttribute?.(k, String(v)), ra = (e, k) => e?.removeAttribute?.(k);
 const qs = (e, s) => e?.querySelector?.(s) || null, qa = (e, s) => e?.querySelectorAll?.(s) || [], cl = (e, s) => e?.closest?.(s) || null;
-const isStr = (v) => typeof v === 'string', isFn = (v) => typeof v === 'function', isObj = (v) => Boolean(v && typeof v === 'object'), stopEv = (e) => { e?.preventDefault?.(); e?.stopPropagation?.(); };
+const isStr = (v) => typeof v === 'string', isFn = (v) => typeof v === 'function', isObj = (v) => Boolean(v && typeof v === 'object'), isArr = Array.isArray, stopEv = (e) => { e?.preventDefault?.(); e?.stopPropagation?.(); };
 const tagU = (e) => String(e?.tagName || '').toUpperCase(), isEl = (n) => Boolean(n && (n.nodeType === 1 || (n.nodeType === undefined && isStr(n.tagName))));
 const trunc = (s) => { const v = String(s ?? ''); return v.length > MAX_LINE_CHARS ? v.slice(0, MAX_LINE_CHARS - 1) + '…' : v; };
 
 function markNoTrOwned(el) {
-if (el && typeof el.setAttribute === 'function') {
+if (isFn(el?.setAttribute)) {
 for (let i = 0; i < NO_TR_ATTRS.length; i++) el.setAttribute(NO_TR_ATTRS[i][0], NO_TR_ATTRS[i][1]);
 el.setAttribute('data-ag-owned', '1');
 }
@@ -72,7 +72,7 @@ return parts.length ? parts[parts.length - 1] : '';
 }
 
 function isLikelyUnifiedDiff(raw) {
-if (typeof raw !== 'string') return false;
+if (!isStr(raw)) return false;
 const s = raw.trim();
 if (s.length < 4 || s.length > MAX_BYTES) return false;
 if (/^@@\s+-\d+/m.test(s) || /^diff --git /m.test(s) || /^---\s+\S+\r?\n\+\+\+\s+\S+/m.test(s)) return true;
@@ -84,24 +84,24 @@ function parseUnifiedDiffLines(rawText, maxLines = MAX_CLIENT_LINES) {
 const raw = String(rawText || '');
 if (raw.length > MAX_BYTES) return [];
 const ls = raw.replace(/\r\n/g, '\n').split('\n'), out = [];
-let oldLn = 1, newLn = 1;
+let oL = 1, nL = 1;
 for (let i = 0; i < ls.length && out.length < maxLines; i++) {
 const l = ls[i];
 if (/^(?:diff --git|index |--- |\+\+\+ |\\ No newline)/.test(l)) continue;
 const hm = l.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@(.*)$/);
-if (hm) { oldLn = Number(hm[1]) || 1; newLn = Number(hm[2]) || 1; out.push({ kind: 'hunk', ln: '', sign: '@@', text: trunc(l) }); continue; }
-if (l[0] === '+') out.push({ kind: 'add', ln: String(newLn++), sign: '+', text: trunc(l.slice(1)) });
-else if (l[0] === '-') out.push({ kind: 'del', ln: String(oldLn++), sign: '-', text: trunc(l.slice(1)) });
-else if (l.length || out.length) { out.push({ kind: 'ctx', ln: String(newLn++), sign: ' ', text: trunc(l[0] === ' ' ? l.slice(1) : l) }); oldLn++; }
+if (hm) { oL = Number(hm[1]) || 1; nL = Number(hm[2]) || 1; out.push({ kind: 'hunk', ln: '', sign: '@@', text: trunc(l) }); continue; }
+if (l[0] === '+') out.push({ kind: 'add', ln: String(nL++), sign: '+', text: trunc(l.slice(1)) });
+else if (l[0] === '-') out.push({ kind: 'del', ln: String(oL++), sign: '-', text: trunc(l.slice(1)) });
+else if (l.length || out.length) { out.push({ kind: 'ctx', ln: String(nL++), sign: ' ', text: trunc(l[0] === ' ' ? l.slice(1) : l) }); oL++; }
 }
 return out;
 }
 
-function splitDiffLines(str) {
-if (!str) return [];
-const arr = str.replace(/\r\n/g, '\n').split('\n');
-if (arr.length > 1 && arr[arr.length - 1] === '') arr.pop();
-return arr;
+function splitDiffLines(s) {
+if (!s) return [];
+const a = s.replace(/\r\n/g, '\n').split('\n');
+if (a.length > 1 && a[a.length - 1] === '') a.pop();
+return a;
 }
 
 function buildNewFileLines(rawText, maxLines = MAX_CLIENT_LINES) {
@@ -122,7 +122,7 @@ let saI = a.length - 1, sbI = b.length - 1;
 while (saI >= p && sbI >= p && a[saI] === b[sbI]) { saI--; sbI--; }
 const m = saI >= p ? saI - p + 1 : 0, n = sbI >= p ? sbI - p + 1 : 0;
 if (!m && !n) return [];
-const push = (kind, ln, sign, text) => { if (out.length < maxLines) out.push({ kind, ln: String(ln), sign, text: trunc(text) }); };
+const push = (k, ln, sg, tx) => { if (out.length < maxLines) out.push({ kind: k, ln: String(ln), sign: sg, text: trunc(tx) }); };
 if (m > 0 && n > 0 && m * n <= 160000) {
 const cols = n + 1, dp = new Int32Array((m + 1) * cols);
 for (let i = m - 1; i >= 0; i--) {
@@ -164,7 +164,7 @@ function normLines(arr, maxLines = MAX_CLIENT_LINES) {
 const out = [];
 for (let i = 0; i < arr.length && out.length < maxLines; i++) {
 const it = arr[i];
-if (!it || typeof it !== 'object') continue;
+if (!isObj(it)) continue;
 const rk = String(it.kind || it.type || '').toLowerCase();
 const kind = /^(?:add|added|insert|insertion)$/.test(rk) ? 'add' : /^(?:del|deleted|remove|removed|deletion)$/.test(rk) ? 'del' : /^(?:hunk|header)$/.test(rk) ? 'hunk' : 'ctx';
 out.push({ kind, ln: String(it.ln ?? it.lineNumber ?? it.newLine ?? it.oldLine ?? ''), sign: String(it.sign ?? (kind === 'add' ? '+' : kind === 'del' ? '-' : kind === 'hunk' ? '@@' : ' ')), text: trunc(it.text ?? it.content ?? it.value ?? it.line ?? '') });
@@ -176,16 +176,16 @@ function parseHunks(hunks, maxLines = MAX_CLIENT_LINES) {
 const out = [];
 for (let i = 0; i < hunks.length && out.length < maxLines; i++) {
 const h = hunks[i];
-if (!h || typeof h !== 'object' || !Array.isArray(h.lines)) continue;
+if (!isObj(h) || !isArr(h.lines)) continue;
 let oLn = Number(h.oldStart ?? h.oldLineStart ?? 1) || 1, nLn = Number(h.newStart ?? h.newLineStart ?? oLn) || 1;
 if (out.length > 0 || h.header) out.push({ kind: 'hunk', ln: '', sign: '@@', text: trunc(h.header || `@@ -${oLn} +${nLn} @@`) });
 for (let j = 0; j < h.lines.length && out.length < maxLines; j++) {
 const ln = h.lines[j];
-if (typeof ln === 'string') {
+if (isStr(ln)) {
 if (ln[0] === '+') out.push({ kind: 'add', ln: String(nLn++), sign: '+', text: trunc(ln.slice(1)) });
 else if (ln[0] === '-') out.push({ kind: 'del', ln: String(oLn++), sign: '-', text: trunc(ln.slice(1)) });
 else { out.push({ kind: 'ctx', ln: String(nLn++), sign: ' ', text: trunc(ln[0] === ' ' ? ln.slice(1) : ln) }); oLn++; }
-} else if (ln && typeof ln === 'object') { const nm = normLines([ln], 1); if (nm.length) out.push(nm[0]); }
+} else if (isObj(ln)) { const nm = normLines([ln], 1); if (nm.length) out.push(nm[0]); }
 }
 }
 return out;
@@ -213,7 +213,7 @@ if (built.length) return built;
 return [];
 }
 function extractChunks(chunks, maxLines = MAX_CLIENT_LINES) {
-if (!Array.isArray(chunks) || !chunks.length) return [];
+if (!isArr(chunks) || !chunks.length) return [];
 const out = [];
 for (let i = 0; i < chunks.length && out.length < maxLines; i++) {
 const ch = chunks[i];
@@ -232,10 +232,10 @@ if (!isObj(rootObj)) return;
 const q = [{ obj: rootObj, d: 0 }];
 while (q.length && st.nodes < 220) {
 const { obj, d } = q.shift();
-if (!isObj(obj) || st.visited.has(obj) || obj.nodeType === 1 || obj.nodeType === 9 || typeof obj.addEventListener === 'function') continue;
+if (!isObj(obj) || st.visited.has(obj) || obj.nodeType === 1 || obj.nodeType === 9 || isFn(obj.addEventListener)) continue;
 st.visited.add(obj); st.nodes++;
-let hasOwnPath = false;
-for (let i = 0; i < URI_KEYS.length; i++) { const v = obj[URI_KEYS[i]]; if (isPathStr(v)) { hasOwnPath = true; if (!st.uri) { st.uri = v.trim(); if (!st.fileName) st.fileName = basenameFromUri(st.uri); } break; } }
+let ownP = false;
+for (let i = 0; i < URI_KEYS.length; i++) { const v = obj[URI_KEYS[i]]; if (isPathStr(v)) { ownP = true; if (!st.uri) { st.uri = v.trim(); if (!st.fileName) st.fileName = basenameFromUri(st.uri); } break; } }
 if (!st.fileName && isPathStr(obj.file)) st.fileName = basenameFromUri(obj.file);
 if (!st.stepCtx && isObj(obj.diffContext)) st.stepCtx = obj.diffContext;
 if (CREATED_TOOL_RE.test(String(obj.toolName || obj.tool || obj.name || '')) || obj.isCreated === true || obj.isNewFile === true || obj.newFile === true) st.isCreated = true;
@@ -246,16 +246,16 @@ if (!st.additions && Number.isFinite(a) && a > 0) st.additions = Math.trunc(a);
 if (!st.deletions && Number.isFinite(dl) && dl > 0) st.deletions = Math.trunc(dl);
 }
 if (!st.lines.length) for (let i = 0; i < DIFF_STR_KEYS.length; i++) { const dv = obj[DIFF_STR_KEYS[i]]; if (isStr(dv) && isLikelyUnifiedDiff(dv)) { const ps = parseUnifiedDiffLines(dv, MAX_CLIENT_LINES); if (ps.length) { st.lines = ps; break; } } }
-if (!st.lines.length && Array.isArray(obj.hunks) && obj.hunks.length) st.lines = parseHunks(obj.hunks, MAX_CLIENT_LINES);
-if (!st.lines.length) for (let i = 0; i < CHUNK_KEYS.length; i++) if (Array.isArray(obj[CHUNK_KEYS[i]]) && obj[CHUNK_KEYS[i]].length) { const ex = extractChunks(obj[CHUNK_KEYS[i]], MAX_CLIENT_LINES); if (ex.length) { st.lines = ex; break; } }
+if (!st.lines.length && isArr(obj.hunks) && obj.hunks.length) st.lines = parseHunks(obj.hunks, MAX_CLIENT_LINES);
+if (!st.lines.length) for (let i = 0; i < CHUNK_KEYS.length; i++) if (isArr(obj[CHUNK_KEYS[i]]) && obj[CHUNK_KEYS[i]].length) { const ex = extractChunks(obj[CHUNK_KEYS[i]], MAX_CLIENT_LINES); if (ex.length) { st.lines = ex; break; } }
 if (!st.lines.length) { const pl = extractPair(obj, MAX_CLIENT_LINES); if (pl.length) st.lines = pl; }
-if (!st.lines.length && !st.writeLines.length && !obj.Append && (hasOwnPath || st.isCreated) && !PAIR_KEYS.some((p) => isStr(obj[p[0]]) && obj[p[0]].length > 0)) {
+if (!st.lines.length && !st.writeLines.length && !obj.Append && (ownP || st.isCreated) && !PAIR_KEYS.some((p) => isStr(obj[p[0]]) && obj[p[0]].length > 0)) {
 const expC = isStr(obj.Content) ? obj.Content : isStr(obj.CodeContent) ? obj.CodeContent : '', cv = expC || (st.isCreated && isStr(obj.content) ? obj.content : '');
-if (cv && cv.length <= MAX_BYTES) { const built = buildNewFileLines(cv, MAX_CLIENT_LINES); if (built.lines.length) { st.writeLines = built.lines; st.writeTotal = built.total; if (expC) st.isCreated = true; } }
+if (cv && cv.length <= MAX_BYTES) { const b = buildNewFileLines(cv, MAX_CLIENT_LINES); if (b.lines.length) { st.writeLines = b.lines; st.writeTotal = b.total; if (expC) st.isCreated = true; } }
 }
 if (st.lines.length && st.uri) return;
 if (d >= 8) continue;
-if (Array.isArray(obj)) { for (let i = 0; i < Math.min(obj.length, 12); i++) if (isObj(obj[i])) q.push({ obj: obj[i], d: d + 1 }); }
+if (isArr(obj)) { for (let i = 0; i < Math.min(obj.length, 12); i++) if (isObj(obj[i])) q.push({ obj: obj[i], d: d + 1 }); }
 else {
 const seenK = new Set();
 for (let i = 0; i < PRIO_KEYS.length; i++) { const k = PRIO_KEYS[i]; if (isObj(obj[k])) { seenK.add(k); q.push({ obj: obj[k], d: d + 1 }); } }
@@ -279,7 +279,7 @@ if (!fileName && uri) fileName = basenameFromUri(uri);
 if (typeof p.additions === 'number') additions = p.additions;
 if (typeof p.deletions === 'number') deletions = p.deletions;
 if (p.isCreated === true || p.isNewFile === true) isCreated = true;
-lines = Array.isArray(p.lines) ? normLines(p.lines, MAX_CLIENT_LINES) : (isStr(p.unified) || isStr(p.unifiedDiff)) ? parseUnifiedDiffLines(p.unified || p.unifiedDiff, MAX_CLIENT_LINES) : extractPair(p, MAX_CLIENT_LINES);
+lines = isArr(p.lines) ? normLines(p.lines, MAX_CLIENT_LINES) : (isStr(p.unified) || isStr(p.unifiedDiff)) ? parseUnifiedDiffLines(p.unified || p.unifiedDiff, MAX_CLIENT_LINES) : extractPair(p, MAX_CLIENT_LINES);
 if (lines.length) source = 'step-patch';
 }
 } catch {}
@@ -287,7 +287,7 @@ if (lines.length) source = 'step-patch';
 if ((!lines.length || !uri) && (badgeEl || rowEl)) {
 try {
 const st = { uri, fileName, additions, deletions, lines, writeLines: [], writeTotal: 0, isCreated, stepCtx: null, visited: new WeakSet(), nodes: 0 };
-const scanNode = (el, maxUp) => {
+const scanN = (el, maxUp) => {
 if (!el) return;
 const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
 for (let d = 0, f = fk ? el[fk] : null; d < maxUp && f; d++, f = f.return) {
@@ -296,15 +296,15 @@ if (!st.lines.length && isObj(f.memoizedState)) for (let hs = 0, h = f.memoizedS
 if (st.lines.length && st.uri) break;
 }
 };
-scanNode(badgeEl, 28);
-if (!st.lines.length || !st.uri) scanNode(rowEl, 16);
+scanN(badgeEl, 28);
+if (!st.lines.length || !st.uri) scanN(rowEl, 16);
 uri = st.uri || uri; fileName = st.fileName || fileName; additions = st.additions || additions; deletions = st.deletions || deletions;
 isCreated = Boolean(isCreated || st.isCreated); writeLines = st.writeLines; writeTotal = st.writeTotal;
 if (st.lines.length) { lines = st.lines; source = 'step-patch'; }
-const W = winRef || (typeof window !== 'undefined' ? window : G);
-if (!lines.length && typeof W?.__agPrismResolveInlineDiff === 'function') {
-const ext = W.__agPrismResolveInlineDiff({ uri, fileName, additions, deletions, diffContext: st.stepCtx, badgeEl, rowEl });
-lines = Array.isArray(ext?.lines) ? normLines(ext.lines, MAX_CLIENT_LINES) : isStr(ext?.unified) ? parseUnifiedDiffLines(ext.unified, MAX_CLIENT_LINES) : [];
+const W2 = winRef || (typeof window !== 'undefined' ? window : G);
+if (!lines.length && isFn(W2?.__agPrismResolveInlineDiff)) {
+const ext = W2.__agPrismResolveInlineDiff({ uri, fileName, additions, deletions, diffContext: st.stepCtx, badgeEl, rowEl });
+lines = isArr(ext?.lines) ? normLines(ext.lines, MAX_CLIENT_LINES) : isStr(ext?.unified) ? parseUnifiedDiffLines(ext.unified, MAX_CLIENT_LINES) : [];
 if (lines.length) source = 'step-patch';
 }
 } catch {}
@@ -334,20 +334,18 @@ inlineDiffLargeExpandBtn:{'zh-CN':'⋯ 大文件仅节选关键片段 · 点击�
 inlineDiffExpandAll:{'zh-CN':'展开全部（剩余 {n} 行）','zh-TW':'展開全部（剩餘 {n} 行）',en:'Expand all ({n} more lines)',ja:'すべて展開（残り {n} 行）',ko:'전체 펼치기 ({n}줄 더 있음)',es:'Expandir todo ({n} líneas más)',fr:'Tout déplier ({n} lignes de plus)',de:'Alle ausklappen ({n} weitere Zeilen)',tr:'Tümünü genişlet ({n} satır daha)'},
 inlineDiffExpandAllPlain:{'zh-CN':'展开全部','zh-TW':'展開全部',en:'Expand all',ja:'すべて展開',ko:'전체 펼치기',es:'Expandir todo',fr:'Tout déplier',de:'Alle ausklappen',tr:'Tümünü genişlet'},
 inlineDiffCumulativeNotice:{'zh-CN':'工作区累计改动 (+{a} -{d}) · 单步精确对比请点右上角在侧栏打开','zh-TW':'工作區累計改動 (+{a} -{d}) · 單步精確對比請點右上角在側欄開啟',en:'Working-tree cumulative diff (+{a} -{d}) · click top-right to view exact step diff in Sidebar',ja:'作業ツリーの累積差分 (+{a} -{d}) · 単一ステップの正確な差分は右上からサイドバーで開けます',ko:'작업 트리 누적 변경 (+{a} -{d}) · 단계별 정확한 차이는 우측 상단에서 사이드바로 여세요',es:'Diff acumulado del árbol (+{a} -{d}) · haz clic arriba a la derecha para ver el paso exacto',fr:'Diff cumulé de l’espace (+{a} -{d}) · cliquez en haut à droite pour le diff exact',de:'Kumulierter Arbeitsbaum-Diff (+{a} -{d}) · oben rechts für exakten Schritt-Diff öffnen',tr:'Çalışma ağacı toplam diff’i (+{a} -{d}) · tam adım farkı için sağ üstten kenar çubuğunda açın'},
+inlineDiffCopilot:{'zh-CN':'副驾驶审查','zh-TW':'副駕駛審查',en:'Review in Copilot',ja:'Copilotでレビュー',ko:'Copilot 리뷰',es:'Revisar en Copilot',fr:'Examiner via Copilot',de:'In Copilot prüfen',tr:'Copilot’ta incele'},
 };
 
-function createInlineDiffClient(options = {}) {
-const doc = options.doc || options.document || (typeof document !== 'undefined' ? document : null);
-const win = options.win || options.window || (typeof window !== 'undefined' ? window : G);
-let cfg = options.config && typeof options.config === 'object' ? { ...options.config } : {};
-const extGetCfg = isFn(options.getConfig) ? options.getConfig : null;
-const getCfg = () => { const e = extGetCfg ? extGetCfg() : null; return isObj(e) ? { ...cfg, ...e } : cfg; };
+function createInlineDiffClient(opts = {}) {
+const doc = opts.doc || opts.document || (typeof document !== 'undefined' ? document : null);
+const win = opts.win || opts.window || (typeof window !== 'undefined' ? window : G);
+let cfg = isObj(opts.config) ? { ...opts.config } : {};
+const extCfg = isFn(opts.getConfig) ? opts.getConfig : null;
+const getCfg = () => { const e = extCfg ? extCfg() : null; return isObj(e) ? { ...cfg, ...e } : cfg; };
 
-const baseGetLang = isFn(options.getLang) ? options.getLang : null;
-const baseT = isFn(options.t) ? options.t : null;
-const baseMut = isFn(options.runGuardedMut) ? options.runGuardedMut : null;
-const baseSetA = isFn(options.setAttrIfChanged) ? options.setAttrIfChanged : null;
-let hookGetLang = baseGetLang, hookT = baseT, hookMut = baseMut, hookSetA = baseSetA;
+const baseGL = isFn(opts.getLang) ? opts.getLang : null, baseT = isFn(opts.t) ? opts.t : null, baseMut = isFn(opts.runGuardedMut) ? opts.runGuardedMut : null, baseSA = isFn(opts.setAttrIfChanged) ? opts.setAttrIfChanged : null;
+let hookGetLang = baseGL, hookT = baseT, hookMut = baseMut, hookSetA = baseSA;
 
 const normLang = (raw) => {
 let v = String(raw || '').trim();
@@ -368,11 +366,11 @@ return 'en';
 const getLang = () => {
 if (isFn(hookGetLang)) { try { const v = String(hookGetLang() || '').trim(); if (v && v !== 'auto') return normLang(v); } catch {} }
 const clg = String(cfg.language || cfg.lang || '').trim();
-return clg && clg !== 'auto' ? normLang(clg) : normLang(String(doc?.documentElement?.getAttribute?.('data-ag-cs-lang') || '').trim());
+return clg && clg !== 'auto' ? normLang(clg) : normLang(String(ga(doc?.documentElement, 'data-ag-cs-lang') || '').trim());
 };
 const mut = (fn) => (isFn(hookMut) ? hookMut(fn) : fn());
 const setA = (el, n, v) => (isFn(hookSetA) ? hookSetA(el, n, v) : (el && ga(el, n) !== v && sa(el, n, v)));
-const extDead = isFn(options.isDestroyed) ? options.isDestroyed : () => false;
+const extDead = isFn(opts.isDestroyed) ? opts.isDestroyed : () => false;
 let dead = false;
 const isDead = () => dead || extDead();
 
@@ -382,33 +380,34 @@ const stats = { inlineDiffToggleCount: 0 };
 const mk = (t, c, x, ...ks) => { const e = doc.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; for (const k of ks) if (k) e.appendChild(k); return e; };
 
 function getUiText(key, fb) {
-if (typeof hookT === 'function') { try { const v = hookT(key); if (typeof v === 'string' && v && v !== key) return v; } catch {} }
+if (isFn(hookT)) { try { const v = hookT(key); if (isStr(v) && v && v !== key) return v; } catch {} }
 const lang = getLang();
-try { const ui = (win?.__agCsLocales || G.__agCsLocales)?.getUiStrings?.(lang); if (ui && typeof ui[key] === 'string' && ui[key]) return ui[key]; } catch {}
+try { const ui = (win?.__agCsLocales || G.__agCsLocales)?.getUiStrings?.(lang); if (ui && isStr(ui[key]) && ui[key]) return ui[key]; } catch {}
 const row = DIFF_FALLBACK[key];
 return (row && (row[lang] || row.en)) || fb || key;
 }
 
 function mkSvg(kind, size = 14) {
 const NS = 'http://www.w3.org/2000/svg';
-if (!doc || typeof doc.createElementNS !== 'function') { const sp = doc.createElement('span'); sp.setAttribute('aria-hidden', 'true'); return sp; }
+if (!isFn(doc?.createElementNS)) { const sp = doc.createElement('span'); sp.setAttribute('aria-hidden', 'true'); return sp; }
 const svg = doc.createElementNS(NS, 'svg');
 for (const [k, v] of [['width', size], ['height', size], ['viewBox', '0 0 24 24'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.6'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) svg.setAttribute(k, String(v));
 const add = (tag, attrs) => { const n = doc.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); svg.appendChild(n); };
 if (kind === 'external') { add('path', { d: 'M15 3h6v6' }); add('path', { d: 'M10 14L21 3' }); add('path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }); }
 else if (kind === 'close') { add('path', { d: 'M18 6L6 18' }); add('path', { d: 'M6 6l12 12' }); }
 else if (kind === 'chevDown') add('polyline', { points: '6 9 12 15 18 9' });
+else if (kind === 'copilot') add('path', { d: 'M12 2.5l2.3 6.2 6.2 2.3-6.2 2.3L12 19.5l-2.3-6.2L3.5 11l6.2-2.3z' });
 else if (kind === 'moreDots') for (const cx of ['6', '12', '18']) add('circle', { cx, cy: '12', r: '1.2', fill: 'currentColor', stroke: 'none' });
 return svg;
 }
 
 function ensureStyle() {
-if (isDead() || !doc || typeof doc.createElement !== 'function') return null;
-if (styleEl && styleEl.isConnected !== false && (typeof doc.getElementById !== 'function' || doc.getElementById(INLINE_DIFF_STYLE_ID) === styleEl)) return styleEl;
-const ex = typeof doc.getElementById === 'function' ? doc.getElementById(INLINE_DIFF_STYLE_ID) : null;
+if (isDead() || !isFn(doc?.createElement)) return null;
+if (styleEl && styleEl.isConnected !== false && (!isFn(doc.getElementById) || doc.getElementById(INLINE_DIFF_STYLE_ID) === styleEl)) return styleEl;
+const ex = isFn(doc.getElementById) ? doc.getElementById(INLINE_DIFF_STYLE_ID) : null;
 if (ex) { if (ex.textContent !== INLINE_DIFF_CSS) mut(() => { ex.textContent = INLINE_DIFF_CSS; }); markNoTrOwned(ex); return (styleEl = ex); }
 const tgt = doc.head || doc.documentElement || doc.body;
-if (!tgt || typeof tgt.appendChild !== 'function') return null;
+if (!isFn(tgt?.appendChild)) return null;
 let cr = null;
 mut(() => { cr = doc.createElement('style'); cr.id = INLINE_DIFF_STYLE_ID; markNoTrOwned(cr); cr.textContent = INLINE_DIFF_CSS; tgt.appendChild(cr); });
 return (styleEl = cr);
@@ -423,12 +422,12 @@ try { e.resolve(resp || null); } catch {}
 }
 if (win) { try { win.__agPrismInlineDiffResolve = onResolve; } catch {} }
 
-const rowDispCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+const rowDispCache = isFn(WeakMap) ? new WeakMap() : null;
 function findHostRow(badgeEl) {
 if (!badgeEl) return null;
 const exp = cl(badgeEl, '[data-testid="tool-call-row"], [data-ag-tool-row="1"]');
 if (exp) return exp;
-let cur = badgeEl, spanHost = null;
+let cur = badgeEl, spanH = null;
 const cands = [];
 for (let i = 0; i < 16 && cur?.parentElement; i++, cur = cur.parentElement) {
 const p = cur.parentElement;
@@ -439,16 +438,16 @@ const pt = tagU(p);
 if (pt === 'SPAN' || pt === 'BUTTON' || pt === 'A') continue;
 let isCol = rowDispCache?.get(p);
 if (isCol === undefined) {
-  if (p.classList?.contains?.('flex-col') || p.classList?.contains?.('block') || p.classList?.contains?.('grid')) isCol = true;
-  else {
-    let disp = '', dir = '';
-    try { const cs = win?.getComputedStyle?.(p); if (cs) { disp = String(cs.display || cs.getPropertyValue?.('display') || '').toLowerCase(); dir = String(cs.flexDirection || cs.getPropertyValue?.('flex-direction') || '').toLowerCase(); } } catch {}
-    isCol = disp ? (disp === 'flex' && dir === 'column') || disp === 'block' || disp === 'grid' : false;
-  }
-  rowDispCache?.set(p, isCol);
+if (p.classList?.contains?.('flex-col') || p.classList?.contains?.('block') || p.classList?.contains?.('grid')) isCol = true;
+else {
+let dp = '', dr = '';
+try { const cs = win?.getComputedStyle?.(p); if (cs) { dp = String(cs.display || cs.getPropertyValue?.('display') || '').toLowerCase(); dr = String(cs.flexDirection || cs.getPropertyValue?.('flex-direction') || '').toLowerCase(); } } catch {}
+isCol = dp ? (dp === 'flex' && dr === 'column') || dp === 'block' || dp === 'grid' : false;
+}
+rowDispCache?.set(p, isCol);
 }
 if (!isCol) continue;
-if (tagU(cur) === 'SPAN') { if (!spanHost) spanHost = cur; continue; }
+if (tagU(cur) === 'SPAN') { if (!spanH) spanH = cur; continue; }
 cands.push(cur);
 }
 if (cands.length) {
@@ -459,11 +458,11 @@ if (w > bw || (w === bw && (Boolean(c.classList?.contains?.('w-full')) || i > 0)
 }
 return bw === 0 ? cands.find((c) => c.classList?.contains?.('w-full')) || best : best;
 }
-return spanHost || cl(badgeEl, 'button, [role="button"]') || badgeEl.parentElement || null;
+return spanH || cl(badgeEl, 'button, [role="button"]') || badgeEl.parentElement || null;
 }
 
 function requestDaemon(uri, hints, expand = false) {
-if (isDead() || !uri || typeof win?.__agPrismInlineDiffCall !== 'function') return null;
+if (isDead() || !uri || !isFn(win?.__agPrismInlineDiffCall)) return null;
 const isCr = Boolean(hints?.isCreated), expFlag = Boolean(expand);
 const key = `${uri}|${Number(hints?.additions) || 0}:${Number(hints?.deletions) || 0}|${isCr ? 1 : 0}|${expFlag ? 1 : 0}`, hit = cache.get(key);
 if (hit) { if (Date.now() - hit.at <= (hit.ttl || CACHE_TTL)) return { reqId: reqSeq++, cached: hit.resp, promise: Promise.resolve(hit.resp) }; cache.delete(key); }
@@ -480,7 +479,7 @@ const timer = setTimeout(() => { if (!pending.delete(reqId)) return; inflight.de
 pending.set(reqId, {
 resolve: (resp) => {
 inflight.delete(key);
-if (resp && typeof resp === 'object') {
+if (isObj(resp)) {
 const neg = (!resp.ok && DET_ERR_RE.test(String(resp.error || resp.reason || ''))) || (resp.ok && resp.mode === 'binary');
 if (resp.ok || neg) {
 while (cache.size >= CACHE_MAX) { const ok = cache.keys().next().value; if (ok === undefined) break; cache.delete(ok); }
@@ -501,38 +500,45 @@ if (inflight.size < 16) inflight.set(key, promise);
 return { reqId, promise };
 }
 
-function createFloatActs(onOpenSb, onCollapse) {
+const getCm = () => { const c = win?.__agPrismCustomModels || G.__agPrismCustomModels; return isFn(c?.openWithContext) ? c : null; };
+function sendDiffToCopilot(payload, linesArr) {
+const cm = getCm(); if (!cm) return false;
+const ls = (linesArr?.length ? linesArr : payload.lines) || [];
+const body = ls.slice(0, 160).map((r) => (r.kind === 'hunk' ? r.text || '@@' : `${r.sign || ' '}${r.text || ''}`)).join('\n');
+return cm.openWithContext({ quote: `File: ${payload.uri || payload.fileName} (+${payload.additions || 0}/-${payload.deletions || 0})${body ? `\n\`\`\`diff\n${body}\n\`\`\`` : ''}` });
+}
+function createFloatActs(onOpenSb, onCollapse, onCopilot) {
 const mkBtn = (act, ic, lbl, fn) => { const b = mk('button', P + 'act-btn', null, mkSvg(ic, 12)); b.type = 'button'; sa(b, 'data-ag-diff-act', act); sa(b, 'title', lbl); sa(b, 'aria-label', lbl); b.addEventListener('click', (ev) => { stopEv(ev); fn(); }); return b; };
-return mk('div', P + 'float-acts', null, mkBtn('sidebar', 'external', getUiText('inlineDiffOpenSidebar'), onOpenSb), mkBtn('collapse', 'close', getUiText('inlineDiffCollapse'), onCollapse));
+return mk('div', P + 'float-acts', null, getCm() && onCopilot ? mkBtn('copilot', 'copilot', getUiText('inlineDiffCopilot'), onCopilot) : null, mkBtn('sidebar', 'external', getUiText('inlineDiffOpenSidebar'), onOpenSb), mkBtn('collapse', 'close', getUiText('inlineDiffCollapse'), onCollapse));
 }
 function renderBody(bodyEl, lines, stateKind, metaMode, totalStats, opts = null) {
 if (!doc || !bodyEl) return;
 while (bodyEl.firstChild) bodyEl.removeChild(bodyEl.firstChild);
-if (Array.isArray(lines) && lines.length > 0) {
+if (isArr(lines) && lines.length) {
 if (metaMode === 'snapshot') bodyEl.appendChild(mk('div', P + 'note', getUiText('inlineDiffSnapshotNotice')));
 else if (metaMode === 'git-diff' && totalStats?.cumulativeDiff === true) bodyEl.appendChild(mk('div', P + 'note', getUiText('inlineDiffCumulativeNotice').replace('{a}', String(Number(totalStats.additions) || 0)).replace('{d}', String(Number(totalStats.deletions) || 0))));
-const allRows = []; let seen = false, gap = false, gapTitle = '';
+const all = []; let seen = false, gap = false, gapT = '';
 for (let i = 0; i < Math.min(lines.length, MAX_CLIENT_LINES); i++) {
 const r = lines[i]; if (!isObj(r)) continue;
 const kind = r.kind === 'add' || r.kind === 'del' || r.kind === 'hunk' ? r.kind : 'ctx';
-if (kind === 'hunk') { if (seen) { gap = true; gapTitle = String(r.text || ''); } continue; }
-if (gap) { gap = false; allRows.push({ kind: 'hunk', ln: '⋯', sign: '', text: gapTitle }); gapTitle = ''; }
-seen = true; allRows.push({ kind, ln: String(r.ln ?? ''), sign: String(r.sign ?? (kind === 'add' ? '+' : kind === 'del' ? '-' : ' ')), text: trunc(r.text ?? '') });
+if (kind === 'hunk') { if (seen) { gap = true; gapT = String(r.text || ''); } continue; }
+if (gap) { gap = false; all.push({ kind: 'hunk', ln: '⋯', sign: '', text: gapT }); gapT = ''; }
+seen = true; all.push({ kind, ln: String(r.ln ?? ''), sign: String(r.sign ?? (kind === 'add' ? '+' : kind === 'del' ? '-' : ' ')), text: trunc(r.text ?? '') });
 }
-const expanded = Boolean(opts?.expanded), onExpandAll = opts?.onExpandAll, onOpenSb = opts?.onOpenSb, rows = allRows.length > (expanded ? MAX_CLIENT_LINES : PREVIEW_LIMIT) ? allRows.slice(0, expanded ? MAX_CLIENT_LINES : PREVIEW_LIMIT) : allRows, llbl = getUiText('inlineDiffLongLinesTag', 'long line');
+const exp = Boolean(opts?.expanded), onEx = opts?.onExpandAll, onSb = opts?.onOpenSb, lim = exp ? MAX_CLIENT_LINES : PREVIEW_LIMIT, rows = all.length > lim ? all.slice(0, lim) : all, llbl = getUiText('inlineDiffLongLinesTag', 'long line');
 for (let i = 0; i < rows.length; i++) {
 const r = rows[i];
 if (r.kind === 'hunk') { const hl = mk('div', P + 'line is-hunk', null, mk('span', P + 'ln', '⋯'), mk('span', P + 'gap-rule')); if (r.text) sa(hl, 'title', r.text); bodyEl.appendChild(hl); continue; }
-const chg = r.kind === 'add' || r.kind === 'del', pSame = chg && i > 0 && rows[i - 1].kind === r.kind, nSame = chg && i + 1 < rows.length && rows[i + 1].kind === r.kind;
-const gc = chg && (pSame || nSame) ? (!pSame ? ' is-grp-start' : !nSame ? ' is-grp-end' : ' is-grp-mid') : '';
-bodyEl.appendChild(mk('div', `${P}line is-${r.kind}${gc}`, null, mk('span', P + 'ln', r.ln), mk('span', pSame ? P + 'sign is-cont' : P + 'sign', pSame ? '┆' : r.sign), mk('span', P + 'code', r.text), r.text.endsWith('…') ? mk('span', P + 'wrap-tag', llbl) : null));
+const chg = r.kind === 'add' || r.kind === 'del', pS = chg && i > 0 && rows[i - 1].kind === r.kind, nS = chg && i + 1 < rows.length && rows[i + 1].kind === r.kind;
+const gc = chg && (pS || nS) ? (!pS ? ' is-grp-start' : !nS ? ' is-grp-end' : ' is-grp-mid') : '';
+bodyEl.appendChild(mk('div', `${P}line is-${r.kind}${gc}`, null, mk('span', P + 'ln', r.ln), mk('span', pS ? P + 'sign is-cont' : P + 'sign', pS ? '┆' : r.sign), mk('span', P + 'code', r.text), r.text.endsWith('…') ? mk('span', P + 'wrap-tag', llbl) : null));
 }
 const mkMore = (act, lbl, fn) => { const b = mk('button', P + 'more-bar', lbl); b.type = 'button'; sa(b, 'data-ag-diff-act', act); b.addEventListener('click', (ev) => { stopEv(ev); fn(b); }); bodyEl.appendChild(b); };
-if (!expanded && (allRows.length > PREVIEW_LIMIT || Boolean(totalStats?.truncated)) && typeof onExpandAll === 'function') {
-const rem = Math.max(0, Math.max(allRows.length, Number(totalStats?.totalLines) || 0) - rows.length);
-mkMore('expand-all', rem > 0 ? getUiText('inlineDiffExpandAll', 'Expand all ({n} more lines)').replace('{n}', String(rem)) : getUiText('inlineDiffExpandAllPlain', 'Expand all'), onExpandAll);
-} else if (expanded && (Boolean(totalStats?.truncated) || Number(totalStats?.totalLines) > rows.length || lines.length >= MAX_CLIENT_LINES) && typeof onOpenSb === 'function') {
-mkMore('open-sidebar', getUiText('inlineDiffLargeExpandBtn'), onOpenSb);
+if (!exp && (all.length > PREVIEW_LIMIT || Boolean(totalStats?.truncated)) && isFn(onEx)) {
+const rem = Math.max(0, Math.max(all.length, Number(totalStats?.totalLines) || 0) - rows.length);
+mkMore('expand-all', rem > 0 ? getUiText('inlineDiffExpandAll', 'Expand all ({n} more lines)').replace('{n}', String(rem)) : getUiText('inlineDiffExpandAllPlain', 'Expand all'), onEx);
+} else if (exp && (Boolean(totalStats?.truncated) || Number(totalStats?.totalLines) > rows.length || lines.length >= MAX_CLIENT_LINES) && isFn(onSb)) {
+mkMore('open-sidebar', getUiText('inlineDiffLargeExpandBtn'), onSb);
 }
 return;
 }
@@ -548,9 +554,9 @@ if (tag === 'BODY' || tag === 'MAIN' || (cur.classList?.contains?.('group') && c
 if (Array.from(cur.childNodes || []).some((n) => n?.nodeType === 3 && String(n.nodeValue || '').trim().length > 0)) continue;
 const kids = Array.from(cur.children || []).filter(isEl);
 if (kids.length === 2) {
-const other = kids.find((k) => k !== badgeEl && !k.contains?.(badgeEl)), txt = String(other?.textContent || '').trim();
-const isVerb = Boolean(other && !other.querySelector?.('[data-testid="entity-pill"], .inline-pill, svg, img') && txt && !txt.includes('.') && !txt.includes('/') && !txt.includes('\\') && /^(?:created|edited|updated|deleted|modified|wrote|renamed|added|removed)$/i.test(txt));
-if (other && !isVerb) return cur;
+const o = kids.find((k) => k !== badgeEl && !k.contains?.(badgeEl)), txt = String(o?.textContent || '').trim();
+const isV = Boolean(o && !qs(o, '[data-testid="entity-pill"], .inline-pill, svg, img') && txt && !/[./\\]/.test(txt) && /^(?:created|edited|updated|deleted|modified|wrote|renamed|added|removed)$/i.test(txt));
+if (o && !isV) return cur;
 }
 }
 return null;
@@ -603,8 +609,8 @@ return true;
 function openCtxMenu(ev, badgeEl) {
 if (isDead() || !doc?.body || !badgeEl) return false;
 closeCtxMenu();
-if (win && typeof win.dispatchEvent === 'function') {
-try { const C = win.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null); win.dispatchEvent(C ? new C('ag-prism:ctx-open', { detail: { source: 'inline-diff' } }) : { type: 'ag-prism:ctx-open', detail: { source: 'inline-diff' } }); } catch {}
+if (isFn(win?.dispatchEvent)) {
+try { const C = win.CustomEvent || (isFn(CustomEvent) ? CustomEvent : null); win.dispatchEvent(C ? new C('ag-prism:ctx-open', { detail: { source: 'inline-diff' } }) : { type: 'ag-prism:ctx-open', detail: { source: 'inline-diff' } }); } catch {}
 }
 const rowEl = findHostRow(badgeEl), isOpen = ga(badgeEl, 'data-ag-inline-diff-open') === '1', payload = extractInlineDiffPayload(badgeEl, rowEl, win);
 const menu = markNoTrOwned(mk('div', 'ag-cs-diff-ctx-menu'));
@@ -612,11 +618,12 @@ sa(menu, 'role', 'menu');
 const addItem = (ic, lbl, fn) => {
 const b = mk('button', 'ag-cs-diff-ctx-item', null, mkSvg(ic, 13), mk('span', '', lbl));
 b.type = 'button'; sa(b, 'role', 'menuitem');
-b.addEventListener('click', (e) => { e.preventDefault?.(); e.stopPropagation?.(); closeCtxMenu(); fn(); });
+b.addEventListener('click', (e) => { stopEv(e); closeCtxMenu(); fn(); });
 menu.appendChild(b);
 };
 addItem(isOpen ? 'close' : 'chevDown', isOpen ? getUiText('inlineDiffMenuCollapse') : getUiText('inlineDiffMenuExpand'), () => toggleInlineDiffPreview(badgeEl));
 addItem('external', getUiText('inlineDiffOpenSidebar'), () => { allowNative = true; try { badgeEl.click?.(); } finally { allowNative = false; } });
+if (getCm()) addItem('copilot', getUiText('inlineDiffCopilot'), () => sendDiffToCopilot(payload, payload.lines));
 if (payload.uri) addItem('moreDots', getUiText('inlineDiffMenuCopyPath'), () => { try { win?.navigator?.clipboard?.writeText?.(String(payload.uri).replace(/^file:\/\/\/?/i, '')); } catch {} });
 const vw = Number(win?.innerWidth) || 1280, vh = Number(win?.innerHeight) || 800;
 if (menu.style) { menu.style.left = `${Math.max(8, Math.min(vw - 208, Math.round(Number(ev?.clientX) || 0)))}px`; menu.style.top = `${Math.max(8, Math.min(vh - 124, Math.round(Number(ev?.clientY) || 0)))}px`; }
@@ -629,13 +636,13 @@ function shouldAnim() {
 if (!win?.requestAnimationFrame || !doc?.getElementById) return false;
 if (!doc.getElementById(INLINE_DIFF_STYLE_ID) && !doc.getElementById('ag-prism-css') && !doc.getElementById('prism-style')) return false;
 if ((getCfg() || {}).motionLevel === 'off' || ga(doc.documentElement, 'data-ag-cs-motion') === 'off') return false;
-if (typeof win.__agPrismReducedMotion === 'function') return !win.__agPrismReducedMotion(doc, win);
+if (isFn(win.__agPrismReducedMotion)) return !win.__agPrismReducedMotion(doc, win);
 return ga(doc.documentElement, 'data-ag-cs-ignore-rm') === '1' || !win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
 }
 
 function clearBoxTimers(b) { if (b) for (const k of ['_agCloseTimer', '_agSettleTimer']) if (b[k]) { clearTimeout(b[k]); animTimers.delete(b[k]); b[k] = 0; } }
 
-function toggleInlineDiffPreview(chipOrBadge, opts = null) {
+function toggleInlineDiffPreview(chipOrBadge, o = null) {
 if (isDead() || !doc || !chipOrBadge) return false;
 const badgeEl = ga(chipOrBadge, 'data-testid') === 'diff-line-count' ? chipOrBadge : qs(chipOrBadge, S_CNT) || chipOrBadge;
 if (!badgeEl) return false;
@@ -643,48 +650,45 @@ const rowEl = findHostRow(badgeEl);
 if (!rowEl?.parentNode) return false;
 const chipEl = cl(badgeEl, '[data-ag-diff-chip="1"]') || findChipWrap(badgeEl);
 const AO = 'data-ag-inline-diff-open', AH = 'data-ag-inline-diff-host', AA = 'data-ag-diff-anim', AS = 'data-ag-diff-state', BC = P + 'box';
-const nextSib = rowEl.nextElementSibling, noAnim = Boolean(opts && opts.noAnim === true), allowAnim = !noAnim && shouldAnim();
+const nextSib = rowEl.nextElementSibling, noAnim = Boolean(o?.noAnim === true), allowAnim = !noAnim && shouldAnim();
 const schedSettle = (b, chk) => {
 const tid = setTimeout(() => { animTimers.delete(tid); b._agSettleTimer = 0; if (!isDead() && b.isConnected !== false && (!chk || ga(b, AS) === 'open')) mut(() => ra(b, AA)); }, 165);
 b._agSettleTimer = tid; animTimers.add(tid);
 };
 if (nextSib?.classList?.contains(BC) && nextSib._agDiffBadge === badgeEl) {
 if ((ga(nextSib, AS) || 'open') === 'closing') {
-if (opts && opts.closeOnly) return true;
+if (o?.closeOnly) return true;
 clearBoxTimers(nextSib);
 mut(() => { if (allowAnim) sa(nextSib, AA, '1'); sa(nextSib, AS, 'open'); sa(badgeEl, AO, '1'); if (chipEl) sa(chipEl, AO, '1'); sa(rowEl, AH, '1'); });
 if (allowAnim) schedSettle(nextSib, false);
-stats.inlineDiffToggleCount++;
-return true;
+stats.inlineDiffToggleCount++; return true;
 }
-if (opts && opts.openOnly) return true;
-clearBoxTimers(nextSib);
-nextSib._agDiffReqId = 0;
+if (o?.openOnly) return true;
+clearBoxTimers(nextSib); nextSib._agDiffReqId = 0;
 if (allowAnim) {
 mut(() => { ra(badgeEl, AO); if (chipEl) ra(chipEl, AO); sa(nextSib, AA, '1'); sa(nextSib, AS, 'closing'); });
 const tid = setTimeout(() => { animTimers.delete(tid); nextSib._agCloseTimer = 0; if (!isDead()) mut(() => { if (nextSib.parentNode) nextSib.remove(); if (!rowEl.nextElementSibling?.classList?.contains(BC)) ra(rowEl, AH); }); }, 130);
 nextSib._agCloseTimer = tid; animTimers.add(tid);
 } else mut(() => { nextSib.remove(); ra(badgeEl, AO); if (chipEl) ra(chipEl, AO); ra(rowEl, AH); });
-stats.inlineDiffToggleCount++;
-return true;
+stats.inlineDiffToggleCount++; return true;
 }
-if (opts && opts.closeOnly) return false;
+if (o?.closeOnly) return false;
 const payload = extractInlineDiffPayload(badgeEl, rowEl, win);
-if (!payload.lines.length && !(payload.uri && typeof win?.__agPrismInlineDiffCall === 'function')) return false;
+if (!payload.lines.length && !(payload.uri && isFn(win?.__agPrismInlineDiffCall))) return false;
 const stepStats = { additions: payload.additions || 0, deletions: payload.deletions || 0, isCreated: Boolean(payload.isCreated) };
 const openSb = () => { allowNative = true; try { badgeEl.click?.(); } finally { allowNative = false; } };
-const floatActs = createFloatActs(openSb, () => toggleInlineDiffPreview(badgeEl, { closeOnly: true, noAnim }));
+let curLines = [], curMode = '', curTotal = null, expanded = false;
+const floatActs = createFloatActs(openSb, () => toggleInlineDiffPreview(badgeEl, { closeOnly: true, noAnim }), () => sendDiffToCopilot(payload, curLines));
 const body = mk('div', P + 'body'), box = markNoTrOwned(mk('div', BC, null, mk('div', P + 'card', null, floatActs, body)));
 sa(box, 'data-ag-cs-inline-diff', '1'); box._agDiffBadge = badgeEl; box._agDiffReqId = 0;
-let curLines = [], curMode = '', curTotalStats = null, expanded = false;
-const draw = () => renderBody(body, curLines, 'lines', curMode, curTotalStats, { expanded, onExpandAll, onOpenSb: openSb });
+const draw = () => renderBody(body, curLines, 'lines', curMode, curTotal, { expanded, onExpandAll, onOpenSb: openSb });
 const onExpandAll = (btnEl) => {
 if (expanded) return;
 const done = (r) => {
 expanded = true;
-mut(() => { sa(box, 'data-ag-diff-expanded', '1'); if (r?.ok && Array.isArray(r.lines) && r.lines.length) { curLines = r.lines; curMode = r.mode || curMode; curTotalStats = r; } draw(); });
+mut(() => { sa(box, 'data-ag-diff-expanded', '1'); if (r?.ok && isArr(r.lines) && r.lines.length) { curLines = r.lines; curMode = r.mode || curMode; curTotal = r; } draw(); });
 };
-if (!curTotalStats?.truncated || !payload.uri || typeof win?.__agPrismInlineDiffCall !== 'function') { done(null); return; }
+if (!curTotal?.truncated || !payload.uri || !isFn(win?.__agPrismInlineDiffCall)) { done(null); return; }
 if (btnEl) { btnEl.disabled = true; btnEl.textContent = getUiText('inlineDiffLoading', 'Loading diff...'); }
 const req = requestDaemon(payload.uri, stepStats, true);
 if (!req) { done(null); return; }
@@ -693,11 +697,11 @@ const finish = (r) => { if (!isDead() && box.isConnected !== false && box._agDif
 if (req.cached) finish(req.cached); else req.promise.then(finish);
 };
 const applyResp = (resp) => {
-if (resp?.ok && Array.isArray(resp.lines) && resp.lines.length > 0) { curLines = resp.lines; curMode = resp.mode || 'git-diff'; curTotalStats = resp; draw(); }
+if (resp?.ok && isArr(resp.lines) && resp.lines.length) { curLines = resp.lines; curMode = resp.mode || 'git-diff'; curTotal = resp; draw(); }
 else renderBody(body, [], resp?.mode === 'binary' ? 'binary' : resp?.error === 'blocked_sensitive' ? 'sensitive' : 'empty');
 };
 let pendingRpc = null;
-if (payload.lines.length) { curLines = payload.lines; curMode = payload.source || 'step-patch'; curTotalStats = { totalLines: payload.totalLines || payload.lines.length, truncated: false }; draw(); }
+if (payload.lines.length) { curLines = payload.lines; curMode = payload.source || 'step-patch'; curTotal = { totalLines: payload.totalLines || payload.lines.length, truncated: false }; draw(); }
 else { pendingRpc = requestDaemon(payload.uri, stepStats, false); if (pendingRpc?.cached) { applyResp(pendingRpc.cached); pendingRpc = null; } else { renderBody(body, [], 'loading'); if (pendingRpc) box._agDiffReqId = pendingRpc.reqId; } }
 sa(box, AS, 'open');
 if (allowAnim) sa(box, AA, '1');
@@ -763,10 +767,10 @@ const onScroll = (ev) => { try { if (ctxMenu && !(ev?.target && ctxMenu.contains
 const onBlur = () => { try { if (ctxMenu) closeCtxMenu(); } catch {} };
 const onBus = (ev) => { try { if (ev?.detail?.source !== 'inline-diff') closeCtxMenu(); } catch {} };
 const EVS = [['click', onClick, true], ['pointerdown', onPtrDown, true], ['contextmenu', onCtxMenu, true], ['keydown', onKeyDown, true], ['pointerover', onPtrOver, { passive: true }], ['pointerout', onPtrOut, { passive: true }], ['scroll', onScroll, { capture: true, passive: true }], ['blur', onBlur, false], ['resize', onBlur, false], ['ag-prism:ctx-open', onBus, false]];
-if (win && typeof win.addEventListener === 'function') for (const [t, fn, o] of EVS) win.addEventListener(t, fn, o);
+if (isFn(win?.addEventListener)) for (const [t, fn, o] of EVS) win.addEventListener(t, fn, o);
 ensureStyle();
 
-function unbindHooks() { hookT = baseT; hookGetLang = baseGetLang; hookMut = baseMut; hookSetA = baseSetA; }
+function unbindHooks() { hookT = baseT; hookGetLang = baseGL; hookMut = baseMut; hookSetA = baseSA; }
 function sync(nextCfg, hooks) {
 if (isDead()) return;
 if (isObj(nextCfg)) cfg = { ...cfg, ...nextCfg };
@@ -786,8 +790,8 @@ closeCtxMenu();
 for (const e of pending.values()) { if (e?.timer) clearTimeout(e.timer); try { e?.resolve?.(null); } catch {} }
 pending.clear(); inflight.clear(); cache.clear();
 if (win && win.__agPrismInlineDiffResolve === onResolve) { try { delete win.__agPrismInlineDiffResolve; } catch {} }
-if (win && typeof win.removeEventListener === 'function') for (const [t, fn, o] of EVS) { try { win.removeEventListener(t, fn, o); } catch {} }
-if (doc && typeof doc.querySelectorAll === 'function') {
+if (isFn(win?.removeEventListener)) for (const [t, fn, o] of EVS) { try { win.removeEventListener(t, fn, o); } catch {} }
+if (isFn(doc?.querySelectorAll)) {
 mut(() => {
 for (const s of [_C + 'box', '.ag-cs-diff-ctx-menu']) qa(doc, s).forEach((n) => n.remove());
 qa(doc, `${S_CNT}, [data-ag-diff-chip-file="1"]`).forEach((el) => {
@@ -797,10 +801,10 @@ delete el._agSyncedTxt; delete el._agSyncedChip;
 for (const k of 'diff-chip|diff-chip-file|diff-chip-row|diff-stat|inline-diff-open|inline-diff-host|diff-anim|diff-state|diff-expanded|cs-inline-diff'.split('|')) qa(doc, `[data-ag-${k}]`).forEach((el) => ra(el, 'data-ag-' + k));
 });
 }
-mut(() => { try { ((typeof doc?.getElementById === 'function' ? doc.getElementById(INLINE_DIFF_STYLE_ID) : null) || styleEl)?.remove?.(); } catch {} });
+mut(() => { try { ((isFn(doc?.getElementById) ? doc.getElementById(INLINE_DIFF_STYLE_ID) : null) || styleEl)?.remove?.(); } catch {} });
 styleEl = null; unbindHooks();
-if (win && win.__agPrismInlineDiff === selfApi) { try { delete win.__agPrismInlineDiff; } catch {} }
-if (G && G.__agPrismInlineDiff === selfApi) { try { delete G.__agPrismInlineDiff; } catch {} }
+if (win?.__agPrismInlineDiff === selfApi) { try { delete win.__agPrismInlineDiff; } catch {} }
+if (G?.__agPrismInlineDiff === selfApi) { try { delete G.__agPrismInlineDiff; } catch {} }
 }
 
 selfApi = {
@@ -814,7 +818,7 @@ return selfApi;
 const W = typeof window !== 'undefined' ? window : G, D = typeof document !== 'undefined' ? document : W?.document || null;
 if (W) { try { W.__agPrismInlineDiffFactory = createInlineDiffClient; } catch {} }
 if (G && G !== W) { try { G.__agPrismInlineDiffFactory = createInlineDiffClient; } catch {} }
-if (W && D && typeof D.createElement === 'function') {
+if (W && isFn(D?.createElement)) {
 try { W.__agPrismInlineDiff?.destroy?.(); } catch {}
 try { const inst = createInlineDiffClient({ win: W, doc: D }); W.__agPrismInlineDiff = inst; if (G && G !== W) G.__agPrismInlineDiff = inst; inst.sync(); } catch {}
 }

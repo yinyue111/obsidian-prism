@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { CustomModelsService } from '../../vendor/custom-models/custom-models-service.mjs';
+import { CustomModelsService, resolveCustomModelsConfigPath } from '../../vendor/custom-models/custom-models-service.mjs';
 import { tryForwardViaDaemonBridge } from '../../vendor/custom-models/task-dispatch-bridge.mjs';
 import { sanitizeSecretText } from '../daemon/redact.mjs';
 
@@ -130,11 +130,52 @@ export const MCP_TOOLS = Object.freeze([
       additionalProperties: false,
     },
   }),
+  Object.freeze({
+    name: 'get_dispatched_task',
+    description:
+      'Long-poll or inspect an asynchronous/long-running dispatched coding task (e.g. max-effort multi-step tasks or confirm-mode tasks awaiting human approval) by taskId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'The taskId returned by dispatch_coding_task.' },
+        waitMs: { type: 'number', description: 'Optional max milliseconds to long-poll for completion (0 to 125000, default 90000).' },
+      },
+      required: ['taskId'],
+      additionalProperties: false,
+    },
+  }),
+  Object.freeze({
+    name: 'cancel_dispatched_task',
+    description: 'Abort a running or pending-approval dispatched task immediately by taskId so no orphan background edits occur.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'The taskId to cancel.' },
+      },
+      required: ['taskId'],
+      additionalProperties: false,
+    },
+  }),
 ]);
 
 function formatTaskResultMarkdown(r) {
   if (!r || !r.ok) {
     return `### [FAILED] ${r?.title || 'Task'} (${r?.model || 'model'})\nError: ${r?.error || 'Execution failed'}`;
+  }
+  if (r.asyncPending) {
+    const statusBadge = r.status === 'pending-approval' ? 'AWAITING USER APPROVAL IN DRAWER' : 'RUNNING IN BACKGROUND';
+    const lines = [
+      `### [${statusBadge}] ${r.title} — ${r.model} (${r.modelId}) · taskId=\`${r.taskId}\` · elapsed=${r.latencyMs}ms`,
+      `Completed tool steps so far: ${(r.toolEvents || []).length}`,
+    ];
+    if (r.pendingApprovalIds?.length) {
+      lines.push(`Pending approval IDs in right-hand Copilot drawer: \`${r.pendingApprovalIds.join(', ')}\``);
+    }
+    if (r.content) lines.push(`\n**Live Partial Output:**\n${String(r.content).slice(-1600)}`);
+    lines.push(
+      `\n> Next step: Call \`get_dispatched_task({ "taskId": "${r.taskId}" })\` to continue waiting for completion, or \`cancel_dispatched_task({ "taskId": "${r.taskId}" })\` to abort.`
+    );
+    return lines.join('\n');
   }
   const lines = [
     `### [DONE] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms`,
@@ -165,12 +206,15 @@ function resolveTargetModelEntry(state, query) {
 }
 
 export function createMcpRequestHandler(service = new CustomModelsService(), opts = {}) {
-  const useBridge = opts.useDaemonBridge !== false;
+  const isDefaultStore = !service?.configPath || service.configPath === resolveCustomModelsConfigPath();
+  const useBridge = opts.useDaemonBridge !== false && (Boolean(opts.homeDir) || isDefaultStore);
 
   const callWithDaemonPriority = async (action, payload) => {
     if (useBridge) {
       const viaDaemon = await tryForwardViaDaemonBridge(action, payload, { homeDir: opts.homeDir });
-      if (viaDaemon && typeof viaDaemon === 'object') return viaDaemon;
+      if (viaDaemon && typeof viaDaemon === 'object' && !/Unknown custom-models action/i.test(String(viaDaemon.error || ''))) {
+        return viaDaemon;
+      }
     }
     return service.handleAction(action, payload);
   };
@@ -221,21 +265,8 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         }
 
         if (toolName === 'ask_custom_model') {
-          const prompt = String(args.prompt || '').trim();
-          if (!prompt) throw new Error('prompt is required');
-          const target = resolveTargetModelEntry(state, args.model);
-          if (!target) throw new Error('No matching enabled custom model found in Obsidian Prism.');
-          const hasWs = Boolean(typeof args.workspaceRoot === 'string' && args.workspaceRoot.trim());
-          const res = await service.streamChat({
-            id: target.id,
-            messages: [{ role: 'user', content: prompt }],
-            reasoningEffort: args.reasoningEffort,
-            workspaceRoot: hasWs ? args.workspaceRoot.trim() : '',
-            enableTools: hasWs,
-            readOnlyToolsOnly: true,
-            useAgyPrompt: hasWs,
-            systemPrompt: typeof args.systemPrompt === 'string' ? args.systemPrompt : undefined,
-          });
+          const res = await callWithDaemonPriority('ask-model', { ...args, maxTotalTimeoutMs: 145000 });
+          if (!res || !res.ok) throw new Error(res?.error || 'Consultation failed');
           const header = `[${res.displayName} (${res.modelId}) · effort=${res.reasoningEffort || 'high'} · ${res.latencyMs}ms]`;
           const thinkBlock = res.reasoning ? `\n<thinking>\n${res.reasoning.trim()}\n</thinking>\n` : '';
           return {
@@ -246,43 +277,18 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         }
 
         if (toolName === 'compare_custom_models') {
-          const prompt = String(args.prompt || '').trim();
-          if (!prompt) throw new Error('prompt is required');
-          const enabled = (state.models || []).filter((m) => m.enabled && (m.hasApiKey || m.keylessAllowed));
-          let targets = [];
-          if (Array.isArray(args.models) && args.models.length > 0) {
-            for (const q of args.models.slice(0, 4)) {
-              const found = resolveTargetModelEntry(state, q);
-              if (found && !targets.some((t) => t.id === found.id)) targets.push(found);
-            }
-          } else {
-            targets = enabled.slice(0, 3);
-          }
-          if (targets.length === 0) throw new Error('No ready enabled custom models available for comparison.');
-          const settled = await Promise.allSettled(
-            targets.map((t) =>
-              service.streamChat({
-                id: t.id,
-                messages: [{ role: 'user', content: prompt }],
-                reasoningEffort: args.reasoningEffort,
-                enableTools: false,
-                useAgyPrompt: false,
-              })
-            )
+          const res = await callWithDaemonPriority('compare-models', { ...args, perModelTimeoutMs: 125000 });
+          if (!res || !Array.isArray(res.items)) throw new Error(res?.error || 'Comparison failed');
+          const sections = res.items.map((item) =>
+            item.ok
+              ? `### ${item.displayName} (${item.modelId}) — ${item.latencyMs}ms\n\n${item.content || '(empty response)'}`
+              : `### ${item.displayName} (${item.modelId}) — ERROR\n\n${sanitizeSecretText(item.error || 'Failed')}`
           );
-          const sections = settled.map((item, idx) => {
-            const t = targets[idx];
-            if (item.status === 'fulfilled') {
-              const r = item.value;
-              return `### ${t.displayName} (${t.modelId}) — ${r.latencyMs}ms\n\n${r.content || '(empty response)'}`;
-            }
-            return `### ${t.displayName} (${t.modelId}) — ERROR\n\n${sanitizeSecretText(item.reason?.message || item.reason)}`;
-          });
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: sections.join('\n\n---\n\n') }] } };
         }
 
         if (toolName === 'dispatch_coding_task') {
-          const res = await callWithDaemonPriority('dispatch-task', args);
+          const res = await callWithDaemonPriority('dispatch-task', { waitTimeoutMs: 130000, ...args });
           if (!res || !res.ok) throw new Error(res?.error || 'Task dispatch failed');
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
         }
@@ -296,6 +302,17 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
             ...res.results.map((r) => formatTaskResultMarkdown(r)),
           ].join('\n\n---\n\n');
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: report }] } };
+        }
+
+        if (toolName === 'get_dispatched_task') {
+          const res = await callWithDaemonPriority('get-dispatched-task', args);
+          if (!res || !res.ok) throw new Error(res?.error || 'Task failed');
+          return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
+        }
+
+        if (toolName === 'cancel_dispatched_task') {
+          const res = await callWithDaemonPriority('cancel-dispatched-task', args);
+          return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } };
         }
 
         if (toolName === 'undo_dispatched_edits') {
