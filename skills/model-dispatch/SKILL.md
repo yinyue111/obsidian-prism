@@ -38,9 +38,9 @@ Dispatches up to 4 independent subtasks concurrently across different external m
 - **CRITICAL RULE FOR PARALLEL DISPATCH**: Assign **disjoint `allowedPaths`** to each parallel task (e.g. Task 1 owns `["src/frontend/**"]`, Task 2 owns `["src/backend/**", "test/**"]`) so two models never overwrite the same module logic simultaneously.
 
 ### 4. `get_dispatched_task` & `cancel_dispatched_task` — Long-Running / `max`-Effort & `confirm`-Mode Task Control
-When a heavy `max`-effort or `writeMode: "confirm"` task runs longer than `130s`, `dispatch_coding_task` returns early with `[RUNNING IN BACKGROUND]` or `[AWAITING USER APPROVAL IN DRAWER]` and a `taskId` (preventing MCP `3m0s` deadline timeouts and orphan tasks):
-- `get_dispatched_task`: `{ taskId, waitMs? }` — Long-polls up to `90s` (`<= 125s`) and returns the completed diff/summary once done.
-- `cancel_dispatched_task`: `{ taskId }` — Immediately aborts the in-flight stream and any pending tool steps.
+When a heavy `max`-effort consultation (`ask_custom_model`) or coding task (`dispatch_coding_task`) runs longer than `110s–115s`, it transitions seamlessly to background execution and returns `[RUNNING IN BACKGROUND]` (or `[AWAITING USER APPROVAL IN DRAWER]`) with a `taskId` instead of cutting off the stream:
+- `get_dispatched_task`: `{ taskId, waitMs? }` — Long-polls up to `90s` (`<= 125s`) and returns the completed review/diff/summary once done. **IMPORTANT**: `max` / `xhigh` effort on Claude Opus or GPT-6 routinely streams 30,000–60,000 chars of `<thinking>` over 3–6 minutes before emitting the final text; as long as `<thinking>` chars or `toolEvents` are growing, keep calling `get_dispatched_task` and **DO NOT** prematurely call `cancel_dispatched_task`.
+- `cancel_dispatched_task`: `{ taskId }` — Immediately aborts the in-flight stream and any pending tool steps (use only when the user explicitly asks to stop or abandon the task).
 
 ### 5. `undo_dispatched_edits` — Instant Atomic Rollback
 Reverts one or more file edits recorded by `dispatch_coding_task` or `dispatch_parallel_tasks` in reverse chronological order.

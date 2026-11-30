@@ -391,12 +391,16 @@ test('CustomModels: Channel 17 registration, 9-locale hygiene, and dropdown/draw
 
   const ctxBridgeCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-context-bridge.js'), 'utf8');
   const extrasCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-composer-extras.js'), 'utf8');
+  const uiKitCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-ui-kit.js'), 'utf8');
+  const uxProCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-ux-pro.js'), 'utf8');
   const uiCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-settings-ui.js'), 'utf8');
   const clientCode = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-client.js'), 'utf8');
   const sandbox = { window: win, globalThis: win, document: doc, setTimeout, clearTimeout };
+  vm.runInNewContext(uiCode, sandbox);
   vm.runInNewContext(ctxBridgeCode, sandbox);
   vm.runInNewContext(extrasCode, sandbox);
-  vm.runInNewContext(uiCode, sandbox);
+  vm.runInNewContext(uiKitCode, sandbox);
+  vm.runInNewContext(uxProCode, sandbox);
   vm.runInNewContext(clientCode, sandbox);
 
   const ctl = win.__agPrismCustomModelsFactory({ window: win, document: doc });
@@ -580,11 +584,13 @@ test('CustomModels Phase 2: workspace sandbox confinement, sensitive file block,
     assert.match(finalRes.content, /Fixed the subtraction bug/);
     assert.equal(fs.readFileSync(path.join(wsDir, 'src', 'math.js'), 'utf8'), 'export function add(a, b) {\n  return a + b;\n}\n');
 
-    // Verify transcript fallback context + highlighted selection + 10 AGY tools were sent to provider
-    const firstSys = capturedBodies[0].messages[0].content;
-    assert.match(firstSys, /<active_antigravity_conversation_context>/);
-    assert.match(firstSys, /Why is add\(2,3\) returning -1\?/);
-    assert.match(firstSys, /<user_highlighted_selection>[\s\S]*return a - b;/);
+    // Verify static system prefix stays clean for KV cache while transcript context + highlighted selection attach to user turn + 10 AGY tools
+    const firstSys = typeof capturedBodies[0].messages[0].content === 'string' ? capturedBodies[0].messages[0].content : JSON.stringify(capturedBodies[0].messages[0].content);
+    const firstUser = capturedBodies[0].messages[1].content;
+    assert.equal(firstSys.includes('<active_antigravity_conversation_context>'), false, 'Dynamic host context must not pollute static system prefix');
+    assert.match(firstUser, /<active_antigravity_conversation_context>/);
+    assert.match(firstUser, /Why is add\(2,3\) returning -1\?/);
+    assert.match(firstUser, /<user_highlighted_selection>[\s\S]*return a - b;/);
     assert.equal(capturedBodies[0].tools.length, 10);
     assert.equal(capturedBodies[0].temperature, undefined, 'Temperature must not be hardcoded on requests');
 
@@ -861,7 +867,7 @@ test('CustomModels Round-3: max-effort token scaling, SSE EOF/idle watchdog, Ant
   assert.ok(folded1[1].content.length < 2200 && folded1[1].content.includes('[folded'));
   assert.equal(folded1[1].content, folded2[1].content, 'Folded digest must remain byte-stable for KV cache');
 
-  // 2) OpenAI-compatible max effort auto-scales max_tokens to >=64000 & surfaces length-exhaustion notice instead of blank ""
+  // 2) OpenAI-compatible max effort auto-scales max_tokens to safe 32000 ceiling (without overflowing 32K relay caps), preserves explicit >=64000, & surfaces length-exhaustion notice
   let sentBody = null;
   const maxExhausted = await streamProviderChat(
     { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5', maxOutputTokens: 16000 },
@@ -879,7 +885,7 @@ test('CustomModels Round-3: max-effort token scaling, SSE EOF/idle watchdog, Ant
       },
     }
   );
-  assert.equal(sentBody.max_tokens, 64000, 'max effort on relay must scale max_tokens up to 64000');
+  assert.equal(sentBody.max_tokens, 32000, 'max effort on relay must scale max_tokens up to safe 32000 ceiling');
   assert.equal(maxExhausted.truncated, true);
   assert.match(maxExhausted.content, /Thinking Exhausted max_tokens/);
 
@@ -1179,4 +1185,306 @@ test('CustomModels Round-4 (GPT-6.2-Astra + Carbon audit): turn-safe sanitizeMes
     await bridge.stop();
     fs.rmSync(tmpCfg, { recursive: true, force: true });
   }
+});
+
+test('Copilot UI Kit & Review Refinements: focus-border lock, dispatched card fold, >=4 tool fold, *italic*/h4-h6 markdown, drafts, clearAllHistory, and header-preserving policy redaction', async () => {
+  const ctxBridge = require('../vendor/custom-models/custom-models-context-bridge.js');
+  const extras = require('../vendor/custom-models/custom-models-composer-extras.js');
+  const uiKit = require('../vendor/custom-models/custom-models-ui-kit.js');
+  const { runCustomModelAgentLoop } = await import('../vendor/custom-models/agent-loop.mjs');
+
+  // 1) CSS locks .ag-cm-ta against host textarea focus border & provides .ag-cm-pop-inp / .ag-cm-scroll-fab / .ag-cm-tools-fold
+  assert.ok(uiKit.EXTRA_CLIENT_CSS.includes('.ag-cm-ta,.ag-cm-ta:focus,.ag-cm-ta:focus-visible{border:0!important;outline:none!important;box-shadow:none!important'));
+  assert.ok(uiKit.EXTRA_CLIENT_CSS.includes('.ag-cm-pop-inp'));
+  assert.ok(uiKit.EXTRA_CLIENT_CSS.includes('.ag-cm-scroll-fab'));
+  assert.ok(uiKit.EXTRA_CLIENT_CSS.includes('.ag-cm-tools-fold'));
+
+  // 2) Dispatched / Consultation prompt parsing & compact card rendering (omits misleading Edit button, keeps Copy + Delete)
+  const parsed = uiKit.parseDispatchedUserText('[主会话评审 · claude-opus-5-5] Review reliability fixes\n\nLine 1\nLine 2\nLine 3\nLine 4');
+  assert.ok(parsed);
+  assert.equal(parsed.badge, '主会话评审 · claude-opus-5-5');
+  assert.equal(parsed.title, 'Review reliability fixes');
+
+  const mkNode = (t) => ({
+    tagName: t.toUpperCase(), className: '', textContent: '', style: {}, attrs: {}, children: [], listeners: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] || null; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren(...cs) { this.children = [...cs]; },
+    addEventListener(e, fn) { this.listeners[e] = fn; },
+  });
+  const docStub = {
+    createElement: (t) => mkNode(t),
+    createElementNS: (_ns, t) => mkNode(t),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: txt }),
+  };
+
+  let deletedMsg = null;
+  const dispCard = mkNode('div');
+  uiKit.renderUserCardBody(
+    docStub,
+    dispCard,
+    { role: 'user', content: '[主会话派单 · gpt-6.2-astra] Smoke task\n\n' + 'detail line\n'.repeat(6) },
+    ctxBridge.ui.UI_COPY ? ctxBridge.ui.UI_COPY['zh-CN'] : { copy: '复制', copied: '已复制', editBtn: '编辑重发' },
+    { onEditUser: () => {}, onDeleteMsg: (m) => { deletedMsg = m; } }
+  );
+  assert.equal(dispCard.attrs['data-dispatched'], '1', 'Dispatched user card must set data-dispatched=1');
+  const dispTree = JSON.stringify(dispCard);
+  assert.ok(dispTree.includes('ag-cm-disp-det'), 'Long dispatched prompt must render collapsible <details>');
+  assert.equal(dispTree.includes('编辑重发'), false, 'Dispatched prompt card must omit misleading Edit-Resend button');
+  const actBar = dispCard.children.find((c) => c.className === 'ag-cm-u-acts');
+  const delBtn = actBar.children.find((c) => c.textContent === '×');
+  assert.ok(delBtn, 'Single-turn delete button must render');
+  delBtn.listeners.click();
+  assert.ok(deletedMsg, 'Clicking × must invoke onDeleteMsg');
+
+  // 3) Routine read-only tool steps fold when >= 4, stay flat when < 4
+  const wrap3 = mkNode('div');
+  uiKit.renderFoldableRoutineTools(docStub, wrap3, [
+    { name: 'read_workspace_file', summary: 'a.js', status: 'done' },
+    { name: 'read_workspace_file', summary: 'b.js', status: 'done' },
+  ], { secTitle: '第三方模型' }, {});
+  assert.equal(wrap3.children.length, 2);
+
+  const wrap5 = mkNode('div');
+  uiKit.renderFoldableRoutineTools(docStub, wrap5, [
+    { name: 'read_workspace_file', summary: '1.js', status: 'done' },
+    { name: 'read_workspace_file', summary: '2.js', status: 'done' },
+    { name: 'search_in_workspace', summary: 'foo', status: 'done' },
+    { name: 'list_workspace_files', summary: 'src', status: 'done' },
+  ], { secTitle: '第三方模型' }, { streaming: false });
+  assert.equal(wrap5.children.length, 1);
+  assert.equal(wrap5.children[0].className, 'ag-cm-tools-fold', '>=4 routine tools must collapse into .ag-cm-tools-fold');
+
+  // 4) Markdown *italic* and h4-h6 support
+  const mdBox = mkNode('div');
+  const mkSimple = (_d, tag, cls, txt) => { const n = mkNode(tag); n.className = cls || ''; if (txt !== undefined) n.textContent = String(txt); return n; };
+  extras.renderRichMessageContent(docStub, mdBox, '##### Subheading 5\n\nCheck *italic* and **bold**.', { copy: 'Copy', copied: 'Copied', insertCode: 'Insert' }, mkSimple, () => {});
+  const mdStr = JSON.stringify(mdBox);
+  assert.ok(mdStr.includes('"data-lv":"5"'), 'h5 heading must render with data-lv=5');
+  assert.ok(mdStr.includes('ag-cm-md-em'), '*italic* must render <em class="ag-cm-md-em">');
+
+  // 5) Per-thread draft store & clearAllHistory & relative age
+  const memSess = new Map();
+  const drafts = uiKit.createDraftStore({
+    sessionStorage: { getItem: (k) => memSess.get(k) || null, setItem: (k, v) => memSess.set(k, String(v)) },
+  });
+  drafts.set('thread-1', 'unfinished thought');
+  assert.equal(drafts.get('thread-1'), 'unfinished thought');
+  drafts.set('thread-1', '');
+  assert.equal(drafts.get('thread-1'), '');
+  assert.equal(uiKit.formatRelativeAge(Date.now() - 5 * 60 * 1000, true), '5m');
+
+  const locMap = new Map();
+  const vault = extras.createSessionVault({
+    localStorage: { getItem: (k) => locMap.get(k) || null, setItem: (k, v) => locMap.set(k, String(v)), removeItem: (k) => locMap.delete(k) },
+  });
+  vault.archiveAndNew('t1', [{ role: 'user', content: 'A' }, { role: 'assistant', content: 'B' }]);
+  vault.archiveAndNew('t2', [{ role: 'user', content: 'C' }, { role: 'assistant', content: 'D' }]);
+  assert.equal(vault.listHistory().length, 2);
+  assert.equal(vault.clearAllHistory().length, 0);
+  assert.equal(vault.listHistory().length, 0);
+
+  // 6) Agent loop content-policy redaction preserves File: / Showing header lines on retry
+  let seenToolMsgOnRetry = '';
+  let seenSysOnRetry = '';
+  let callIdx = 0;
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-pol-'));
+  fs.writeFileSync(path.join(tmpWs, 'sample.txt'), 'secret-trigger-payload\nline2\n', 'utf8');
+  const mkSseResp = (events) => {
+    const enc = new TextEncoder();
+    const body = new ReadableStream({
+      start(ctl) {
+        for (const ev of events) ctl.enqueue(enc.encode(`data: ${JSON.stringify(ev)}\n\n`));
+        ctl.enqueue(enc.encode('data: [DONE]\n\n'));
+        ctl.close();
+      },
+    });
+    return { ok: true, status: 200, body };
+  };
+  try {
+    const out = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://api.example.com/v1', modelId: 'claude-opus-5-5', apiKey: 'sk-test', maxOutputTokens: 4096 },
+      systemPrompt: 'Base prompt\n<skills>\nskill-list\n</skills>',
+      messages: [{ role: 'user', content: 'Inspect sample.txt' }],
+      workspaceRoot: tmpWs,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      fetchImpl: async (_url, init) => {
+        callIdx++;
+        if (callIdx === 1) {
+          return mkSseResp([
+            { choices: [{ delta: { tool_calls: [{ index: 0, id: 'tc_1', type: 'function', function: { name: 'read_workspace_file', arguments: '{"path":"sample.txt"}' } }] }, finish_reason: 'tool_calls' }] },
+          ]);
+        }
+        if (callIdx === 2) {
+          return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }) };
+        }
+        const parsedReq = JSON.parse(init.body);
+        seenSysOnRetry = parsedReq.messages.find((m) => m.role === 'system')?.content || '';
+        seenToolMsgOnRetry = parsedReq.messages.find((m) => m.role === 'tool')?.content || '';
+        return mkSseResp([{ choices: [{ delta: { content: 'Recovered cleanly' }, finish_reason: 'stop' }] }]);
+      },
+    });
+    assert.equal(out.content, 'Recovered cleanly');
+    assert.ok(out.toolEvents[0]?.durationMs >= 1, 'Agent loop must record per-step durationMs');
+    assert.equal(seenSysOnRetry.includes('<skills>'), false, 'Retry must strip <skills> block from systemPrompt');
+    assert.ok(seenToolMsgOnRetry.includes('File: sample.txt'), 'Redacted tool result must preserve File: header');
+    assert.equal(seenToolMsgOnRetry.includes('secret-trigger-payload'), false, 'Redacted tool result must strip raw file body');
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('Copilot UX Pro (P0 + P1 + P2 #17/#18 + Lazy Modal): loose/nested lists, stopped state, undo/toast, pill status dot, classified errors, tool humanizer, ctx popover, code wrap, and lazy modal', () => {
+  const cdp = require(path.join(ROOT, 'cdp.js'));
+  const ctxBridge = require('../vendor/custom-models/custom-models-context-bridge.js');
+  const extras = require('../vendor/custom-models/custom-models-composer-extras.js');
+  const uiKit = require('../vendor/custom-models/custom-models-ui-kit.js');
+  const uxPro = require('../vendor/custom-models/custom-models-ux-pro.js');
+  Object.assign(ctxBridge.ui, uiKit, uxPro);
+
+  const mkNode = (t) => ({
+    tagName: String(t).toUpperCase(), className: '', textContent: '', style: {}, attrs: {}, children: [], listeners: {}, hidden: false,
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    appendChild(c) { if (c) this.children.push(c); return c; },
+    replaceChildren(...cs) { this.children = cs.filter(Boolean); },
+    addEventListener(e, fn) { this.listeners[e] = fn; },
+  });
+  const docStub = {
+    documentElement: { getAttribute: (k) => (k === 'data-ag-cs-lang' ? 'zh-CN' : null) },
+    createElement: (t) => mkNode(t),
+    createElementNS: (_ns, t) => mkNode(t),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: txt }),
+  };
+  const mkSimple = (_d, tag, cls, txt) => { const n = mkNode(tag); n.className = cls || ''; if (txt !== undefined) n.textContent = String(txt); return n; };
+
+  // 1) P0 #1 + P2 #18: Loose ordered list across blank lines stays ONE <ol>, nested sublist, task checkboxes, ~~strike~~, bare URL autolink & code wrap toggle
+  const mdBox = mkNode('div');
+  uxPro.renderRichMessageContent(
+    docStub,
+    mdBox,
+    [
+      '1. First finding',
+      '',
+      '   Detailed paragraph under item 1.',
+      '',
+      '2. Second finding with ~~old~~ and https://example.com/docs.',
+      '   - [x] Sub-task done',
+      '   - [ ] Sub-task pending',
+      '',
+      '3. Third finding',
+      '',
+      '```ts',
+      'const longLine = "very long line";',
+      '```',
+    ].join('\n'),
+    { copy: '复制', copied: '已复制', insertCode: '填入追问' },
+    mkSimple,
+    () => {}
+  );
+  const olNodes = mdBox.children.filter((c) => c.tagName === 'OL');
+  assert.equal(olNodes.length, 1, 'Loose ordered list separated by blank lines must stay inside a SINGLE <ol>');
+  assert.equal(olNodes[0].children.length, 3, 'All 3 numbered items must stay inside the single <ol>');
+  const mdJson = JSON.stringify(mdBox);
+  assert.ok(mdJson.includes('ag-cm-md-sublist'), 'Indented sub-items must render nested sublist');
+  assert.ok(mdJson.includes('ag-cm-md-chk'), 'Task list items must render checkbox badge');
+  assert.ok(mdJson.includes('ag-cm-md-del'), '~~strikethrough~~ must render <del class="ag-cm-md-del">');
+  assert.ok(mdJson.includes('"href":"https://example.com/docs"'), 'Bare URL must autolink cleanly without trailing period');
+
+  const codeWrap = mdBox.children.find((c) => c.className === 'ag-cm-code-wrap');
+  const codeHdBtns = codeWrap.children[0].children[1].children;
+  const wrapBtn = codeHdBtns.find((b) => b.textContent === '换行');
+  const preEl = codeWrap.children[1];
+  assert.ok(wrapBtn, 'Code block header must include line-wrap toggle button');
+  wrapBtn.listeners.click();
+  assert.equal(preEl.getAttribute('data-wrap'), '1', 'Clicking wrap button must enable data-wrap=1 on <pre>');
+  wrapBtn.listeners.click();
+  assert.equal(preEl.getAttribute('data-wrap'), null, 'Clicking wrap button again must disable data-wrap');
+
+  // 2) P0 #2 + P0 #6 + P2 #18: Stopped turn renders neutral .ag-cm-stopped (no [Error]), settled reasoning renders Markdown, and English effDescs.max is ~32K+
+  const enDoc = { documentElement: { getAttribute: () => 'en' } };
+  assert.equal(ctxBridge.ui.getCopy(enDoc).effDescs.max, 'Max effort (~32K+ / max)');
+
+  const copyZh = ctxBridge.ui.getCopy(docStub);
+  const stoppedCard = ctxBridge.ui.upsertMessageCard(docStub, null, {
+    role: 'assistant', modelLabel: 'gpt-6.2-astra', effort: 'high', content: '', reasoning: '**Step 1** checked', stopped: true, streaming: false,
+  }, copyZh, {});
+  const stoppedStr = JSON.stringify(stoppedCard);
+  assert.ok(stoppedStr.includes('ag-cm-stopped'), 'Stopped turn with empty body must render neutral .ag-cm-stopped');
+  assert.equal(stoppedStr.includes('ag-cm-err-card'), false, 'Stopped turn must NEVER render error card');
+  assert.ok(stoppedStr.includes('ag-cm-md-b'), 'Settled thinking block must render Markdown (**Step 1**)');
+
+  // 3) P1 #8: Classified error card with 1-click Lower Effort & Retry
+  let retriedLower = false;
+  const errBox = mkNode('div');
+  uxPro.renderErrorCard(docStub, errBox, {
+    role: 'assistant', effort: 'max', error: true, errorText: 'Stream idle-chunk timed out after 240000ms', content: '[Error] Stream idle-chunk timed out after 240000ms',
+  }, copyZh, { onRetryLowerEffort: () => { retriedLower = true; }, onRetry: () => {} });
+  const errCard = errBox.children[0];
+  assert.equal(errCard.getAttribute('data-err-kind'), 'timeout');
+  const lowerBtn = errCard.children[2].children.find((b) => b.textContent.includes('降一档'));
+  assert.ok(lowerBtn, 'Timeout error card must offer Lower Effort & Retry button');
+  lowerBtn.listeners.click();
+  assert.equal(retriedLower, true);
+  assert.equal(uxPro.classifyErrorText('HTTP 429 Too Many Requests', false).kind, 'rate');
+  assert.equal(uxPro.classifyErrorText('HTTP 401 Invalid API key', false).kind, 'auth');
+
+  // 4) P1 #9 + P1 #11: Humanized tool step labels, latency formatting & session token counter
+  assert.equal(uxPro.formatLatency(8509), '8.5s');
+  assert.equal(uxPro.formatLatency(420), '420ms');
+  assert.equal(uxPro.formatToolStepLabel({ name: 'read_workspace_file', summary: 'a/b/src/registry.cjs' }, true), '读取 · src/registry.cjs');
+  const toolRow = uxPro.createToolRowEl(docStub, { name: 'read_workspace_file', summary: 'src/registry.cjs', status: 'done', durationMs: 1240 }, true);
+  assert.ok(JSON.stringify(toolRow).includes('✓ 1.2s'), 'Completed tool row must display checkmark + humanized duration');
+  const tokSum = uxPro.computeSessionTokens([{ usage: { inputTokens: 12000, cachedTokens: 8000, outputTokens: 2500 } }]);
+  assert.equal(tokSum.total, 14500);
+
+  // 5) P0 #5 + P1 #10 + P1 #12 + P1 #13 + P1 #14: Undo banner, Toast, Ctx popover, Stripped history title + model tag, and Empty state starters
+  let undone = false;
+  const undoBanner = uxPro.createUndoBanner(docStub);
+  undoBanner.show('已删除该轮对话', '撤回', () => { undone = true; });
+  assert.equal(undoBanner.el.hidden, false);
+  undoBanner.el.children[1].listeners.click();
+  assert.equal(undone, true);
+  assert.equal(undoBanner.el.hidden, true);
+
+  const toastHost = mkNode('div');
+  const toast = uxPro.createToastController(docStub, toastHost);
+  toast.show('单条消息最多附带 4 张图片', true);
+  assert.equal(toastHost.children[0].hidden, false);
+  assert.equal(toastHost.children[0].getAttribute('data-warn'), '1');
+
+  let chosenLim = -1;
+  const ctxPop = mkNode('div');
+  uxPro.mountCtxSyncPopover(docStub, ctxPop, { steps: [0, 4, 8, 16], currentLimit: 8, availableTurns: 6, copy: copyZh, onSelectLimit: (n) => { chosenLim = n; } }, mkSimple);
+  assert.equal(ctxPop.children.length, 5);
+  ctxPop.children[1].listeners.click();
+  assert.equal(chosenLim, 0);
+
+  let pickedStarter = '';
+  const emptyWrap = mkNode('div');
+  uxPro.renderEmptyState(docStub, emptyWrap, copyZh, (p) => { pickedStarter = p; });
+  const emptyJson = JSON.stringify(emptyWrap);
+  assert.ok(emptyJson.includes('ag-cm-starter-btn') && emptyJson.includes('ag-cm-kbd'));
+  emptyWrap.children[0].children[1].children[0].listeners.click();
+  assert.ok(pickedStarter.length > 10);
+
+  const vStore = new Map();
+  const vault = extras.createSessionVault({
+    localStorage: { getItem: (k) => vStore.get(k) || null, setItem: (k, v) => vStore.set(k, String(v)), removeItem: (k) => vStore.delete(k) },
+  });
+  vault.archiveAndNew('th-disp', [
+    { role: 'user', content: '[主会话评审 · claude-opus-5-5] Audit Copilot UX\n\nDetails' },
+    { role: 'assistant', modelLabel: 'claude-opus-5-5 · 派单', content: 'Looks good' },
+  ]);
+  const hist = vault.listHistory();
+  assert.equal(hist[0].title.startsWith('[主会话'), false, 'Archived history title must strip [主会话评审 · ...] prefix');
+  assert.equal(hist[0].model, 'claude-opus-5-5', 'Archived history entry must preserve clean model name');
+
+  // 6) On-demand Modal expression compiles cleanly via cdp.buildCustomModelsModalExpression()
+  const modalExpr = cdp.buildCustomModelsModalExpression();
+  assert.ok(modalExpr.length > 2000 && modalExpr.includes('_registerModalImpl'), 'Lazy modal expression must compile non-empty and register onto settings-ui');
 });

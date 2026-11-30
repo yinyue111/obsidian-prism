@@ -22,7 +22,7 @@ import {
   toPublicProviderEntry,
   toPublicModelEntry,
 } from './providers-catalog.mjs';
-import { fetchProviderModels, streamProviderChat } from './protocol-adapters.mjs';
+import { fetchProviderModels, streamProviderChat, clearLearnedModelMaxTokens } from './protocol-adapters.mjs';
 import {
   UndoSnapshotManager,
   WorkspacePathLockManager,
@@ -45,7 +45,7 @@ import {
   executeServiceCompareModels,
 } from './task-dispatch-bridge.mjs';
 
-const MAX_CONCURRENT_STREAMS = 6;
+const MAX_CONCURRENT_STREAMS = 8;
 const MAX_IMPORT_JSON_BYTES = 256 * 1024;
 const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -141,6 +141,7 @@ export class CustomModelsService {
   }
 
   _persistStoreSync() {
+    clearLearnedModelMaxTokens();
     const store = this._loadStoreSync();
     const flat = flattenProvidersToRuntimeModels(store.providers);
     if (store.activeModelId && !flat.some((m) => m.id === store.activeModelId && m.enabled)) {
@@ -658,7 +659,21 @@ export class CustomModelsService {
       includeToolCatalogs: input.enableTools !== false,
       pinnedSkillNames: Array.isArray(input.pinnedSkills) ? input.pinnedSkills : [],
     });
-    const effectiveSys = [agySystem, contextBlock].filter(Boolean).join('\n\n');
+    const loopMessages = Array.isArray(input.messages)
+      ? input.messages.map((m) => (m && typeof m === 'object' ? { ...m } : m))
+      : [];
+    let effectiveSys = agySystem;
+    if (contextBlock) {
+      let lastUserIdx = -1;
+      for (let i = loopMessages.length - 1; i >= 0; i -= 1) {
+        if (String(loopMessages[i]?.role || '').toLowerCase() === 'user') { lastUserIdx = i; break; }
+      }
+      if (lastUserIdx >= 0) {
+        loopMessages[lastUserIdx].content = `${contextBlock}\n\n${loopMessages[lastUserIdx].content || ''}`.trim();
+      } else {
+        effectiveSys = [agySystem, contextBlock].filter(Boolean).join('\n\n');
+      }
+    }
     const effort =
       input.reasoningEffort !== undefined
         ? normalizeReasoningEffort(input.reasoningEffort, entry.reasoningEffort)
@@ -673,8 +688,9 @@ export class CustomModelsService {
     try {
       const res = await runCustomModelAgentLoop({
         entry,
-        messages: input.messages,
+        messages: loopMessages,
         systemPrompt: effectiveSys,
+        sessionScopeKey: String(input.cascadeId || wsResolved.workspaceRoot || 'global'),
         reasoningEffort: effort,
         maxOutputTokens: input.maxOutputTokens !== undefined ? Number(input.maxOutputTokens) : entry.maxOutputTokens,
         workspaceRoot: wsResolved.workspaceRoot,

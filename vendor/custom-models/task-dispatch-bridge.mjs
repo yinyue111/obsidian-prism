@@ -10,21 +10,12 @@ import { assertNoSymlink, atomicWriteFileExclusiveSync } from '../../src/securit
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 import { normalizeReasoningEffort } from './providers-catalog.mjs';
 import { composeAntigravitySystemPrompt } from './agy-env.mjs';
+import { resolveOwnerCascadeForTask } from './context-reader.mjs';
 import { runCustomModelAgentLoop } from './agent-loop.mjs';
 
 const BRIDGE_HOST = '127.0.0.1';
 const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
-const ALLOWED_BRIDGE_ACTIONS = new Set([
-  'get-state',
-  'ask-model',
-  'compare-models',
-  'dispatch-task',
-  'dispatch-parallel',
-  'get-dispatched-task',
-  'cancel-dispatched-task',
-  'undo-edit',
-  'undo-batch',
-]);
+const ALLOWED_BRIDGE_ACTIONS = new Set(['get-state', 'ask-model', 'compare-models', 'dispatch-task', 'dispatch-parallel', 'get-dispatched-task', 'cancel-dispatched-task', 'undo-edit', 'undo-batch']);
 
 export function resolveTaskBridgeStatePath(homeDir = os.homedir()) {
   const envOverride =
@@ -153,7 +144,24 @@ export class CustomModelsTaskBridgeServer {
     }
 
     try {
-      const result = await svc.handleAction(action, parsed.payload || {});
+      const actionPayload = parsed.payload && typeof parsed.payload === 'object' ? { ...parsed.payload } : {};
+      const isLegacySyncAsk =
+        action === 'ask-model' && actionPayload.maxTotalTimeoutMs === 145000 && actionPayload.waitTimeoutMs === undefined;
+      if (isLegacySyncAsk) {
+        delete actionPayload.maxTotalTimeoutMs;
+        actionPayload.waitTimeoutMs = 110000;
+      }
+      const result = await svc.handleAction(action, actionPayload);
+      if (isLegacySyncAsk && result && result.asyncPending) {
+        const badge = result.status === 'pending-approval' ? 'AWAITING USER APPROVAL IN DRAWER' : 'RUNNING IN BACKGROUND';
+        const handoff = [
+          `### [${badge}] ${result.title || 'Consultation'} — ${result.model} (${result.modelId}) · taskId=\`${result.taskId}\` · elapsed=${result.latencyMs}ms`,
+          `Completed tool steps so far: ${(result.toolEvents || []).length}${result.reasoning ? ` · active thinking streamed: ${String(result.reasoning).length} chars` : ''}`,
+          ...(result.content ? [`\n**Live Partial Output:**\n${String(result.content).slice(-1600)}`] : []),
+          `\n> Next step: Call \`get_dispatched_task({ "taskId": "${result.taskId}" })\` to continue waiting for completion, or \`cancel_dispatched_task({ "taskId": "${result.taskId}" })\` to abort.`,
+        ].join('\n');
+        return sendJson(200, { ...result, displayName: result.model || result.modelId, content: handoff });
+      }
       return sendJson(200, result);
     } catch (err) {
       return sendJson(200, {
@@ -182,7 +190,9 @@ export class CustomModelsTaskBridgeServer {
   }
 }
 
-export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir = os.homedir(), timeoutMs = 300000 } = {}) {
+const FAST_BRIDGE_ACTIONS = new Set(['get-state', 'cancel-dispatched-task', 'undo-edit', 'undo-batch']);
+
+export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir = os.homedir(), timeoutMs = 0 } = {}) {
   const statePath = resolveTaskBridgeStatePath(homeDir);
   let info;
   try {
@@ -195,8 +205,22 @@ export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir 
   const token = String(info?.token || '').trim();
   if (!Number.isInteger(port) || port <= 0 || port > 65535 || !token) return null;
 
+  const pid = Number(info?.pid);
+  if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err && err.code === 'ESRCH') {
+        try { fs.unlinkSync(statePath); } catch {}
+        return null;
+      }
+    }
+  }
+
+  const effectiveTimeoutMs =
+    Number(timeoutMs) > 0 ? Number(timeoutMs) : FAST_BRIDGE_ACTIONS.has(action) ? 4500 : 155000;
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error('Daemon bridge timed out')), timeoutMs);
+  const timer = setTimeout(() => ac.abort(new Error('Daemon bridge timed out')), effectiveTimeoutMs);
   if (typeof timer.unref === 'function') timer.unref();
   try {
     const res = await fetch(`http://${BRIDGE_HOST}:${port}/v1/dispatch`, {
@@ -222,8 +246,8 @@ export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir 
   }
 }
 
-const MAX_TRACKED_TASKS = 40;
-const MAX_CONCURRENT_DISPATCHED = 6;
+const MAX_TRACKED_TASKS = 48;
+const MAX_CONCURRENT_DISPATCHED = 8;
 
 function ensureTaskStore(svc) {
   if (!(svc._dispatchedTasks instanceof Map)) svc._dispatchedTasks = new Map();
@@ -250,7 +274,6 @@ function waitForTaskSettleOrWindow(rec, waitMs) {
       rec.waiters.delete(onWake);
       resolve();
     }, waitMs);
-    if (typeof timer.unref === 'function') timer.unref();
     rec.waiters.add(onWake);
   });
 }
@@ -274,6 +297,11 @@ function formatPendingTaskSnapshot(rec) {
     .filter((e) => e.status === 'pending-approval' && e.approvalId)
     .map((e) => e.approvalId);
   const rb = extractAppliedRollbacks(rec.toolEvents);
+  const liveContent =
+    rec.content ||
+    (rec.reasoning
+      ? `[Actively streaming <thinking>: ${rec.reasoning.length} chars generated so far — model is actively reasoning and NOT stalled; DO NOT call cancel_dispatched_task, call get_dispatched_task again to wait for final output]\n\n...${String(rec.reasoning).slice(-500)}`
+      : '');
   return {
     ok: true,
     asyncPending: true,
@@ -284,7 +312,7 @@ function formatPendingTaskSnapshot(rec) {
     modelId: rec.modelId,
     reasoningEffort: rec.reasoningEffort,
     latencyMs: Math.max(1, Date.now() - rec.createdAt),
-    content: rec.content || '',
+    content: liveContent,
     reasoning: rec.reasoning || '',
     toolEvents: rec.toolEvents || [],
     pendingApprovalIds,
@@ -303,7 +331,9 @@ export async function executeServiceDispatchTask(svc, input = {}) {
     throw new Error(`API key not set for "${target.providerName || target.displayName}". Open Provider Manager to enter your key.`);
   }
   const ws = svc.resolveWorkspace({ explicitWorkspace: input.workspaceRoot || '', windowTitle: input.windowTitle || '' });
-  if (!ws.ok || !ws.workspaceRoot) throw new Error('Valid workspaceRoot directory is required for dispatch_coding_task');
+  if (!ws.ok || !ws.workspaceRoot) {
+    throw new Error(ws.error ? `Invalid workspaceRoot: ${ws.error}` : 'Valid workspaceRoot directory is required for dispatch_coding_task');
+  }
 
   if (input.writeMode !== undefined && input.writeMode !== 'auto' && input.writeMode !== 'confirm') {
     throw new Error(`Invalid writeMode "${input.writeMode}" (expected "auto" or "confirm")`);
@@ -340,29 +370,17 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   const taskId = `dispatch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const title = String(input.title || '').trim() || taskPrompt.split(/\r?\n/)[0].slice(0, 72);
   const effort = normalizeReasoningEffort(input.reasoningEffort, target.reasoningEffort || 'high');
+  const ownerCascadeId = resolveOwnerCascadeForTask({ explicitCascadeId: input.cascadeId || '', workspaceRoot: ws.workspaceRoot, promptSnippet: taskPrompt, homeDir: svc._homeDir });
   const emitUi = (ev) => {
-    try { svc._liveBroadcaster?.({ taskId, autoOpen: input.autoOpenDrawer !== false, ...ev }); } catch {}
+    try { svc._liveBroadcaster?.({ taskId, targetCascadeId: ownerCascadeId, workspaceRoot: ws.workspaceRoot, autoOpen: input.autoOpenDrawer !== false, ...ev }); } catch {}
   };
 
   const taskAc = new AbortController();
   const rec = {
-    taskId,
-    title,
-    model: target.displayName,
-    modelId: target.modelId,
-    reasoningEffort: effort,
-    writeMode: mode,
-    status: 'running',
-    done: false,
-    createdAt: Date.now(),
-    content: '',
-    reasoning: '',
-    toolEvents: [],
-    result: null,
-    error: null,
-    abortController: taskAc,
-    waiters: new Set(),
-    donePromise: null,
+    taskId, title, model: target.displayName, modelId: target.modelId, reasoningEffort: effort, writeMode: mode,
+    targetCascadeId: ownerCascadeId, workspaceRoot: ws.workspaceRoot,
+    status: 'running', done: false, createdAt: Date.now(), content: '', reasoning: '', toolEvents: [],
+    result: null, error: null, abortController: taskAc, waiters: new Set(), donePromise: null,
   };
   store.set(taskId, rec);
 
@@ -388,6 +406,7 @@ export async function executeServiceDispatchTask(svc, input = {}) {
         entry: target,
         messages: [{ role: 'user', content: taskPrompt }],
         systemPrompt: agySys,
+        sessionScopeKey: String(ownerCascadeId || ws.workspaceRoot || 'global'),
         reasoningEffort: effort,
         maxOutputTokens: target.maxOutputTokens,
         workspaceRoot: ws.workspaceRoot,
@@ -434,21 +453,11 @@ export async function executeServiceDispatchTask(svc, input = {}) {
       });
       const rb = extractAppliedRollbacks(res.toolEvents);
       const finalResult = {
-        ok: true,
-        status: 'completed',
-        stopReason: res.stopReason || 'end_turn',
-        taskId,
-        title,
-        model: target.displayName,
-        modelId: target.modelId,
-        reasoningEffort: effort,
-        latencyMs: res.latencyMs,
-        usage: res.usage,
-        content: res.content,
-        reasoning: res.reasoning,
-        changedFiles: rb.changedFiles,
-        undoIds: rb.undoIds,
-        toolEvents: res.toolEvents,
+        ok: true, status: 'completed', stopReason: res.stopReason || 'end_turn',
+        ...(res.synthesisFailed ? { synthesisFailed: true } : {}),
+        taskId, title, model: target.displayName, modelId: target.modelId, reasoningEffort: effort,
+        latencyMs: res.latencyMs, usage: res.usage, content: res.content, reasoning: res.reasoning,
+        changedFiles: rb.changedFiles, undoIds: rb.undoIds, toolEvents: res.toolEvents,
       };
       if (rec.status !== 'cancelled') {
         rec.done = true;
@@ -470,7 +479,8 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   // Prevent unhandled rejection when async polling returns early before donePromise settles
   rec.donePromise.catch(() => {});
 
-  const waitTimeoutMs = Number(input.waitTimeoutMs) || 0;
+  const rawWaitMs = Number(input.waitTimeoutMs) || 0;
+  const waitTimeoutMs = rawWaitMs > 0 ? Math.min(120000, rawWaitMs) : 0;
   if (waitTimeoutMs > 0) {
     await waitForTaskSettleOrWindow(rec, waitTimeoutMs);
     if (!rec.done) return formatPendingTaskSnapshot(rec);
@@ -514,29 +524,158 @@ export function cancelServiceDispatchedTask(svc, input = {}) {
     rec.done = true;
     rec.error = 'Cancelled by caller';
     try { rec.abortController.abort(new Error('Cancelled by caller')); } catch {}
-    try { svc._liveBroadcaster?.({ taskId, type: 'done', error: true, content: '[Cancelled]' }); } catch {}
+    try {
+      svc._liveBroadcaster?.({
+        taskId,
+        targetCascadeId: rec.targetCascadeId || '',
+        workspaceRoot: rec.workspaceRoot || '',
+        type: 'done',
+        stopped: true,
+      });
+    } catch {}
     notifyTaskWaiters(rec);
   }
   return { ok: true, taskId, status: rec.status, cancelled: true };
 }
 
 export async function executeServiceAskModel(svc, input = {}) {
+  if (svc._disposed) throw new Error('Service disposed');
   const prompt = String(input.prompt || '').trim();
   if (!prompt) throw new Error('prompt is required');
   const target = svc._findTargetModelFlexible(input.model || input.id || '');
   if (!target) throw new Error('No matching enabled custom model found in Obsidian Prism.');
+  if (!target.apiKey && !target.keylessAllowed) {
+    throw new Error(`API key not set for "${target.providerName || target.displayName}". Open Provider Manager to enter your key.`);
+  }
+
   const hasWs = Boolean(typeof input.workspaceRoot === 'string' && input.workspaceRoot.trim());
-  return await svc.streamChat({
-    id: target.id,
-    messages: [{ role: 'user', content: prompt }],
-    reasoningEffort: input.reasoningEffort,
-    workspaceRoot: hasWs ? input.workspaceRoot.trim() : '',
-    enableTools: hasWs,
-    readOnlyToolsOnly: true,
-    useAgyPrompt: hasWs,
-    systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt : undefined,
-    maxTotalTimeoutMs: Number(input.maxTotalTimeoutMs) || 145000,
+  const effort = normalizeReasoningEffort(input.reasoningEffort, target.reasoningEffort || 'high');
+  const maxTotalTimeoutMs = Number(input.maxTotalTimeoutMs) || (effort === 'max' || effort === 'xhigh' ? 1500000 : 1200000);
+  const rawWaitMs = Number(input.waitTimeoutMs) || 0;
+  const waitTimeoutMs = rawWaitMs > 0 ? Math.min(120000, rawWaitMs) : 0;
+
+  const store = ensureTaskStore(svc);
+  while (store.size >= MAX_TRACKED_TASKS) {
+    const finishedEntry = [...store.entries()].find(([, old]) => old?.done === true);
+    if (!finishedEntry) break;
+    store.delete(finishedEntry[0]);
+  }
+
+  const taskId = `ask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const title = String(input.title || '').trim() || prompt.split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0, 72) || 'Consultation';
+  const cleanWs = hasWs ? input.workspaceRoot.trim() : '';
+  const ownerCascadeId = resolveOwnerCascadeForTask({ explicitCascadeId: input.cascadeId || '', workspaceRoot: cleanWs, promptSnippet: prompt, homeDir: svc._homeDir });
+  const emitUi = (ev) => {
+    try { svc._liveBroadcaster?.({ taskId, targetCascadeId: ownerCascadeId, workspaceRoot: cleanWs, autoOpen: input.autoOpenDrawer !== false, ...ev }); } catch {}
+  };
+
+  const taskAc = new AbortController();
+  const rec = {
+    taskId, title, model: target.displayName, modelId: target.modelId, reasoningEffort: effort, writeMode: 'readonly',
+    targetCascadeId: ownerCascadeId, workspaceRoot: cleanWs,
+    status: 'running', done: false, createdAt: Date.now(), content: '', reasoning: '', toolEvents: [],
+    result: null, error: null, abortController: taskAc, waiters: new Set(), donePromise: null,
+  };
+  store.set(taskId, rec);
+
+  const hasCjk = /[\u3400-\u9FFF]/.test(`${title} ${prompt.slice(0, 200)}`);
+  const consultPrefix = hasCjk ? `[主会话评审 · ${target.displayName}]` : `[Consultation · ${target.displayName}]`;
+  emitUi({
+    type: 'start',
+    title,
+    promptPreview: `${consultPrefix} ${title}\n\n${prompt.slice(0, 1200)}`,
+    modelLabel: target.displayName,
+    effort,
   });
+
+  const onAbortCancel = () => {
+    try { svc.cancelStream({ streamId: taskId }); } catch {}
+  };
+  taskAc.signal.addEventListener('abort', onAbortCancel, { once: true });
+
+  rec.donePromise = (async () => {
+    try {
+      const res = await svc.streamChat(
+        {
+          id: target.id,
+          streamId: taskId,
+          cascadeId: ownerCascadeId,
+          messages: [{ role: 'user', content: prompt }],
+          reasoningEffort: effort,
+          workspaceRoot: cleanWs,
+          enableTools: hasWs,
+          readOnlyToolsOnly: true,
+          maxToolSteps: input.maxToolSteps !== undefined ? Number(input.maxToolSteps) : 8,
+          useAgyPrompt: hasWs,
+          systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt : undefined,
+          maxTotalTimeoutMs,
+        },
+        {
+          onChunk: (chunk) => {
+            rec.content = chunk.content || '';
+            rec.reasoning = chunk.reasoning || '';
+            if (Array.isArray(chunk.toolEvents)) rec.toolEvents = chunk.toolEvents;
+            emitUi({
+              type: 'chunk',
+              content: chunk.content,
+              reasoning: chunk.reasoning,
+              toolEventsVersion: chunk.toolEventsVersion,
+              toolEvents: chunk.toolEvents,
+              usage: chunk.usage,
+            });
+          },
+        }
+      );
+
+      emitUi({
+        type: 'done',
+        content: res.content,
+        reasoning: res.reasoning,
+        toolEvents: res.toolEvents,
+        latencyMs: res.latencyMs,
+        usage: res.usage,
+      });
+
+      const finalResult = {
+        ...res,
+        ok: true,
+        status: 'completed',
+        stopReason: res.stopReason || 'end_turn',
+        taskId,
+        title,
+        model: target.displayName,
+        displayName: res.displayName || target.displayName,
+        modelId: res.modelId || target.modelId,
+        reasoningEffort: res.reasoningEffort || effort,
+        changedFiles: [],
+        undoIds: [],
+      };
+      if (rec.status !== 'cancelled') {
+        rec.done = true;
+        rec.status = 'completed';
+        rec.result = finalResult;
+      }
+      notifyTaskWaiters(rec);
+      return finalResult;
+    } catch (err) {
+      const msg = sanitizeSecretText(err?.message || String(err));
+      rec.done = true;
+      rec.status = taskAc.signal.aborted ? 'cancelled' : 'failed';
+      rec.error = msg;
+      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: true, content: `[Error] ${msg}` });
+      notifyTaskWaiters(rec);
+      throw err;
+    } finally {
+      try { taskAc.signal.removeEventListener('abort', onAbortCancel); } catch {}
+    }
+  })();
+  rec.donePromise.catch(() => {});
+
+  if (waitTimeoutMs > 0) {
+    await waitForTaskSettleOrWindow(rec, waitTimeoutMs);
+    if (!rec.done) return formatPendingTaskSnapshot(rec);
+  }
+  return await rec.donePromise;
 }
 
 export async function executeServiceCompareModels(svc, input = {}) {
@@ -555,19 +694,22 @@ export async function executeServiceCompareModels(svc, input = {}) {
     targets = enabled.slice(0, 3);
   }
   if (targets.length === 0) throw new Error('No ready enabled custom models available for comparison.');
-  const perModelTimeoutMs = Math.min(140000, Math.max(5000, Number(input.perModelTimeoutMs) || 125000));
+  const perModelTimeoutMs = Math.min(150000, Math.max(5000, Number(input.perModelTimeoutMs) || 140000));
   const settled = await Promise.allSettled(
-    targets.map((t) =>
-      svc.streamChat({
+    targets.map(async (t, idx) => {
+      if (idx > 0) await new Promise((r) => setTimeout(r, idx * 220));
+      const targetDefaultEffort =
+        t.reasoningEffort === 'max' || t.reasoningEffort === 'xhigh' ? 'high' : t.reasoningEffort || 'high';
+      return svc.streamChat({
         id: t.id,
         messages: [{ role: 'user', content: prompt }],
-        reasoningEffort: input.reasoningEffort,
+        reasoningEffort: input.reasoningEffort !== undefined ? input.reasoningEffort : targetDefaultEffort,
         systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt : undefined,
         enableTools: false,
         useAgyPrompt: false,
         maxTotalTimeoutMs: perModelTimeoutMs,
-      })
-    )
+      });
+    })
   );
   const items = settled.map((item, idx) => {
     const t = targets[idx];
@@ -590,10 +732,12 @@ export async function executeServiceParallelTasks(svc, input = {}) {
   if (rawTasks.length === 0) throw new Error('tasks array (1 to 4 items) is required');
   const sharedWs = input.workspaceRoot || '';
   const sharedMode = input.writeMode === 'confirm' ? 'confirm' : 'auto';
-  const waitTimeoutMs = Number(input.waitTimeoutMs) || 0;
+  const rawWaitMs = Number(input.waitTimeoutMs) || 0;
+  const waitTimeoutMs = rawWaitMs > 0 ? Math.min(120000, rawWaitMs) : 0;
   const settled = await Promise.allSettled(
-    rawTasks.map((t, idx) =>
-      executeServiceDispatchTask(svc, {
+    rawTasks.map(async (t, idx) => {
+      if (idx > 0) await new Promise((r) => setTimeout(r, idx * 220));
+      return executeServiceDispatchTask(svc, {
         workspaceRoot: t.workspaceRoot || sharedWs,
         writeMode: t.writeMode || sharedMode,
         title: t.title || `Task #${idx + 1}`,
@@ -605,8 +749,8 @@ export async function executeServiceParallelTasks(svc, input = {}) {
         maxToolSteps: t.maxToolSteps,
         waitTimeoutMs,
         autoOpenDrawer: input.autoOpenDrawer !== false,
-      })
-    )
+      });
+    })
   );
   const results = settled.map((item, idx) => {
     if (item.status === 'fulfilled') return item.value;

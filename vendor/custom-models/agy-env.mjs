@@ -1,5 +1,5 @@
 // Obsidian Prism — Antigravity System Prompt, Progressive Skills, Rules & Local Stdio MCP Bridge
-// Read-only discovery with 10s TTL memory cache; supports both NDJSON and Content-Length MCP framing.
+// Read-only discovery with 60s TTL memory cache; supports both NDJSON and Content-Length MCP framing.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 
 const INTERNAL_SKIP_SKILLS = new Set(['swarm_monitor', 'swarm_narrator', 'swarm_pane', 'native_swarm']);
 const INTERNAL_SKIP_PLUGINS_FOR_RULES = new Set(['subagent-carbon-policy']);
-const ENV_CACHE_TTL_MS = 10000;
+const ENV_CACHE_TTL_MS = 60000;
 const _envCache = new Map();
 
 function readCached(key, forceRefresh, computeFn) {
@@ -75,7 +75,8 @@ function parseSkillFrontmatter(rawMarkdown, fallbackName) {
 function collectSkillsUnderDir(skillsParentDir, sourceTag, outList, seenNames) {
   try {
     if (!fs.existsSync(skillsParentDir)) return;
-    for (const ent of fs.readdirSync(skillsParentDir, { withFileTypes: true })) {
+    const entries = fs.readdirSync(skillsParentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
       if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
       const skillDir = path.join(skillsParentDir, ent.name);
       const skillMd = path.join(skillDir, 'SKILL.md');
@@ -114,7 +115,8 @@ export function discoverAntigravitySkills({ workspaceRoot = '', homeDir = os.hom
     const pluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
     try {
       if (fs.existsSync(pluginsDir)) {
-        for (const ent of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        const pluginEnts = fs.readdirSync(pluginsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const ent of pluginEnts) {
           if (!ent.isDirectory() || disabledPlugins.has(ent.name)) continue;
           collectSkillsUnderDir(path.join(pluginsDir, ent.name, 'skills'), `plugin:${ent.name}`, skills, seen);
         }
@@ -158,7 +160,7 @@ export function loadAntigravitySkillContent({ name, relativePath = '', workspace
       const subDir = path.join(rootReal, sub);
       try {
         if (fs.existsSync(subDir) && fs.statSync(subDir).isDirectory()) {
-          subEntries.push(...fs.readdirSync(subDir).slice(0, 16).map((f) => `${sub}/${f}`));
+          subEntries.push(...fs.readdirSync(subDir).sort((a, b) => a.localeCompare(b)).slice(0, 16).map((f) => `${sub}/${f}`));
         }
       } catch {}
     }
@@ -196,7 +198,7 @@ export function discoverAntigravityRules({ workspaceRoot = '', homeDir = os.home
         const rDir = path.join(workspaceRoot, d, 'rules');
         try {
           if (fs.existsSync(rDir)) {
-            for (const f of fs.readdirSync(rDir)) {
+            for (const f of fs.readdirSync(rDir).sort((a, b) => a.localeCompare(b))) {
               if (f.endsWith('.md')) tryReadRule(path.join(rDir, f), `workspace:${f}`);
             }
           }
@@ -210,11 +212,12 @@ export function discoverAntigravityRules({ workspaceRoot = '', homeDir = os.home
     const pluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
     try {
       if (fs.existsSync(pluginsDir)) {
-        for (const ent of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        const pluginEnts = fs.readdirSync(pluginsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const ent of pluginEnts) {
           if (!ent.isDirectory() || disabledPlugins.has(ent.name) || INTERNAL_SKIP_PLUGINS_FOR_RULES.has(ent.name)) continue;
           const rDir = path.join(pluginsDir, ent.name, 'rules');
           if (fs.existsSync(rDir)) {
-            for (const f of fs.readdirSync(rDir)) {
+            for (const f of fs.readdirSync(rDir).sort((a, b) => a.localeCompare(b))) {
               if (f.endsWith('.md')) tryReadRule(path.join(rDir, f), `plugin:${ent.name}/${f}`);
             }
           }
@@ -234,7 +237,7 @@ export function discoverLocalMcpServers({ homeDir = os.homedir(), forceRefresh =
       try {
         if (!fs.existsSync(jsonPath)) return;
         const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-        for (const [srvName, cfg] of Object.entries(parsed?.mcpServers || {})) {
+        for (const [srvName, cfg] of Object.entries(parsed?.mcpServers || {}).sort(([a], [b]) => a.localeCompare(b))) {
           if (!cfg || srvName === 'obsidian-prism-models') continue;
           if (typeof cfg.command !== 'string' || !cfg.command.trim()) continue;
           const qualifiedName = pluginName ? `${pluginName}_${srvName}` : srvName;
@@ -242,7 +245,7 @@ export function discoverLocalMcpServers({ homeDir = os.homedir(), forceRefresh =
           let toolNames = [];
           try {
             if (fs.existsSync(cachedDir)) {
-              toolNames = fs.readdirSync(cachedDir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
+              toolNames = fs.readdirSync(cachedDir).filter((f) => f.endsWith('.json')).sort((a, b) => a.localeCompare(b)).map((f) => f.slice(0, -5));
             }
           } catch {}
           servers.set(`${pluginName || 'user'}:${srvName}`, {
@@ -264,7 +267,8 @@ export function discoverLocalMcpServers({ homeDir = os.homedir(), forceRefresh =
     const pluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
     try {
       if (fs.existsSync(pluginsDir)) {
-        for (const ent of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        const pluginEnts = fs.readdirSync(pluginsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const ent of pluginEnts) {
           if (!ent.isDirectory() || disabledPlugins.has(ent.name)) continue;
           const pRoot = path.join(pluginsDir, ent.name);
           loadMcpJson(path.join(pRoot, 'mcp_config.json'), pRoot, ent.name);
@@ -467,6 +471,10 @@ export function composeAntigravitySystemPrompt({
     }
   }
 
+  if (baseSystemPrompt && String(baseSystemPrompt).trim()) {
+    parts.push(String(baseSystemPrompt).trim());
+  }
+
   if (Array.isArray(pinnedSkillNames) && pinnedSkillNames.length > 0) {
     for (const sName of pinnedSkillNames.slice(0, 3)) {
       try {
@@ -474,10 +482,6 @@ export function composeAntigravitySystemPrompt({
         parts.push(`<pinned_skill>\n${loaded}\n</pinned_skill>`);
       } catch {}
     }
-  }
-
-  if (baseSystemPrompt && String(baseSystemPrompt).trim()) {
-    parts.push(String(baseSystemPrompt).trim());
   }
   return parts.join('\n\n');
 }

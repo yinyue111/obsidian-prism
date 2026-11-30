@@ -12,7 +12,7 @@ const {
 const { reconcileConfigAliases } = require('../config/schema.cjs');
 const { resolveBundleCachePathOption } = require('../compiler/cache-validate.cjs');
 const { minifyEmbeddedCssTemplate } = require('../compiler/js-serializer.cjs');
-const { minifySingleSource } = require('../compiler/js-string-pool.cjs');
+const { minifySingleSource, minifyMultiSources } = require('../compiler/js-string-pool.cjs');
 const { CHANNEL_MAIN_FRAME_HOST_GUARD } = require('./host-guard.cjs');
 const { PERIODIC_PICKER_MODULE_FILES } = require('./registry.cjs');
 
@@ -359,12 +359,22 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
       opts,
       compileFn: () => {
         const parts = [];
+        let runAllowProps = null;
+        let runSrcs = [];
+        const flushRun = () => {
+          if (runSrcs.length === 0) return;
+          const minPart = minifyMultiSources(runSrcs, { allowMemberProps: runAllowProps, foldCssAndTemplates: true });
+          if (minPart) parts.push(minPart);
+          runSrcs = [];
+        };
         for (const item of fileEntries) {
           const buf = Buffer.isBuffer(item.content) ? item.content : fs.readFileSync(item.fullPath);
           const allowMemberProps = PERIODIC_PICKER_DATA_ONLY_MODULES.has(item.name);
-          const minPart = minifySingleSource(buf.toString('utf8'), { allowMemberProps, foldCssAndTemplates: true });
-          if (minPart) parts.push(minPart);
+          if (runAllowProps !== null && runAllowProps !== allowMemberProps) flushRun();
+          runAllowProps = allowMemberProps;
+          runSrcs.push(buf.toString('utf8'));
         }
+        flushRun();
         const minRuntime = parts.join(';\n');
         const codeHash = minRuntime ? computeHash(minRuntime) : '';
         return { minRuntime, codeHash };
@@ -435,8 +445,9 @@ return mountOrReuse()}catch(err){return{ok:false,status: 'error', channel: 'peri
       opts,
       compileFn: () => {
         const studioSrc = minifyEmbeddedCssTemplate(fs.readFileSync(studioPath, 'utf8'));
-        const combined = hasUsage ? `${fs.readFileSync(usagePath, 'utf8')}\n;\n${studioSrc}` : studioSrc;
-        const minRuntime = minifySingleSource(combined);
+        const minRuntime = hasUsage
+          ? minifyMultiSources([fs.readFileSync(usagePath, 'utf8'), studioSrc], { allowMemberProps: true, foldCssAndTemplates: true })
+          : minifySingleSource(studioSrc, { foldCssAndTemplates: true });
         const codeHash = computeHash(minRuntime);
         return { minRuntime, codeHash };
       },

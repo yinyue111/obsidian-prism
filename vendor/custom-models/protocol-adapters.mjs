@@ -5,24 +5,52 @@
 import crypto from 'node:crypto';
 import { verifyOutboundUrlSafety } from '../../src/security/net-guard.mjs';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
+import { normalizeBaseUrl } from './providers-catalog.mjs';
 import {
-  normalizeBaseUrl,
-  MAX_CHAT_MESSAGES,
-  MAX_CHAT_CONTENT_LEN,
-} from './providers-catalog.mjs';
-import {
+  sanitizeMessages,
+  createThinkTagStreamSplitter,
+  deriveSessionCacheKey,
   buildProtocolPayload,
   extractChunkUsage,
   mergeStreamUsage,
+  handleResponsesSseEvent,
+  applyNonStreamJsonPayload,
 } from './protocol-payloads.mjs';
 
+export { sanitizeMessages, createThinkTagStreamSplitter };
+
 const DEFAULT_FETCH_TIMEOUT_MS = 20000;
-const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 90000;
-const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45000;
-const DEFAULT_MAX_TOTAL_TIMEOUT_MS = 900000;
-const MAX_IMAGES_PER_MESSAGE = 4;
-const MAX_IMAGE_BASE64_LEN = 3600000; // ~2.6 MB binary
-const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 120000;
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90000;
+const DEFAULT_MAX_TOTAL_TIMEOUT_MS = 1200000;
+const RETRYABLE_HTTP_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529]);
+const _learnedModelMaxTokens = new Map();
+const _noResponsesApiBaseUrls = new Set();
+const _confirmedResponsesApiBaseUrls = new Set();
+export function clearLearnedModelMaxTokens() {
+  _learnedModelMaxTokens.clear();
+  _noResponsesApiBaseUrls.clear();
+  _confirmedResponsesApiBaseUrls.clear();
+}
+
+function hasOutboundProxyEnv() {
+  return Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy);
+}
+
+export function resolveEffortStreamTimeouts(effort) {
+  const eff = String(effort || '').trim().toLowerCase();
+  if (eff === 'max' || eff === 'xhigh') {
+    return { firstByteMs: 300000, idleMs: 240000, maxTotalMs: 1500000 };
+  }
+  if (eff === 'high') {
+    return { firstByteMs: 210000, idleMs: 150000, maxTotalMs: DEFAULT_MAX_TOTAL_TIMEOUT_MS };
+  }
+  return {
+    firstByteMs: DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+    idleMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    maxTotalMs: DEFAULT_MAX_TOTAL_TIMEOUT_MS,
+  };
+}
 
 function createTimeoutController(timeoutMs, externalSignal = null) {
   const ac = new AbortController();
@@ -78,18 +106,71 @@ export function createStreamWatchdog({
   };
 }
 
-function buildAuthHeaders(protocol, apiKey) {
+function buildAuthHeaders(protocol, apiKey, baseUrl = '') {
   const headers = { Accept: 'application/json' };
   const key = typeof apiKey === 'string' ? apiKey.trim() : '';
   if (protocol === 'anthropic-messages') {
     headers['anthropic-version'] = '2023-06-01';
-    if (key) headers['x-api-key'] = key;
+    if (key) {
+      headers['x-api-key'] = key;
+      if (baseUrl && !/api\.anthropic\.com/i.test(baseUrl)) headers.Authorization = `Bearer ${key}`;
+    }
   } else if (protocol === 'google-gemini') {
     if (key) headers['x-goog-api-key'] = key;
   } else if (key) {
     headers.Authorization = `Bearer ${key}`;
   }
   return headers;
+}
+
+function sleepWithSignal(ms, signal) {
+  if (!ms || ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(() => {
+      if (signal) { try { signal.removeEventListener('abort', onAbort); } catch {} }
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isTransientStreamError(msg = '') {
+  return /without emitting any response|冷却期|rate.?limit|too many requests|overloaded|server_error|bad.?gateway|gateway.?time|service.?unavailable|temporarily|upstream.*(?:error|unavailable|reset|closed)|channel.*(?:unavailable|cooldown|busy)|ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_SOCKET|socket hang up|terminated|繁忙|限流|负载|稍后重试/i.test(
+    String(msg || '')
+  );
+}
+
+function computeRetryDelayMs(resHeaders, errMsg, attemptIdx, isMockFetch, preferQuickStickySwitch = false) {
+  if (isMockFetch) return 40 * (attemptIdx + 1);
+  if (preferQuickStickySwitch && attemptIdx === 0) return 1200 + Math.floor(Math.random() * 250);
+  let headerMs = 0;
+  const raMs = resHeaders?.get?.('retry-after-ms');
+  const ra = resHeaders?.get?.('retry-after');
+  if (raMs && Number.isFinite(Number(raMs)) && Number(raMs) > 0) {
+    headerMs = Math.min(30000, Math.ceil(Number(raMs)));
+  } else if (ra) {
+    const sec = Number(ra);
+    if (Number.isFinite(sec) && sec > 0) headerMs = Math.min(30000, Math.ceil(sec * 1000));
+    else {
+      const parsedTs = Date.parse(ra);
+      if (Number.isFinite(parsedTs) && parsedTs > Date.now()) headerMs = Math.min(30000, parsedTs - Date.now() + 250);
+    }
+  }
+  let cooldownMs = 0;
+  const txt = String(errMsg || '');
+  const tsMatch = /最早\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2}\s+\d{1,2}:\d{2}:\d{2})\s*恢复/.exec(txt);
+  if (tsMatch) {
+    const targetMs = new Date(tsMatch[1].replace(/-/g, '/')).getTime();
+    if (Number.isFinite(targetMs) && targetMs > Date.now() && targetMs - Date.now() <= 35000) {
+      cooldownMs = targetMs - Date.now() + 450;
+    }
+  } else {
+    const secMatch = /retry (?:after|in)\s+(\d+(?:\.\d+)?)\s*s/i.exec(txt);
+    if (secMatch && Number(secMatch[1]) > 0) cooldownMs = Math.min(30000, Math.ceil(Number(secMatch[1]) * 1000) + 250);
+  }
+  const base = [1500, 3500, 7500][Math.min(attemptIdx, 2)] + Math.floor(Math.random() * 350);
+  return Math.max(800, cooldownMs || headerMs || base);
 }
 
 async function readErrorSnippet(res) {
@@ -115,133 +196,6 @@ function safeParseJsonArgs(raw) {
     const parsed = JSON.parse(s);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch { return {}; }
-}
-
-function normalizeImagesArray(rawImages) {
-  if (!Array.isArray(rawImages) || rawImages.length === 0) return null;
-  const out = [];
-  for (const img of rawImages.slice(0, MAX_IMAGES_PER_MESSAGE)) {
-    if (!img || typeof img !== 'object') continue;
-    let mimeType = String(img.mimeType || 'image/png').trim().toLowerCase();
-    let data = String(img.data || img.base64 || '').trim();
-    const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(data);
-    if (dataUrlMatch) {
-      mimeType = dataUrlMatch[1].toLowerCase();
-      data = dataUrlMatch[2].trim();
-    }
-    if (!ALLOWED_IMAGE_MIMES.has(mimeType) || !data || data.length > MAX_IMAGE_BASE64_LEN) continue;
-    out.push({ mimeType, data });
-  }
-  return out.length > 0 ? out : null;
-}
-
-export function sanitizeMessages(messages, systemPrompt = '') {
-  const sys = typeof systemPrompt === 'string' ? systemPrompt.trim() : '';
-  const rawList = Array.isArray(messages) ? messages : [];
-  let list = rawList;
-  if (rawList.length > MAX_CHAT_MESSAGES) {
-    const sysHead = [];
-    let firstUser = null;
-    for (const m of rawList) {
-      if (!m || typeof m !== 'object') continue;
-      const r = String(m.role || '').trim().toLowerCase();
-      if (r === 'system') sysHead.push(m);
-      else if (r === 'user' && !firstUser) { firstUser = m; break; }
-    }
-    let tailStart = Math.max(0, rawList.length - MAX_CHAT_MESSAGES + sysHead.length + (firstUser ? 1 : 0));
-    while (tailStart < rawList.length) {
-      const r = String(rawList[tailStart]?.role || '').trim().toLowerCase();
-      if (r === 'tool' || (!firstUser && r === 'assistant')) tailStart += 1;
-      else break;
-    }
-    const tail = rawList.slice(tailStart);
-    list = [
-      ...sysHead.filter((m) => !tail.includes(m)),
-      ...(firstUser && !tail.includes(firstUser) ? [firstUser] : []),
-      ...tail,
-    ];
-  }
-  const normalized = [];
-  const validToolIds = new Set();
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const roleRaw = String(item.role || '').trim().toLowerCase();
-    if (roleRaw === 'tool') {
-      const tcId = String(item.toolCallId || item.tool_call_id || '');
-      if (tcId && !validToolIds.has(tcId)) continue;
-      normalized.push({
-        role: 'tool',
-        toolCallId: tcId,
-        toolName: String(item.toolName || item.name || ''),
-        content: String(item.content ?? '').slice(0, MAX_CHAT_CONTENT_LEN),
-      });
-      continue;
-    }
-    if (roleRaw !== 'user' && roleRaw !== 'assistant' && roleRaw !== 'system') continue;
-    const content = String(item.content ?? '').slice(0, MAX_CHAT_CONTENT_LEN);
-    const toolCalls = Array.isArray(item.toolCalls) ? item.toolCalls : null;
-    const thinkingBlocks = Array.isArray(item.thinkingBlocks) ? item.thinkingBlocks : null;
-    const images = roleRaw === 'user' ? normalizeImagesArray(item.images) : null;
-    if (!content.trim() && (!toolCalls || toolCalls.length === 0) && !images) continue;
-    const entry = { role: roleRaw, content };
-    if (toolCalls && toolCalls.length > 0) {
-      entry.toolCalls = toolCalls;
-      for (const tc of toolCalls) { if (tc?.id) validToolIds.add(String(tc.id)); }
-    }
-    if (thinkingBlocks && thinkingBlocks.length > 0) entry.thinkingBlocks = thinkingBlocks;
-    if (images) entry.images = images;
-    normalized.push(entry);
-  }
-  while (normalized.length > 0 && normalized[0].role !== 'user' && normalized[0].role !== 'system') {
-    if (normalized[0].role === 'assistant' && normalized[0].toolCalls) {
-      const dropIds = new Set(normalized[0].toolCalls.map((tc) => String(tc?.id || '')).filter(Boolean));
-      normalized.shift();
-      while (normalized.length > 0 && normalized[0].role === 'tool' && dropIds.has(normalized[0].toolCallId)) {
-        normalized.shift();
-      }
-      continue;
-    }
-    normalized.shift();
-  }
-  if (normalized.length === 0) throw new Error('At least one non-empty message is required');
-  return { system: sys, messages: normalized };
-}
-
-export function createThinkTagStreamSplitter(onDelta) {
-  let buffer = '';
-  let inThink = false;
-
-  const flushSafePrefix = (forceAll = false) => {
-    while (buffer.length > 0) {
-      const tag = inThink ? '</think>' : '<think>';
-      const idx = buffer.indexOf(tag);
-      if (idx >= 0) {
-        const before = buffer.slice(0, idx);
-        if (before) onDelta(inThink ? { reasoningDelta: before } : { contentDelta: before });
-        buffer = buffer.slice(idx + tag.length);
-        inThink = !inThink;
-        continue;
-      }
-      if (forceAll) {
-        onDelta(inThink ? { reasoningDelta: buffer } : { contentDelta: buffer });
-        buffer = '';
-        break;
-      }
-      let keep = 0;
-      for (let len = Math.min(buffer.length, tag.length - 1); len >= 1; len--) {
-        if (tag.startsWith(buffer.slice(-len))) { keep = len; break; }
-      }
-      const emitPart = keep > 0 ? buffer.slice(0, buffer.length - keep) : buffer;
-      if (emitPart) onDelta(inThink ? { reasoningDelta: emitPart } : { contentDelta: emitPart });
-      buffer = keep > 0 ? buffer.slice(buffer.length - keep) : '';
-      break;
-    }
-  };
-
-  return {
-    push(chunk) { if (chunk) { buffer += chunk; flushSafePrefix(false); } },
-    end() { flushSafePrefix(true); },
-  };
 }
 
 const STOP_STREAM = Symbol('stop_stream');
@@ -279,14 +233,18 @@ export async function fetchProviderModels(entry, opts = {}) {
   const baseUrl = normalizeBaseUrl(entry.baseUrl, protocol);
   const endpoint = protocol === 'ollama' ? `${baseUrl}/api/tags` : `${baseUrl}/models`;
 
-  await verifyOutboundUrlSafety(endpoint, { dnsLookup: opts.dnsLookup, skipDnsLookup: Boolean(opts.skipDnsLookup) });
+  await verifyOutboundUrlSafety(endpoint, {
+    dnsLookup: opts.dnsLookup,
+    skipDnsLookup: Boolean(opts.skipDnsLookup),
+    allowUnresolvedForProxy: hasOutboundProxyEnv(),
+  });
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const tc = createTimeoutController(opts.timeoutMs || DEFAULT_FETCH_TIMEOUT_MS, opts.signal);
   const t0 = Date.now();
   try {
     const res = await fetchImpl(endpoint, {
       method: 'GET',
-      headers: buildAuthHeaders(protocol, entry.apiKey),
+      headers: buildAuthHeaders(protocol, entry.apiKey, baseUrl),
       redirect: 'error',
       signal: tc.signal,
     });
@@ -317,42 +275,63 @@ export async function fetchProviderModels(entry, opts = {}) {
 }
 
 export async function streamProviderChat(entry, rawMessages, opts = {}) {
-  const protocol = entry.protocol || 'openai-completions';
-  const baseUrl = normalizeBaseUrl(entry.baseUrl, protocol);
+  const configuredProtocol = entry.protocol || 'openai-completions';
+  const baseUrl = normalizeBaseUrl(entry.baseUrl, configuredProtocol);
   const modelId = String(entry.modelId || '').trim();
   if (!modelId) throw new Error('Model ID is required');
 
+  const canAutoResponses =
+    configuredProtocol === 'openai-completions' &&
+    opts.allowAutoResponses !== false &&
+    (opts.allowAutoResponses === true || !opts.fetchImpl) &&
+    /^(?:gpt-[56]|codex)/i.test(modelId) &&
+    !_noResponsesApiBaseUrls.has(baseUrl) &&
+    !/openrouter\.ai|dashscope\.aliyuncs\.com|siliconflow\.cn|bigmodel\.cn|api\.deepseek\.com|api\.mistral\.ai|127\.0\.0\.1|localhost/i.test(baseUrl);
+  let protocol = canAutoResponses ? 'openai-responses' : configuredProtocol;
+  let autoUpgradedToResponses = canAutoResponses;
+
   const { system, messages } = sanitizeMessages(rawMessages, opts.systemPrompt ?? entry.systemPrompt ?? '');
-  const maxTokens = Number(opts.maxOutputTokens ?? entry.maxOutputTokens ?? 32000) || 32000;
+  const rawMaxTokens = Number(opts.maxOutputTokens ?? entry.maxOutputTokens ?? 32000) || 32000;
+  const capCacheKey = !opts.fetchImpl ? `${configuredProtocol}|${baseUrl}|${modelId}` : '';
+  const learnedCap = capCacheKey ? _learnedModelMaxTokens.get(capCacheKey) : 0;
+  const maxTokens = learnedCap && learnedCap < rawMaxTokens ? learnedCap : rawMaxTokens;
   const requestedEffort = opts.reasoningEffort !== undefined ? opts.reasoningEffort : entry.reasoningEffort;
 
+  const baseSessionKey = typeof opts.sessionCacheKey === 'string' && opts.sessionCacheKey.trim() ? opts.sessionCacheKey.trim() : '';
   const firstBuild = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, requestedEffort, {
     toolChoice: opts.toolChoice,
+    sessionCacheKey: baseSessionKey,
+    respectExplicitMaxTokens: Boolean(learnedCap && learnedCap < rawMaxTokens),
   });
-  await verifyOutboundUrlSafety(firstBuild.endpoint, { dnsLookup: opts.dnsLookup, skipDnsLookup: Boolean(opts.skipDnsLookup) });
+  await verifyOutboundUrlSafety(firstBuild.endpoint, {
+    dnsLookup: opts.dnsLookup,
+    skipDnsLookup: Boolean(opts.skipDnsLookup),
+    allowUnresolvedForProxy: hasOutboundProxyEnv(),
+  });
 
-  const headers = {
-    ...buildAuthHeaders(protocol, entry.apiKey),
+  const makeReqHeaders = (proto, sessKey) => ({
+    ...buildAuthHeaders(proto, entry.apiKey, baseUrl),
     'Content-Type': 'application/json',
-    Accept: protocol === 'ollama' ? 'application/x-ndjson' : 'text/event-stream',
-  };
+    Accept: proto === 'ollama' ? 'application/x-ndjson' : 'text/event-stream',
+    ...(sessKey && (proto === 'openai-completions' || proto === 'openai-responses') && !/api\.openai\.com/i.test(baseUrl)
+      ? { session_id: sessKey, 'x-session-id': sessKey }
+      : {}),
+  });
 
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const isMockFetch = Boolean(opts.fetchImpl) && !opts.realBackoff;
+  const effTimeouts = resolveEffortStreamTimeouts(requestedEffort);
   const explicitTimeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
   const tc = createStreamWatchdog({
-    firstByteTimeoutMs: explicitTimeoutMs || Number(opts.firstByteTimeoutMs) || DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+    firstByteTimeoutMs: explicitTimeoutMs || Number(opts.firstByteTimeoutMs) || effTimeouts.firstByteMs,
     idleTimeoutMs: explicitTimeoutMs
       ? Math.min(explicitTimeoutMs, DEFAULT_STREAM_IDLE_TIMEOUT_MS)
-      : Number(opts.idleTimeoutMs) || DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-    maxTotalTimeoutMs: explicitTimeoutMs || Number(opts.maxTotalTimeoutMs) || DEFAULT_MAX_TOTAL_TIMEOUT_MS,
+      : Number(opts.idleTimeoutMs) || effTimeouts.idleMs,
+    maxTotalTimeoutMs: explicitTimeoutMs || Number(opts.maxTotalTimeoutMs) || effTimeouts.maxTotalMs,
     externalSignal: opts.signal,
   });
   const t0 = Date.now();
-  let fullContent = '';
-  let fullReasoning = '';
-  let sawTerminal = false;
-  let finishReason = '';
-  let streamUsage = null;
+  let fullContent = '', fullReasoning = '', sawTerminal = false, finishReason = '', streamUsage = null;
   const toolCallAccum = new Map();
   const thinkingBlockAccum = new Map();
 
@@ -364,9 +343,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     }
     if (id) {
       const nextId = String(id);
-      if (!slot.id || (slot.id.startsWith('fc_') && nextId.startsWith('call_'))) {
-        slot.id = nextId;
-      }
+      if (!slot.id || (slot.id.startsWith('fc_') && nextId.startsWith('call_'))) slot.id = nextId;
     }
     if (name) slot.name += String(name);
     if (argsChunk) slot.rawArgs += String(argsChunk);
@@ -374,12 +351,32 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     if (thoughtSignature) slot.thoughtSignature = String(thoughtSignature);
   };
 
+  const upsertRespFunctionCall = (outIdx, item, overwriteArgs = false) => {
+    const key = `resp-fc-${outIdx}`;
+    let slot = toolCallAccum.get(key);
+    if (!slot) {
+      slot = { id: '', name: '', rawArgs: '', argsObj: null, thoughtSignature: '' };
+      toolCallAccum.set(key, slot);
+    }
+    const nextId = String(item?.call_id || item?.id || '');
+    if (nextId && (!slot.id || slot.id.startsWith('fc_'))) slot.id = nextId;
+    if (item?.name && !slot.name) slot.name = String(item.name);
+    if (typeof item?.arguments === 'string' && item.arguments && (overwriteArgs || !slot.rawArgs)) slot.rawArgs = item.arguments;
+  };
+
+  const saveRespReasoningItem = (outIdx, item) => {
+    if (!item?.encrypted_content) return;
+    thinkingBlockAccum.set(`resp-th-${outIdx}`, {
+      type: 'responses_reasoning',
+      id: String(item.id || ''),
+      summary: Array.isArray(item.summary) ? item.summary : [],
+      encryptedContent: String(item.encrypted_content),
+    });
+  };
+
   const pushThinkingBlockPart = (idxKey, { type = 'thinking', thinking = '', signature = '', data = '' }) => {
     let blk = thinkingBlockAccum.get(idxKey);
-    if (!blk) {
-      blk = { type, thinking: '', signature: '', data: '' };
-      thinkingBlockAccum.set(idxKey, blk);
-    }
+    if (!blk) { blk = { type, thinking: '', signature: '', data: '' }; thinkingBlockAccum.set(idxKey, blk); }
     if (thinking) blk.thinking += String(thinking);
     if (signature) blk.signature += String(signature);
     if (data) blk.data += String(data);
@@ -389,252 +386,302 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     if (!contentDelta && !reasoningDelta) return;
     if (contentDelta) fullContent += contentDelta;
     if (reasoningDelta) fullReasoning += reasoningDelta;
-    if (typeof opts.onChunk === 'function') {
-      opts.onChunk({ contentDelta, reasoningDelta, content: fullContent, reasoning: fullReasoning });
-    }
+    if (typeof opts.onChunk === 'function') opts.onChunk({ contentDelta, reasoningDelta, content: fullContent, reasoning: fullReasoning });
   };
-  const splitter = createThinkTagStreamSplitter(emitDelta);
+  let splitter = createThinkTagStreamSplitter(emitDelta);
 
   try {
-    let curEffort = requestedEffort;
-    let useMaxComp = firstBuild.bodyObj.max_completion_tokens !== undefined;
-    let omitToolChoice = false;
-    let omitStreamOptions = false;
-    let activeBody = firstBuild.bodyObj;
-    let res = await fetchImpl(firstBuild.endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(activeBody),
-      redirect: 'error',
-      signal: tc.signal,
-    });
+    let curEffort = requestedEffort, curMaxTokens = maxTokens;
+    let maxTokensClamped = Boolean(learnedCap && learnedCap < rawMaxTokens);
+    let useMaxComp = firstBuild.bodyObj.max_completion_tokens !== undefined, swappedMaxComp = false;
+    let omitToolChoice = false, omitStreamOptions = false, omitCacheControl = false, omitPromptCacheKey = false;
+    let forceSystemRole = false, omitEncryptedReasoning = false, omitReasoningSummary = false, stickySaltIdx = 0;
+    const currentSessionKey = () =>
+      !baseSessionKey ? '' : stickySaltIdx === 0 ? baseSessionKey : deriveSessionCacheKey(baseSessionKey, `r${stickySaltIdx}`);
 
-    // Adaptive HTTP 400 fallback: handles stream_options, max_tokens<->max_completion_tokens swap, tool_choice fallback & max->xhigh->high->off downgrade
-    for (let retry = 0; !res.ok && res.status === 400 && retry < 5; retry++) {
-      const errTxt = await readErrorSnippet(res);
-      let changed = false;
-      if (protocol === 'openai-completions' && !omitStreamOptions && /stream_options|include_usage/i.test(errTxt)) {
-        omitStreamOptions = true;
-        changed = true;
-      }
-      if (protocol === 'openai-completions' && /max_tokens|max_completion_tokens/i.test(errTxt)) {
-        useMaxComp = !useMaxComp;
-        changed = true;
-      }
-      if (!omitToolChoice && opts.toolChoice === 'none' && /tool_choice|toolConfig|functionCallingConfig|tools/i.test(errTxt)) {
-        omitToolChoice = true;
-        changed = true;
-      }
-      if (
-        (!/stream_options|include_usage/i.test(errTxt) || /reasoning_effort|thinking|effort/i.test(errTxt)) &&
-        /reasoning_effort|thinking|budget_tokens|thinkingConfig|effort|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) &&
-        curEffort &&
-        curEffort !== 'off'
-      ) {
-        curEffort = curEffort === 'max' ? 'xhigh' : curEffort === 'xhigh' ? 'high' : null;
-        changed = true;
-      }
-      if (!changed) throw new Error(`HTTP ${res.status}: ${errTxt}`);
-      const rebuilt = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, curEffort, {
+    const rebuildCurrent = () =>
+      buildProtocolPayload(protocol, baseUrl, modelId, system, messages, curMaxTokens, opts.tools, curEffort, {
         useMaxCompletionTokens: useMaxComp,
+        respectExplicitMaxTokens: maxTokensClamped,
         toolChoice: opts.toolChoice,
         omitToolChoice,
         omitStreamOptions,
+        omitCacheControl,
+        omitPromptCacheKey,
+        forceSystemRole,
+        omitEncryptedReasoning,
+        omitReasoningSummary,
+        sessionCacheKey: currentSessionKey(),
       });
-      activeBody = rebuilt.bodyObj;
-      res = await fetchImpl(rebuilt.endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(activeBody),
-        redirect: 'error',
-        signal: tc.signal,
-      });
-    }
 
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await readErrorSnippet(res)}`);
-    tc.touchData();
-
-    const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
-    const isJsonNonStream = contentType.includes('application/json') && protocol !== 'ollama';
-
-    if (isJsonNonStream) {
-      const json = await res.json();
-      tc.touchData();
-      sawTerminal = true;
-      streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, json));
-      finishReason = String(
-        json?.stop_reason || json?.candidates?.[0]?.finishReason || json?.choices?.[0]?.finish_reason || ''
-      );
-      if (protocol === 'anthropic-messages' && Array.isArray(json?.content)) {
-        json.content.forEach((blk, idx) => {
-          if (blk?.type === 'thinking' && blk.thinking) {
-            emitDelta({ reasoningDelta: String(blk.thinking) });
-            pushThinkingBlockPart(`ant-th-${idx}`, { type: 'thinking', thinking: blk.thinking, signature: blk.signature || '' });
-          } else if (blk?.type === 'redacted_thinking' && blk.data) {
-            pushThinkingBlockPart(`ant-th-${idx}`, { type: 'redacted_thinking', data: blk.data });
-          } else if (blk?.type === 'text' && blk.text) {
-            emitDelta({ contentDelta: String(blk.text) });
-          } else if (blk?.type === 'tool_use' && blk.name) {
-            pushToolCallPart(`ant-${idx}`, { id: blk.id, name: blk.name, argsObj: blk.input || {} });
-          }
-        });
-      } else if (protocol === 'google-gemini') {
-        const parts = json?.candidates?.[0]?.content?.parts || [];
-        parts.forEach((p, idx) => {
-          if (p?.thought && p.text) emitDelta({ reasoningDelta: String(p.text) });
-          else if (p?.text) emitDelta({ contentDelta: String(p.text) });
-          if (p?.functionCall?.name) {
-            pushToolCallPart(`gem-${idx}`, {
-              name: p.functionCall.name,
-              argsObj: p.functionCall.args || {},
-              thoughtSignature: p.thoughtSignature || '',
-            });
-          }
-        });
-      } else {
-        const choice = json?.choices?.[0]?.message || {};
-        if (choice.reasoning_content || choice.reasoning) {
-          emitDelta({ reasoningDelta: String(choice.reasoning_content || choice.reasoning) });
-        }
-        if (choice.content) splitter.push(String(choice.content));
-        if (Array.isArray(choice.tool_calls)) {
-          choice.tool_calls.forEach((tcItem, idx) => {
-            pushToolCallPart(`oai-${idx}`, {
-              id: tcItem?.call_id || tcItem?.id,
-              name: tcItem?.function?.name,
-              argsChunk: tcItem?.function?.arguments,
-            });
+    const postOnce = async (initialBuild) => {
+      let curBuild = initialBuild;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const r = await fetchImpl(curBuild.endpoint, {
+            method: 'POST',
+            headers: makeReqHeaders(protocol, currentSessionKey()),
+            body: JSON.stringify(curBuild.bodyObj),
+            redirect: 'error',
+            signal: tc.signal,
           });
+          if (!RETRYABLE_HTTP_STATUS.has(r.status) || attempt >= 3 || tc.signal.aborted) return { res: r, build: curBuild };
+          let errPeek = '';
+          if (r.status === 429 || r.status === 529) errPeek = await readErrorSnippet(r);
+          else { try { await r.body?.cancel?.(); } catch {} }
+          const hadSticky = Boolean(baseSessionKey);
+          if (hadSticky) stickySaltIdx += 1;
+          await sleepWithSignal(computeRetryDelayMs(r.headers, errPeek, attempt, isMockFetch, hadSticky), tc.signal);
+          if (tc.signal.aborted) throw tc.signal.reason || new Error('Request aborted');
+          if (hadSticky) curBuild = rebuildCurrent();
+        } catch (netErr) {
+          if (tc.signal.aborted || attempt >= 3) throw netErr;
+          if (baseSessionKey) stickySaltIdx += 1;
+          await sleepWithSignal(computeRetryDelayMs(null, netErr?.message, attempt, isMockFetch, Boolean(baseSessionKey)), tc.signal);
+          if (tc.signal.aborted) throw tc.signal.reason || netErr;
+          if (baseSessionKey) curBuild = rebuildCurrent();
         }
       }
-      splitter.end();
-    } else if (protocol === 'ollama') {
-      let olIdx = 0;
-      await consumeLineStream(res.body, (line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        let obj;
-        try { obj = JSON.parse(trimmed); } catch { return; }
-        tc.touchData();
-        streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, obj));
-        if (obj?.error) throw new Error(sanitizeSecretText(String(obj.error)));
-        if (obj?.done) {
-          sawTerminal = true;
-          finishReason = String(obj.done_reason || 'stop');
+      throw new Error('Unreachable retry state');
+    };
+
+    let isJsonNonStream = false;
+    for (let streamAttempt = 0; streamAttempt < 3; streamAttempt++) {
+      if (streamAttempt > 0) {
+        fullContent = ''; fullReasoning = ''; sawTerminal = false; finishReason = ''; streamUsage = null;
+        toolCallAccum.clear(); thinkingBlockAccum.clear();
+        splitter = createThinkTagStreamSplitter(emitDelta);
+      }
+      try {
+        let { res, build: curBuild } = await postOnce(streamAttempt === 0 ? firstBuild : rebuildCurrent());
+        let activeBody = curBuild.bodyObj;
+
+        if (autoUpgradedToResponses && !res.ok && (res.status === 404 || res.status === 405 || res.status === 501)) {
+          _noResponsesApiBaseUrls.add(baseUrl);
+          protocol = 'openai-completions';
+          autoUpgradedToResponses = false;
+          ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
+          activeBody = curBuild.bodyObj;
         }
-        const msg = obj?.message || {};
-        if (msg.thinking) emitDelta({ reasoningDelta: String(msg.thinking) });
-        if (msg.content) splitter.push(String(msg.content));
-        if (Array.isArray(msg.tool_calls)) {
-          for (const tcItem of msg.tool_calls) {
-            pushToolCallPart(`ol-${olIdx++}`, {
-              name: tcItem?.function?.name,
-              argsObj: safeParseJsonArgs(tcItem?.function?.arguments),
-            });
+
+        for (let retry = 0; !res.ok && (res.status === 400 || res.status === 422) && retry < 7; retry++) {
+          const errTxt = await readErrorSnippet(res);
+          if (autoUpgradedToResponses && !_confirmedResponsesApiBaseUrls.has(baseUrl) && /not found|unsupported.*endpoint|unknown.*url|messages.*required|field required.*messages/i.test(errTxt)) {
+            _noResponsesApiBaseUrls.add(baseUrl);
+            protocol = 'openai-completions';
+            autoUpgradedToResponses = false;
+            ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
+            activeBody = curBuild.bodyObj;
+            continue;
           }
+          let changed = false, handledSpecificParam = false;
+          if (protocol === 'openai-completions' && !omitStreamOptions && /stream_options|include_usage/i.test(errTxt)) {
+            omitStreamOptions = changed = handledSpecificParam = true;
+          }
+          if (protocol === 'openai-responses' && !omitEncryptedReasoning && /encrypted_content|\binclude\b/i.test(errTxt)) {
+            omitEncryptedReasoning = changed = handledSpecificParam = true;
+          }
+          if (protocol === 'openai-responses' && !omitReasoningSummary && /\bsummary\b/i.test(errTxt)) {
+            omitReasoningSummary = changed = handledSpecificParam = true;
+          }
+          if (!omitPromptCacheKey && activeBody.prompt_cache_key && /prompt_cache_key|\buser\b.*(?:unrecognized|unsupported|extra_forbidden|unknown|invalid)|(?:unrecognized|unsupported|extra_forbidden|unknown|invalid).*\buser\b/i.test(errTxt)) {
+            omitPromptCacheKey = changed = handledSpecificParam = true;
+          }
+          if (!omitCacheControl && /cache_control|ephemeral|content.*(?:string|text)|invalid.*content/i.test(errTxt)) {
+            omitCacheControl = changed = handledSpecificParam = true;
+          }
+          if ((protocol === 'openai-completions' || protocol === 'openai-responses') && !forceSystemRole && /\bdeveloper\b|invalid.*role|role.*(?:system|user|assistant)/i.test(errTxt)) {
+            forceSystemRole = changed = handledSpecificParam = true;
+          }
+          const isTokenOrCtxErr =
+            /max_tokens|max_completion_tokens|max_output_tokens|(?:maximum|exceed).*context.*length|context.*(?:length|window|limit).*exceed|prompt is too long|requested\s+\d+\s+tokens/i.test(errTxt);
+          if (isTokenOrCtxErr && (protocol === 'openai-completions' || protocol === 'openai-responses' || protocol === 'anthropic-messages')) {
+            const sentMax = Number(activeBody.max_output_tokens || activeBody.max_tokens || activeBody.max_completion_tokens || curMaxTokens) || curMaxTokens;
+            const ctxMath = /maximum context length is\s*(\d{4,7})[\s\S]*?\((\d{1,7})\s+in (?:the )?(?:messages|prompt|input)/i.exec(errTxt);
+            const rangeMatch = /(?:<=|less than(?:\s+or\s+equal\s+to)?|maximum(?:\s+of|\s+is|\s+value)?|range\s*\[\s*\d+\s*,\s*|at most|>\s*)\s*(\d{3,6})/i.exec(errTxt);
+            const isContextWindowOverflow = /(?:context|input|prompt).*(?:length|limit|window|exceed|too long)|\binput_tokens\b|\+/i.test(errTxt);
+            if (ctxMath && Number(ctxMath[1]) - Number(ctxMath[2]) - 1024 >= 1024 && Number(ctxMath[1]) - Number(ctxMath[2]) - 1024 < sentMax) {
+              curMaxTokens = Number(ctxMath[1]) - Number(ctxMath[2]) - 1024;
+              maxTokensClamped = changed = handledSpecificParam = true;
+            } else if (!isContextWindowOverflow && rangeMatch && Number(rangeMatch[1]) >= 1024 && Number(rangeMatch[1]) < sentMax) {
+              curMaxTokens = Number(rangeMatch[1]);
+              maxTokensClamped = changed = handledSpecificParam = true;
+              if (capCacheKey) { if (_learnedModelMaxTokens.size > 128) _learnedModelMaxTokens.clear(); _learnedModelMaxTokens.set(capCacheKey, curMaxTokens); }
+            } else if ((isContextWindowOverflow || /range|exceed|maximum|too large|less than|<=/i.test(errTxt)) && sentMax > 4096) {
+              curMaxTokens = sentMax > 32000 ? 24576 : sentMax > 16384 ? 12288 : sentMax > 8192 ? 6144 : 4096;
+              maxTokensClamped = changed = handledSpecificParam = true;
+              if (capCacheKey && !isContextWindowOverflow) { if (_learnedModelMaxTokens.size > 128) _learnedModelMaxTokens.clear(); _learnedModelMaxTokens.set(capCacheKey, curMaxTokens); }
+            } else if (protocol === 'openai-completions' && !swappedMaxComp) {
+              useMaxComp = !useMaxComp;
+              swappedMaxComp = changed = handledSpecificParam = true;
+            }
+          }
+          if (!omitToolChoice && opts.toolChoice === 'none' && /tool_choice|toolConfig|functionCallingConfig|tools/i.test(errTxt)) {
+            omitToolChoice = changed = handledSpecificParam = true;
+          }
+          if (
+            (!handledSpecificParam || /reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b/i.test(errTxt)) &&
+            /reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) &&
+            curEffort &&
+            curEffort !== 'off'
+          ) {
+            curEffort = curEffort === 'max' ? 'xhigh' : curEffort === 'xhigh' ? 'high' : curEffort === 'high' ? 'medium' : null;
+            changed = true;
+          }
+          if (!changed) {
+            if (autoUpgradedToResponses && !_confirmedResponsesApiBaseUrls.has(baseUrl)) {
+              _noResponsesApiBaseUrls.add(baseUrl);
+              protocol = 'openai-completions';
+              autoUpgradedToResponses = false;
+              ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
+              activeBody = curBuild.bodyObj;
+              continue;
+            }
+            throw new Error(`HTTP ${res.status}: ${errTxt}`);
+          }
+          ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
+          activeBody = curBuild.bodyObj;
         }
-        if (obj?.done) return STOP_STREAM;
-      });
-      splitter.end();
-    } else {
-      let gemCallCounter = 0;
-      await consumeLineStream(res.body, (line) => {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data:')) return;
-        const dataStr = trimmed.slice(5).trim();
-        if (!dataStr) return;
-        if (dataStr === '[DONE]') {
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${await readErrorSnippet(res)}`);
+        if (autoUpgradedToResponses) _confirmedResponsesApiBaseUrls.add(baseUrl);
+
+        const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+        isJsonNonStream = contentType.includes('application/json') && protocol !== 'ollama';
+        let sawRespTextDelta = false, sawRespReasoningDelta = false;
+        const respCtx = {
+          emitDelta, splitter, pushToolCallPart, pushThinkingBlockPart, upsertRespFunctionCall, saveRespReasoningItem,
+          hasReasoning: () => fullReasoning.length > 0 && !fullReasoning.endsWith('\n'),
+          sawTextDelta: () => sawRespTextDelta,
+          sawReasoningDelta: () => sawRespReasoningDelta,
+          markTextDelta: () => { sawRespTextDelta = true; },
+          markReasoningDelta: () => { sawRespReasoningDelta = true; },
+          setTerminal: (fr) => { sawTerminal = true; finishReason = fr; },
+        };
+
+        if (isJsonNonStream) {
+          const json = await res.json();
           tc.touchData();
           sawTerminal = true;
-          return STOP_STREAM;
-        }
-        let obj;
-        try { obj = JSON.parse(dataStr); } catch { return; }
-        tc.touchData();
-        streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, obj));
-        if (obj?.error) {
-          const msg = obj.error?.message || (typeof obj.error === 'string' ? obj.error : 'Stream error');
-          throw new Error(sanitizeSecretText(String(msg)));
-        }
-        if (protocol === 'anthropic-messages') {
-          const bIdx = obj?.index ?? 0;
-          if (obj?.type === 'message_stop') {
-            sawTerminal = true;
-            return STOP_STREAM;
-          } else if (obj?.type === 'message_delta' && obj?.delta?.stop_reason) {
-            finishReason = String(obj.delta.stop_reason);
-            sawTerminal = true;
-          } else if (obj?.type === 'content_block_start') {
-            const cb = obj.content_block;
-            if (cb?.type === 'tool_use') {
-              const hasInitInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0;
-              pushToolCallPart(`ant-${bIdx}`, { id: cb.id, name: cb.name, argsObj: hasInitInput ? cb.input : null });
-            } else if (cb?.type === 'thinking') {
-              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', thinking: cb.thinking || '', signature: cb.signature || '' });
-            } else if (cb?.type === 'redacted_thinking') {
-              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'redacted_thinking', data: cb.data || '' });
+          streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, json));
+          finishReason = applyNonStreamJsonPayload(protocol, json, respCtx);
+        } else if (protocol === 'ollama') {
+          let olIdx = 0;
+          await consumeLineStream(res.body, (line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return;
+            let obj;
+            try { obj = JSON.parse(trimmed); } catch { return; }
+            tc.touchData();
+            streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, obj));
+            if (obj?.error) throw new Error(sanitizeSecretText(String(obj.error)));
+            if (obj?.done) { sawTerminal = true; finishReason = String(obj.done_reason || 'stop'); }
+            const msg = obj?.message || {};
+            if (msg.thinking) emitDelta({ reasoningDelta: String(msg.thinking) });
+            if (msg.content) splitter.push(String(msg.content));
+            if (Array.isArray(msg.tool_calls)) {
+              for (const tcItem of msg.tool_calls) pushToolCallPart(`ol-${olIdx++}`, { name: tcItem?.function?.name, argsObj: safeParseJsonArgs(tcItem?.function?.arguments) });
             }
-          } else if (obj?.type === 'content_block_delta') {
-            const delta = obj.delta;
-            if (delta?.type === 'thinking_delta' && delta.thinking) {
-              emitDelta({ reasoningDelta: String(delta.thinking) });
-              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', thinking: delta.thinking });
-            } else if (delta?.type === 'signature_delta' && delta.signature) {
-              pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', signature: delta.signature });
-            } else if (delta?.type === 'text_delta' && delta.text) {
-              emitDelta({ contentDelta: String(delta.text) });
-            } else if (delta?.type === 'input_json_delta' && delta.partial_json) {
-              pushToolCallPart(`ant-${bIdx}`, { argsChunk: delta.partial_json });
-            }
-          }
-        } else if (protocol === 'google-gemini') {
-          const gfr = obj?.candidates?.[0]?.finishReason;
-          if (gfr) {
-            finishReason = String(gfr);
-            sawTerminal = true;
-          }
-          const parts = obj?.candidates?.[0]?.content?.parts || [];
-          for (const p of parts) {
-            if (p?.thought && p.text) emitDelta({ reasoningDelta: String(p.text) });
-            else if (p?.text) emitDelta({ contentDelta: String(p.text) });
-            if (p?.functionCall?.name) {
-              pushToolCallPart(`gem-${gemCallCounter++}`, {
-                name: p.functionCall.name,
-                argsObj: p.functionCall.args || {},
-                thoughtSignature: p.thoughtSignature || '',
-              });
-            }
-          }
+            if (obj?.done) return STOP_STREAM;
+          });
+          splitter.end();
         } else {
-          const ofr = obj?.choices?.[0]?.finish_reason;
-          if (ofr) {
-            finishReason = String(ofr);
-            sawTerminal = true;
-          }
-          const delta = obj?.choices?.[0]?.delta || obj?.choices?.[0]?.message || {};
-          const rDelta = delta.reasoning_content || delta.reasoning || '';
-          if (rDelta) emitDelta({ reasoningDelta: String(rDelta) });
-          if (typeof delta.content === 'string' && delta.content) splitter.push(delta.content);
-          if (Array.isArray(delta.tool_calls)) {
-            for (const tcItem of delta.tool_calls) {
-              const rawIdx = tcItem.index ?? 0;
-              const rawId = String(tcItem.call_id || tcItem.id || '');
-              const fnName = tcItem.function?.name || '';
-              let slotKey = `oai-${rawIdx}`;
-              const existing = toolCallAccum.get(slotKey);
-              if (existing && existing.name && fnName && existing.id && rawId && existing.id !== rawId && !(existing.id.startsWith('fc_') && rawId.startsWith('call_')) && !(existing.id.startsWith('call_') && rawId.startsWith('fc_'))) {
-                slotKey = `oai-${rawIdx}-${rawId}`;
+          let gemCallCounter = 0;
+          await consumeLineStream(res.body, (line) => {
+            const trimmed = line.trim();
+            if (!trimmed || !trimmed.startsWith('data:')) return;
+            const dataStr = trimmed.slice(5).trim();
+            if (!dataStr) return;
+            if (dataStr === '[DONE]') { tc.touchData(); sawTerminal = true; return STOP_STREAM; }
+            let obj;
+            try { obj = JSON.parse(dataStr); } catch { return; }
+            tc.touchData();
+            streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, obj));
+            if (protocol === 'openai-responses') {
+              try {
+                if (handleResponsesSseEvent(obj, respCtx)) return STOP_STREAM;
+              } catch (reErr) {
+                throw new Error(sanitizeSecretText(String(reErr?.message || reErr)));
               }
-              pushToolCallPart(slotKey, {
-                id: rawId,
-                name: fnName,
-                argsChunk: tcItem.function?.arguments || '',
-              });
+              return;
             }
-          }
+            if (obj?.error) {
+              const msg = obj.error?.message || (typeof obj.error === 'string' ? obj.error : 'Stream error');
+              throw new Error(sanitizeSecretText(String(msg)));
+            }
+            if (protocol === 'anthropic-messages') {
+              const bIdx = obj?.index ?? 0;
+              if (obj?.type === 'message_stop') { sawTerminal = true; return STOP_STREAM; }
+              if (obj?.type === 'message_delta' && obj?.delta?.stop_reason) { finishReason = String(obj.delta.stop_reason); sawTerminal = true; }
+              else if (obj?.type === 'content_block_start') {
+                const cb = obj.content_block;
+                if (cb?.type === 'tool_use') {
+                  const hasInitInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0;
+                  pushToolCallPart(`ant-${bIdx}`, { id: cb.id, name: cb.name, argsObj: hasInitInput ? cb.input : null });
+                } else if (cb?.type === 'thinking') pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', thinking: cb.thinking || '', signature: cb.signature || '' });
+                else if (cb?.type === 'redacted_thinking') pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'redacted_thinking', data: cb.data || '' });
+              } else if (obj?.type === 'content_block_delta') {
+                const delta = obj.delta;
+                if (delta?.type === 'thinking_delta' && delta.thinking) { emitDelta({ reasoningDelta: String(delta.thinking) }); pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', thinking: delta.thinking }); }
+                else if (delta?.type === 'signature_delta' && delta.signature) pushThinkingBlockPart(`ant-th-${bIdx}`, { type: 'thinking', signature: delta.signature });
+                else if (delta?.type === 'text_delta' && delta.text) emitDelta({ contentDelta: String(delta.text) });
+                else if (delta?.type === 'input_json_delta' && delta.partial_json) pushToolCallPart(`ant-${bIdx}`, { argsChunk: delta.partial_json });
+              }
+            } else if (protocol === 'google-gemini') {
+              const gfr = obj?.candidates?.[0]?.finishReason;
+              if (gfr) { finishReason = String(gfr); sawTerminal = true; }
+              for (const p of obj?.candidates?.[0]?.content?.parts || []) {
+                if (p?.thought && p.text) emitDelta({ reasoningDelta: String(p.text) });
+                else if (p?.text) emitDelta({ contentDelta: String(p.text) });
+                if (p?.functionCall?.name) pushToolCallPart(`gem-${gemCallCounter++}`, { name: p.functionCall.name, argsObj: p.functionCall.args || {}, thoughtSignature: p.thoughtSignature || '' });
+              }
+            } else {
+              const ofr = obj?.choices?.[0]?.finish_reason;
+              if (ofr) { finishReason = String(ofr); sawTerminal = true; }
+              const delta = obj?.choices?.[0]?.delta || obj?.choices?.[0]?.message || {};
+              const rDelta = delta.reasoning_content || delta.reasoning || '';
+              if (rDelta) emitDelta({ reasoningDelta: String(rDelta) });
+              if (typeof delta.content === 'string' && delta.content) splitter.push(delta.content);
+              if (Array.isArray(delta.tool_calls)) {
+                for (const tcItem of delta.tool_calls) {
+                  const rawIdx = tcItem.index ?? 0, rawId = String(tcItem.call_id || tcItem.id || ''), fnName = tcItem.function?.name || '';
+                  let slotKey = `oai-${rawIdx}`;
+                  const existing = toolCallAccum.get(slotKey);
+                  if (existing && existing.name && fnName && existing.id && rawId && existing.id !== rawId && !(existing.id.startsWith('fc_') && rawId.startsWith('call_')) && !(existing.id.startsWith('call_') && rawId.startsWith('fc_'))) {
+                    slotKey = `oai-${rawIdx}-${rawId}`;
+                  }
+                  pushToolCallPart(slotKey, { id: rawId, name: fnName, argsChunk: tcItem.function?.arguments || '' });
+                }
+              }
+            }
+          });
+          splitter.end();
         }
-      });
-      splitter.end();
+
+        if (!isJsonNonStream && !sawTerminal && !fullContent.trim() && toolCallAccum.size === 0) {
+          throw new Error(
+            fullReasoning
+              ? 'Upstream stream disconnected prematurely during thinking before emitting response (incomplete SSE EOF)'
+              : 'Upstream stream closed without emitting any response'
+          );
+        }
+        break;
+      } catch (streamErr) {
+        const canRetryStream =
+          streamAttempt < 2 &&
+          !tc.signal.aborted &&
+          !tc.isTimedOut() &&
+          !opts.signal?.aborted &&
+          !fullContent.trim() &&
+          toolCallAccum.size === 0 &&
+          (!fullReasoning.trim() || (!/incomplete SSE EOF/i.test(String(streamErr?.message || '')) && fullReasoning.trim().length < 800)) &&
+          isTransientStreamError(streamErr?.message);
+        if (!canRetryStream) throw streamErr;
+        const hadSticky = Boolean(baseSessionKey);
+        if (hadSticky) stickySaltIdx += 1;
+        await sleepWithSignal(computeRetryDelayMs(null, streamErr?.message, streamAttempt, isMockFetch, hadSticky && streamAttempt === 0), tc.signal);
+        if (tc.signal.aborted) throw streamErr;
+      }
     }
 
     const toolCalls = [];
@@ -658,21 +705,13 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       }
       const rawCallId = slot.id || `call_${crypto.randomBytes(6).toString('hex')}`;
       const callObj = {
-        id: protocol === 'openai-completions' && rawCallId.startsWith('fc_') ? `call_${rawCallId.slice(3)}` : rawCallId,
+        id: (protocol === 'openai-completions' || protocol === 'openai-responses') && rawCallId.startsWith('fc_') ? `call_${rawCallId.slice(3)}` : rawCallId,
         name,
         args: parsedArgs || {},
       };
       if (argsParseError) callObj.argsParseError = argsParseError;
       if (slot.thoughtSignature) callObj.thoughtSignature = slot.thoughtSignature;
       toolCalls.push(callObj);
-    }
-
-    if (!isJsonNonStream && !sawTerminal && !fullContent.trim() && toolCalls.length === 0) {
-      throw new Error(
-        fullReasoning
-          ? 'Upstream stream disconnected prematurely during thinking before emitting response (incomplete SSE EOF)'
-          : 'Upstream stream closed without emitting any response'
-      );
     }
 
     let truncatedByLength = false;
@@ -686,7 +725,9 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
 
     const thinkingBlocks = [];
     for (const blk of thinkingBlockAccum.values()) {
-      if (blk.type === 'redacted_thinking' && blk.data) {
+      if (blk.type === 'responses_reasoning' && blk.encryptedContent) {
+        thinkingBlocks.push({ type: 'responses_reasoning', id: blk.id, summary: blk.summary, encryptedContent: blk.encryptedContent });
+      } else if (blk.type === 'redacted_thinking' && blk.data) {
         thinkingBlocks.push({ type: 'redacted_thinking', data: blk.data });
       } else if (blk.type === 'thinking' && blk.thinking && blk.signature) {
         thinkingBlocks.push({ type: 'thinking', thinking: blk.thinking, signature: blk.signature });

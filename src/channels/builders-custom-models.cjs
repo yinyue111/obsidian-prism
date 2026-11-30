@@ -11,7 +11,7 @@ const {
 } = require('../utils/fs-safe.cjs');
 const { reconcileConfigAliases } = require('../config/schema.cjs');
 const { resolveBundleCachePathOption } = require('../compiler/cache-validate.cjs');
-const { minifySingleSource } = require('../compiler/js-string-pool.cjs');
+const { minifySingleSource, minifyMultiSources } = require('../compiler/js-string-pool.cjs');
 const { CHANNEL_MAIN_FRAME_HOST_GUARD } = require('./host-guard.cjs');
 
 function createCustomModelsChannelBuilders({ rootDir, readConfig, bundleCache }) {
@@ -20,28 +20,47 @@ function createCustomModelsChannelBuilders({ rootDir, readConfig, bundleCache })
     return cfg?.customModelsModule !== 'off' && cfg?.customModelsModule !== false;
   }
 
+  let cachedModalSig = '';
+  let cachedModalExpr = '';
+  function buildCustomModelsModalExpression() {
+    const modalPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-modal.js');
+    if (!fs.existsSync(modalPath)) return '';
+    const sig = getFileSig(modalPath);
+    if (cachedModalExpr && cachedModalSig === sig) return cachedModalExpr;
+    const minModal = minifySingleSource(fs.readFileSync(modalPath, 'utf8'), {
+      allowMemberProps: false,
+      foldCssAndTemplates: true,
+    });
+    cachedModalSig = sig;
+    cachedModalExpr = minModal ? `(() => { try { ${minModal}; return { ok: true }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; } })()` : '';
+    return cachedModalExpr;
+  }
+
   function readCompiledCustomModelsAssets(opts = null) {
     const ctxBridgePath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-context-bridge.js');
     const extrasPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-composer-extras.js');
+    const uiKitPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-ui-kit.js');
+    const uxProPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-ux-pro.js');
     const clientPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-client.js');
     const settingsUiPath = path.join(rootDir, 'vendor', 'custom-models', 'custom-models-settings-ui.js');
     if (!fs.existsSync(clientPath) || !fs.existsSync(settingsUiPath)) {
       return { sig: '', minClient: '', minSettingsUi: '', codeHash: '' };
     }
-    const hasCtxBridge = fs.existsSync(ctxBridgePath);
-    const hasExtras = fs.existsSync(extrasPath);
-    const sig = `${hasCtxBridge ? getFileSig(ctxBridgePath) : '0'}|${hasExtras ? getFileSig(extrasPath) : '0'}|${getFileSig(clientPath)}|${getFileSig(settingsUiPath)}`;
+    const optPaths = [
+      ['vendor/custom-models/custom-models-context-bridge.js', ctxBridgePath],
+      ['vendor/custom-models/custom-models-composer-extras.js', extrasPath],
+      ['vendor/custom-models/custom-models-ui-kit.js', uiKitPath],
+      ['vendor/custom-models/custom-models-ux-pro.js', uxProPath],
+    ];
+    const sig = `${optPaths.map(([, p]) => (fs.existsSync(p) ? getFileSig(p) : '0')).join('|')}|${getFileSig(clientPath)}|${getFileSig(settingsUiPath)}`;
     const cachePath = resolveBundleCachePathOption(opts);
     const curMem = bundleCache.getChannelMemCache('customModels');
     if (!cachePath && curMem && curMem.sig === sig && curMem.codeHash) {
       return curMem;
     }
     const fileEntries = [];
-    if (hasCtxBridge) {
-      fileEntries.push({ rel: 'vendor/custom-models/custom-models-context-bridge.js', fullPath: ctxBridgePath });
-    }
-    if (hasExtras) {
-      fileEntries.push({ rel: 'vendor/custom-models/custom-models-composer-extras.js', fullPath: extrasPath });
+    for (const [rel, fullPath] of optPaths) {
+      if (fs.existsSync(fullPath)) fileEntries.push({ rel, fullPath });
     }
     fileEntries.push(
       { rel: 'vendor/custom-models/custom-models-client.js', fullPath: clientPath },
@@ -53,16 +72,13 @@ function createCustomModelsChannelBuilders({ rootDir, readConfig, bundleCache })
       fileEntries,
       opts,
       compileFn: () => {
-        const clientParts = [];
-        if (hasCtxBridge) {
-          clientParts.push(minifySingleSource(fs.readFileSync(ctxBridgePath, 'utf8'), { allowMemberProps: false }));
+        const clientSources = [fs.readFileSync(settingsUiPath, 'utf8')];
+        for (const [, fullPath] of optPaths) {
+          if (fs.existsSync(fullPath)) clientSources.push(fs.readFileSync(fullPath, 'utf8'));
         }
-        if (hasExtras) {
-          clientParts.push(minifySingleSource(fs.readFileSync(extrasPath, 'utf8'), { allowMemberProps: false }));
-        }
-        clientParts.push(minifySingleSource(fs.readFileSync(clientPath, 'utf8'), { allowMemberProps: false }));
-        const minClient = clientParts.join(';\n');
-        const minSettingsUi = minifySingleSource(fs.readFileSync(settingsUiPath, 'utf8'), { allowMemberProps: false });
+        clientSources.push(fs.readFileSync(clientPath, 'utf8'));
+        const minClient = minifyMultiSources(clientSources, { allowMemberProps: false, foldCssAndTemplates: true });
+        const minSettingsUi = 'void 0';
         const codeHash = computeHash(`${minClient}\n${minSettingsUi}`);
         return { minClient, minSettingsUi, codeHash };
       },
@@ -191,6 +207,7 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
   return {
     shouldEnableCustomModels,
     buildCustomModelsExpression,
+    buildCustomModelsModalExpression,
   };
 }
 

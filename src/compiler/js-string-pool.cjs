@@ -491,6 +491,30 @@ function minifySingleSource(src, opts = null) {
   return plainMin;
 }
 
+function minifyMultiSources(sources, opts = null) {
+  const list = Array.isArray(sources) ? sources.filter((s) => typeof s === 'string' && s.trim().length > 0) : [];
+  if (list.length === 0) return '';
+  if (list.length === 1) return minifySingleSource(list[0], opts);
+  const foldCss = !opts || opts.foldCssAndTemplates !== false;
+  const joined = [];
+  for (let sIdx = 0; sIdx < list.length; sIdx++) {
+    if (joined.length > 0) joined.push({ type: 'punc', val: ';' });
+    const rawTokens = foldCss ? foldStaticCssConstTokens(tokenizeJs(list[sIdx])) : tokenizeJs(list[sIdx]);
+    const mangled = mangleSafeLocals(rawTokens);
+    const tokens = foldCss ? desugarInterpolatedTemplateTokens(mangled) : mangled;
+    for (let i = 0; i < tokens.length; i++) joined.push(tokens[i]);
+  }
+  const poolOpts = opts && Object.prototype.hasOwnProperty.call(opts, 'allowMemberProps')
+    ? opts
+    : { ...(opts || {}), allowMemberProps: false };
+  const plainMin = serializeTokens(joined);
+  const packedMin = internAndPackModuleStrings(joined, poolOpts);
+  if (packedMin && Buffer.byteLength(packedMin, 'utf8') + 40 < Buffer.byteLength(plainMin, 'utf8')) {
+    return packedMin;
+  }
+  return plainMin;
+}
+
 module.exports = {
   scanModulePoolCandidates,
   SAFE_ALIAS_GLOBALS,
@@ -498,4 +522,5 @@ module.exports = {
   internAndPackModuleStrings,
   minifyJs,
   minifySingleSource,
+  minifyMultiSources,
 };

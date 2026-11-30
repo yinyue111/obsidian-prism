@@ -142,7 +142,7 @@ export function planChannelsForHeal(orch, entry, cfg, probe, now) {
     let hashMismatch = false;
     if (spec.probeHashKey && expectedHash) {
       hashMismatch =
-        id === 'wallpaper'
+        id === 'wallpaper' || id === 'customModels'
           ? Boolean(probe[spec.probeHashKey] && probe[spec.probeHashKey] !== expectedHash)
           : probe[spec.probeHashKey] !== expectedHash;
     }

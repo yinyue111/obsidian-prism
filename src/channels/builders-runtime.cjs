@@ -13,7 +13,7 @@ const {
 const { reconcileConfigAliases } = require('../config/schema.cjs');
 const { resolveBundleCachePathOption } = require('../compiler/cache-validate.cjs');
 const { minifyEmbeddedCssTemplate } = require('../compiler/js-serializer.cjs');
-const { minifySingleSource } = require('../compiler/js-string-pool.cjs');
+const { minifySingleSource, minifyMultiSources } = require('../compiler/js-string-pool.cjs');
 const { stripUnusedUpstreamMenuObserver } = require('../compiler/part-preprocess.cjs');
 const { CHANNEL_MAIN_FRAME_HOST_GUARD } = require('./host-guard.cjs');
 
@@ -63,10 +63,14 @@ function createRuntimeChannelBuilders({ rootDir, readConfig, bundleCache }) {
       fileEntries,
       opts,
       compileFn: () => {
-        const vialMin = minifySingleSource(fs.readFileSync(absPaths[0], 'utf8'), { allowMemberProps: false });
-        const bridgeMin = minifySingleSource(minifyEmbeddedCssTemplate(fs.readFileSync(absPaths[1], 'utf8')), { allowMemberProps: false });
-        const fallbackMin = minifySingleSource(minifyEmbeddedCssTemplate(fs.readFileSync(absPaths[2], 'utf8')), { allowMemberProps: false });
-        const minRuntime = [vialMin, bridgeMin, fallbackMin].join(';\n');
+        const minRuntime = minifyMultiSources(
+          [
+            fs.readFileSync(absPaths[0], 'utf8'),
+            minifyEmbeddedCssTemplate(fs.readFileSync(absPaths[1], 'utf8')),
+            minifyEmbeddedCssTemplate(fs.readFileSync(absPaths[2], 'utf8')),
+          ],
+          { allowMemberProps: false, foldCssAndTemplates: true }
+        );
         const codeHash = computeHash(minRuntime);
         return { minRuntime, codeHash };
       },
@@ -206,11 +210,13 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
       opts,
       compileFn: () => {
         const upPre = stripUnusedUpstreamMenuObserver(fs.readFileSync(upPath, 'utf8'));
-        const upMin = minifySingleSource(upPre, { allowMemberProps: false });
-        const coMin = minifySingleSource(fs.readFileSync(coPath, 'utf8'), { allowMemberProps: false });
+        const pooled = minifyMultiSources([upPre, fs.readFileSync(coPath, 'utf8')], {
+          allowMemberProps: false,
+          foldCssAndTemplates: true,
+        });
         const minRuntime =
           'globalThis.__agCodexEffortSliderDisableAutoBoot=!0;if(typeof window!=="undefined")window.__agCodexEffortSliderDisableAutoBoot=!0;\n' +
-          `${upMin};\n${coMin}`;
+          pooled;
         const codeHash = computeHash(minRuntime);
         return { minRuntime, codeHash };
       },

@@ -368,7 +368,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
   if (f.scriptField && id !== 'sidebar') {
     const needScriptReplace =
       !entry[f.scriptField] ||
-      (id === 'wallpaper' && Boolean(chHash && entry[f.scriptSigField] !== chHash)) ||
+      ((id === 'wallpaper' || id === 'customModels') && Boolean(chHash && entry[f.scriptSigField] !== chHash)) ||
       (id !== 'omni' && id !== 'thought' && !spec.tracksSkippedNonHost && Boolean(chSig && entry[f.scriptSigField] !== chSig));
     if (needScriptReplace) {
       const addedId = await replaceEntryNewDocScript(entry, f.scriptField, activeExpr);
@@ -383,7 +383,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
     else if (id === 'inlineDiff') needsEval = !probe.hasInlineDiff || !entry.inlineDiffMounted;
     else if (id === 'wallpaper') needsEval = !probe.hasWallpaper || !probe.hasWallpaperUi || hashMismatch || !entry.wallpaperMounted;
     else if (id === 'suggester') needsEval = probe.hasSuggester === false || probe.hasSuggesterUi === false || !entry.suggesterMounted;
-    else if (id === 'customModels') needsEval = probe.hasCustomModels === false || probe.hasCustomModelsUi === false || !entry.customModelsMounted;
+    else if (id === 'customModels') needsEval = probe.hasCustomModels === false || probe.hasCustomModelsUi === false || hashMismatch || !entry.customModelsMounted;
     else needsEval = !probe[f.probeHasField] || Boolean(chHash && f.probeHashField && probe[f.probeHashField] !== chHash);
   }
   if (!needsEval || entry.session.closed) return;

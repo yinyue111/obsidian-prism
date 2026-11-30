@@ -169,11 +169,18 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
   let result;
   let svc = null;
   try {
-    svc = await rpc.channelOrchestrator.ensureCustomModelsService();
-    attachDaemonCustomModelsBroadcaster(svc, () => rpc.sessionRegistry.sessions, resolveTrustedBroadcastContextId);
-    if (!svc || typeof svc.handleAction !== 'function') {
-      result = { ok: false, error: 'custom_models_service_unavailable' };
-    } else if (action === 'chat-stream') {
+    if (action === 'ensure-modal-ui') {
+      const modalExpr = rpc.getCdp?.()?.buildCustomModelsModalExpression?.() || '';
+      if (modalExpr && checkCtx()) {
+        await sendEval(entry.session, modalExpr, executionContextId, 4000);
+      }
+      result = { ok: Boolean(modalExpr) };
+    } else {
+      svc = await rpc.channelOrchestrator.ensureCustomModelsService();
+      attachDaemonCustomModelsBroadcaster(svc, () => rpc.sessionRegistry.sessions, resolveTrustedBroadcastContextId);
+      if (!svc || typeof svc.handleAction !== 'function') {
+        result = { ok: false, error: 'custom_models_service_unavailable' };
+      } else if (action === 'chat-stream') {
       let throttledTimer = null;
       let latestChunk = null;
       let sentContent = '';
@@ -234,8 +241,9 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
         clearTimeout(throttledTimer);
         flushChunk();
       }
-    } else {
-      result = await svc.handleAction(action, actionPayload);
+      } else {
+        result = await svc.handleAction(action, actionPayload);
+      }
     }
   } catch (err) {
     result = { ok: false, error: sanitizeSecretText(err?.message || err) };

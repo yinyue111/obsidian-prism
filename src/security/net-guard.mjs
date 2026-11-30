@@ -241,7 +241,16 @@ export async function verifyOutboundUrlSafety(urlStr, opts = {}) {
   const lookupFn =
     typeof opts.dnsLookup === 'function'
       ? opts.dnsLookup
-      : (hostname) => dns.promises.lookup(hostname, { all: true });
+      : (hostname) => {
+          let dnsTimer = null;
+          const timeoutPromise = new Promise((_, reject) => {
+            dnsTimer = setTimeout(() => reject(new Error(`DNS lookup timed out for ${hostname}`)), 6000);
+            if (typeof dnsTimer.unref === 'function') dnsTimer.unref();
+          });
+          return Promise.race([dns.promises.lookup(hostname, { all: true }), timeoutPromise]).finally(() => {
+            if (dnsTimer) clearTimeout(dnsTimer);
+          });
+        };
 
   let records;
   try {

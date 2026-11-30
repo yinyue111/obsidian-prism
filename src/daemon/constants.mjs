@@ -77,6 +77,7 @@ export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
   'cancel-chat',
   'export-config',
   'import-config',
+  'ensure-modal-ui',
 ]);
 
 export const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

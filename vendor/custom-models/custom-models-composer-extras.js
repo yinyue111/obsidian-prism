@@ -20,11 +20,11 @@
       role: m.role, modelLabel: m.modelLabel, effort: m.effort,
       content: redactVaultTxt(String(m.content || '').slice(0, maxChars)),
       reasoning: redactVaultTxt(String(m.reasoning || '').slice(0, Math.floor(maxChars / 2))),
-      latencyMs: m.latencyMs, usage: m.usage, error: m.error,
+      latencyMs: m.latencyMs, usage: m.usage, error: m.error, stopped: m.stopped,
       toolEvents: Array.isArray(m.toolEvents)
         ? m.toolEvents.slice(-10).map((e) => ({
             name: e.name, summary: redactVaultTxt(String(e.summary || '').slice(0, 240)), relPath: e.relPath, status: e.status,
-            addedLines: e.addedLines, removedLines: e.removedLines, undoId: e.undoId,
+            durationMs: e.durationMs, addedLines: e.addedLines, removedLines: e.removedLines, undoId: e.undoId,
             diffText: e.diffText ? redactVaultTxt(String(e.diffText).slice(0, 3200)) : undefined,
             commandPreview: e.commandPreview ? redactVaultTxt(e.commandPreview) : undefined,
             outputPreview: e.outputPreview ? redactVaultTxt(String(e.outputPreview).slice(0, 500)) : undefined,
@@ -36,7 +36,8 @@
 
   function deriveThreadTitle(msgs) {
     const firstUser = (msgs || []).find((m) => m && m.role === 'user' && String(m.content || '').trim());
-    const raw = redactVaultTxt(String(firstUser?.content || (msgs?.[0]?.content) || 'Session')).replace(/\s+/g, ' ').trim();
+    const stripped = String(firstUser?.content || (msgs?.[0]?.content) || 'Session').replace(/^\[(?:主会话(?:派单|评审)|Dispatched|Consultation)\s*·\s*[^\]]+\]\s*/i, '');
+    const raw = redactVaultTxt(stripped).replace(/\s+/g, ' ').trim() || 'Session';
     return raw.length > 44 ? `${raw.slice(0, 43)}…` : raw;
   }
 
@@ -94,7 +95,7 @@
         const buildArchJson = (cap, msgCap, charCap) =>
           JSON.stringify(
             archives.slice(0, cap).map((a) => ({
-              id: a.id, title: a.title, updatedAt: a.updatedAt,
+              id: a.id, title: a.title, model: a.model || '', updatedAt: a.updatedAt,
               messages: (a.messages || []).slice(-msgCap).map((m) => sanitizeMsgForStore(m, charCap)),
             }))
           );
@@ -109,14 +110,17 @@
       const cleanMsgs = msgs.filter((m) => m && (m.content || m.reasoning || m.toolEvents?.length));
       if (cleanMsgs.length === 0) return '';
       const title = deriveThreadTitle(cleanMsgs);
+      const lastAsst = [...cleanMsgs].reverse().find((m) => m.role === 'assistant' && m.modelLabel);
+      const model = lastAsst ? String(lastAsst.modelLabel).split(' · ')[0].trim() : '';
       const top = archives[0];
       if (top && top.title === title && top.messages.length === cleanMsgs.length) {
         top.messages = cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000));
+        top.model = model || top.model || '';
         top.updatedAt = Date.now();
         return top.id;
       }
       const id = `hist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-      archives.unshift({ id, title, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000)) });
+      archives.unshift({ id, title, model, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000)) });
       if (archives.length > MAX_HISTORY_ARCHIVES) archives.length = MAX_HISTORY_ARCHIVES;
       return id;
     };
@@ -137,7 +141,7 @@
         persist();
         return { archivedId, restoredMessages: snap };
       },
-      listHistory: () => archives.map((a) => ({ id: a.id, title: a.title, count: a.messages.length, updatedAt: a.updatedAt })),
+      listHistory: () => archives.map((a) => ({ id: a.id, title: a.title, model: a.model || '', count: a.messages.length, updatedAt: a.updatedAt })),
       loadHistory(archiveId, threadKey, currentMessages) {
         const found = archives.find((a) => a.id === archiveId);
         if (!found) return null;
@@ -148,6 +152,7 @@
         return cloned;
       },
       deleteHistory(archiveId) { archives = archives.filter((a) => a.id !== archiveId); persist(); return this.listHistory(); },
+      clearAllHistory() { archives = []; persist(); return []; },
     };
   }
 
@@ -407,9 +412,8 @@
         }
       };
       if (enabled.length >= 7) {
-        const fltInp = mk(doc, 'input', 'ag-cm-ta');
+        const fltInp = mk(doc, 'input', 'ag-cm-pop-inp');
         fltInp.placeholder = copy.modelFilterPh || 'Filter models...';
-        fltInp.style.minHeight = '26px'; fltInp.style.padding = '3px 8px';
         fltInp.addEventListener('input', () => { renderRows(fltInp.value.trim().toLowerCase()); popKeyNav?.reset?.(true); });
         fltInp.addEventListener('keydown', (ev) => popKeyNav?.handleKeyDown?.(ev, closePopover));
         popoverEl.appendChild(fltInp);
@@ -433,8 +437,8 @@
       }
     } else if (kind === 'skill') {
       const { availableSkills, getPinnedSkills, onToggleSkill } = opts;
-      const searchInp = mk(doc, 'input', 'ag-cm-ta'), listWrap = mk(doc, 'div', '');
-      searchInp.placeholder = copy.skillSearchPh; searchInp.style.minHeight = '28px'; searchInp.style.padding = '4px 8px';
+      const searchInp = mk(doc, 'input', 'ag-cm-pop-inp'), listWrap = mk(doc, 'div', '');
+      searchInp.placeholder = copy.skillSearchPh;
       const renderSkills = () => {
         listWrap.replaceChildren();
         const pinned = getPinnedSkills(), q = String(searchInp.value || '').trim().toLowerCase();
@@ -458,18 +462,21 @@
     } else if (kind === 'workspace') {
       const { explicitWorkspace, resolvedWorkspace, candidateWorkspace, onBindWorkspace } = opts;
       popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', copy.wsPrompt || 'Workspace Root'));
-      const wsInp = mk(doc, 'input', 'ag-cm-ta');
+      const wsInp = mk(doc, 'input', 'ag-cm-pop-inp');
       wsInp.setAttribute('data-testid', 'prism-cm-ws-input'); wsInp.placeholder = '/path/to/project';
       wsInp.value = explicitWorkspace || resolvedWorkspace || candidateWorkspace || '';
-      wsInp.style.minHeight = '28px'; wsInp.style.padding = '4px 8px';
       wsInp.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault?.(); onBindWorkspace?.(wsInp.value.trim()); }
         else if (ev.key === 'Escape') { ev.preventDefault?.(); closePopover?.(); }
       });
       popoverEl.appendChild(wsInp);
       for (const cPath of [...new Set([candidateWorkspace, resolvedWorkspace].filter(Boolean))]) {
-        const it = mk(doc, 'button', 'ag-cm-pop-item', `📁 ${cPath}`);
-        it.type = 'button'; it.addEventListener('click', () => onBindWorkspace?.(cPath));
+        const it = mk(doc, 'button', 'ag-cm-pop-item'); it.type = 'button';
+        const left = mk(doc, 'span', 'ag-cm-hd-left');
+        if (extrasApi.createUiIcon) left.appendChild(extrasApi.createUiIcon(doc, 'folder', 13));
+        left.appendChild(mk(doc, 'span', 'ag-cm-dd-name', cPath));
+        it.appendChild(left);
+        it.addEventListener('click', () => onBindWorkspace?.(cPath));
         popoverEl.appendChild(it);
       }
       const actRow = mk(doc, 'div', 'ag-cm-diff-acts'), saveBtn = mk(doc, 'button', 'ag-cm-btn-ok', copy.wsBindBtn || 'Bind');
@@ -482,25 +489,21 @@
       }
       popoverEl.appendChild(actRow);
       setTimeout(() => { try { wsInp.focus?.(); wsInp.select?.(); } catch {} }, 0);
+    } else if (kind === 'ctx') {
+      extrasApi.mountCtxSyncPopover?.(doc, popoverEl, opts, mk);
     } else if (kind === 'history') {
+      if (extrasApi.mountHistoryPopover) return extrasApi.mountHistoryPopover(doc, popoverEl, opts, mk);
       const { historyList = [], onLoadHistory, onDeleteHistory } = opts;
       popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', copy.histBtn || 'History'));
-      const listWrap = mk(doc, 'div', '');
-      const renderHist = (items) => {
-        listWrap.replaceChildren();
-        if (!items.length) { listWrap.appendChild(mk(doc, 'div', 'ag-cm-empty', copy.histEmpty || 'No archived chats yet')); return; }
-        for (const h of items) {
-          const row = mk(doc, 'div', 'ag-cm-pop-item'), loadBtn = mk(doc, 'span', 'ag-cm-dd-name', h.title), right = mk(doc, 'span', 'ag-cm-hd-right');
-          loadBtn.style.cursor = 'pointer'; row.addEventListener('click', () => onLoadHistory?.(h.id));
-          right.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', `${h.count}`));
-          const delBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', '×');
-          delBtn.type = 'button';
-          delBtn.addEventListener('click', (ev) => { ev.stopPropagation?.(); renderHist(onDeleteHistory?.(h.id) || []); });
-          right.appendChild(delBtn); row.appendChild(loadBtn); row.appendChild(right); listWrap.appendChild(row);
-        }
-      };
-      renderHist(historyList);
-      popoverEl.appendChild(listWrap);
+      if (!historyList.length) popoverEl.appendChild(mk(doc, 'div', 'ag-cm-empty', copy.histEmpty || 'No archived chats yet'));
+      for (const h of historyList) {
+        const row = mk(doc, 'div', 'ag-cm-pop-item');
+        row.addEventListener('click', () => onLoadHistory?.(h.id));
+        row.appendChild(mk(doc, 'span', 'ag-cm-dd-name', h.title));
+        const delBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', '×');
+        delBtn.type = 'button'; delBtn.addEventListener('click', (ev) => { ev.stopPropagation?.(); onDeleteHistory?.(h.id); });
+        row.appendChild(delBtn); popoverEl.appendChild(row);
+      }
     }
   }
 
@@ -512,17 +515,17 @@
       if (!item) return;
       pending.delete(id); clearTimeout(item.timer); streamHandlers.delete(id); item.resolve(res);
     };
-    const onChunk = (id, chunk) => { const fn = streamHandlers.get(id); if (typeof fn === 'function') { try { fn(chunk); } catch {} } };
+    const onChunk = (id, chunk) => { const it = pending.get(id); if (it?.arm) it.arm(); const fn = streamHandlers.get(id); if (typeof fn === 'function') { try { fn(chunk); } catch {} } };
     const call = (action, payload = {}, opts = {}) =>
       new Promise((resolvePromise) => {
         const fn = win[bindingName] || G[bindingName];
         if (typeof fn !== 'function') return resolvePromise({ ok: false, error: 'Custom Models daemon binding offline' });
-        const id = seq++, timeoutMs = opts.timeoutMs || (action === 'chat-stream' ? 600000 : 30000);
+        const id = seq++, timeoutMs = opts.timeoutMs || (action === 'chat-stream' ? 1500000 : 30000), item = { resolve: resolvePromise, timer: 0, arm: null };
+        item.arm = () => { if (item.timer) clearTimeout(item.timer); item.timer = setTimeout(() => { pending.delete(id); streamHandlers.delete(id); resolvePromise({ ok: false, error: 'RPC request timed out' }); }, timeoutMs); };
         if (typeof opts.onChunk === 'function') streamHandlers.set(id, opts.onChunk);
-        const timer = setTimeout(() => { pending.delete(id); streamHandlers.delete(id); resolvePromise({ ok: false, error: 'RPC request timed out' }); }, timeoutMs);
-        pending.set(id, { resolve: resolvePromise, timer });
+        item.arm(); pending.set(id, item);
         try { fn(JSON.stringify({ id, action, payload })); }
-        catch (err) { clearTimeout(timer); pending.delete(id); streamHandlers.delete(id); resolvePromise({ ok: false, error: String(err?.message || err) }); }
+        catch (err) { clearTimeout(item.timer); pending.delete(id); streamHandlers.delete(id); resolvePromise({ ok: false, error: String(err?.message || err) }); }
       });
     const dispose = () => {
       for (const item of pending.values()) { clearTimeout(item.timer); item.resolve({ ok: false, error: 'disposed' }); }
@@ -547,249 +550,97 @@
     if (chunk.usage) msg.usage = chunk.usage;
   }
 
-  function createDispatchedTaskTracker({ getMessages, getThread, openDrawer, renderAll, patchOne, saveVault, getCopy }) {
+  function createDispatchedTaskTracker({ getMessages, getThread, getViewCtx, getVault, openDrawer, renderAll, patchOne, saveVault, getCopy, onStatusChange }) {
     const activeMap = new Map();
-    return function onDispatchedTaskEvent(ev) {
+    const resolveThreadForStart = (ev) => {
+      if (typeof getViewCtx !== 'function') {
+        const th = typeof getThread === 'function' ? getThread() : { key: 'global', msgs: getMessages() };
+        return { key: th.key, msgs: th.msgs, isCurrent: true };
+      }
+      const ctx = getViewCtx() || {};
+      const curKey = ctx.key || 'global';
+      const vault = typeof getVault === 'function' ? getVault() : null;
+      const evCid = String(ev?.targetCascadeId || '').trim();
+      if (evCid) {
+        if (evCid === curKey) return { key: curKey, msgs: ctx.msgs || getMessages(), isCurrent: true };
+        const existingLive = [...activeMap.values()].find((x) => x.key === evCid);
+        return { key: evCid, msgs: existingLive ? existingLive.msgs : (vault ? vault.load(evCid).slice() : []), isCurrent: false };
+      }
+      const normWs = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+      const evWs = normWs(ev?.workspaceRoot);
+      const curWs = normWs(ctx.ws || ctx.meta?.candidateWorkspace);
+      if (evWs && curWs && curKey !== 'global' && evWs !== curWs && !evWs.startsWith(`${curWs}/`) && !curWs.startsWith(`${evWs}/`)) {
+        const wsKey = `ws:${evWs}`;
+        const existingLive = [...activeMap.values()].find((x) => x.key === wsKey);
+        return { key: wsKey, msgs: existingLive ? existingLive.msgs : (vault ? vault.load(wsKey).slice() : []), isCurrent: false };
+      }
+      return { key: curKey, msgs: ctx.msgs || getMessages(), isCurrent: true };
+    };
+    const isEntryVisible = (entry) => (typeof getViewCtx === 'function' ? (getViewCtx()?.key || 'global') === entry.key : true);
+    const fn = function onDispatchedTaskEvent(ev) {
       if (!ev || !ev.taskId) return;
       if (ev.type === 'start') {
-        if (ev.autoOpen !== false) openDrawer();
-        const th = typeof getThread === 'function' ? getThread() : { key: 'global', msgs: getMessages() };
+        const th = resolveThreadForStart(ev);
         const msgs = th.msgs, tag = getCopy?.()?.dispatchedTag || 'Task';
         msgs.push({ role: 'user', content: ev.promptPreview || `[Dispatched] ${ev.title || ''}` });
         const msg = { role: 'assistant', modelLabel: `${ev.modelLabel || 'Worker'} · ${tag}`, effort: ev.effort || 'high', content: '', reasoning: '', toolEvents: [], streaming: true };
-        msgs.push(msg); activeMap.set(ev.taskId, { msg, key: th.key, msgs }); renderAll();
+        msgs.push(msg);
+        const entry = { msg, key: th.key, msgs, lastSavedAt: Date.now() };
+        activeMap.set(ev.taskId, entry);
+        saveVault?.(entry.key, entry.msgs);
+        if (th.isCurrent) {
+          if (ev.autoOpen !== false) openDrawer();
+          renderAll();
+          onStatusChange?.('start', msg);
+        }
         return;
       }
       const entry = activeMap.get(ev.taskId);
       if (!entry) return;
       const targetMsg = entry.msg;
+      if (ev.type === 'done' && (ev.stopped || ev.content === '[Cancelled]')) {
+        if (ev.content === '[Cancelled]') ev = { ...ev, content: undefined };
+        applyWireChunkToMsg(targetMsg, ev);
+        targetMsg.streaming = false;
+        targetMsg.stopped = true;
+        targetMsg.error = false;
+        if (ev.latencyMs) targetMsg.latencyMs = ev.latencyMs;
+        activeMap.delete(ev.taskId);
+        saveVault?.(entry.key, entry.msgs);
+        if (isEntryVisible(entry)) { patchOne(targetMsg); onStatusChange?.('done', targetMsg); }
+        return;
+      }
       applyWireChunkToMsg(targetMsg, ev);
+      const visible = isEntryVisible(entry);
       if (ev.type === 'done') {
         targetMsg.streaming = false;
         if (ev.latencyMs) targetMsg.latencyMs = ev.latencyMs;
-        if (ev.error) targetMsg.error = true;
-        activeMap.delete(ev.taskId); patchOne(targetMsg); saveVault(entry.key, entry.msgs);
-      } else patchOne(targetMsg);
+        if (ev.error) { targetMsg.error = true; targetMsg.errorText = typeof ev.error === 'string' ? ev.error : ''; }
+        activeMap.delete(ev.taskId);
+        saveVault?.(entry.key, entry.msgs);
+        if (visible) { patchOne(targetMsg); onStatusChange?.('done', targetMsg); }
+      } else {
+        if (!visible && Date.now() - entry.lastSavedAt > 1800) { entry.lastSavedAt = Date.now(); saveVault?.(entry.key, entry.msgs); }
+        if (visible) { patchOne(targetMsg); onStatusChange?.('chunk', targetMsg); }
+      }
     };
-  }
-
-  function isSafeHref(raw) {
-    const s = String(raw || '').trim();
-    if (!/^(?:https?:\/\/|mailto:)/i.test(s)) return false;
-    try { const p = new URL(s).protocol; return p === 'https:' || p === 'http:' || p === 'mailto:'; } catch { return false; }
-  }
-
-  function appendInlineMd(doc, parent, lineText, mk) {
-    const src = String(lineText || '');
-    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<!!)\[([^\]\n]{1,160})\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\))/g;
-    let last = 0, m;
-    const addTxt = (s) => {
-      if (!s) return;
-      parent.appendChild(typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : mk(doc, 'span', '', s));
+    fn.getLiveThreadMsgs = (k) => {
+      for (const v of activeMap.values()) if (v.key === k) return v.msgs;
+      return null;
     };
-    while ((m = re.exec(src)) !== null) {
-      if (m.index > last) addTxt(src.slice(last, m.index));
-      const tok = m[0];
-      if (tok[0] === '`') parent.appendChild(mk(doc, 'code', 'ag-cm-md-code', tok.slice(1, -1)));
-      else if (tok[0] === '*') parent.appendChild(mk(doc, 'strong', 'ag-cm-md-b', tok.slice(2, -2)));
-      else if (m[2] && m[3] && isSafeHref(m[3])) {
-        const a = mk(doc, 'a', 'ag-cm-md-a', m[2]);
-        a.setAttribute('href', m[3]); a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer');
-        parent.appendChild(a);
-      } else addTxt(tok);
-      last = re.lastIndex;
-    }
-    if (last < src.length) addTxt(src.slice(last));
-  }
-
-  function splitPipeCells(line) {
-    let s = line.trim();
-    if (s.startsWith('|')) s = s.slice(1);
-    if (s.endsWith('|')) s = s.slice(0, -1);
-    return s.split('|').map((c) => c.trim());
-  }
-
-  const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
-
-  function renderMarkdownSegment(doc, container, rawSegment, mk) {
-    const text = String(rawSegment || '').replace(/\r\n/g, '\n');
-    if (!text.trim()) {
-      if (text) container.appendChild(mk(doc, 'div', 'ag-cm-text', text));
-      return;
-    }
-    const lines = text.split('\n');
-    let paraLines = [], listEl = null, listKind = '';
-    const flushPara = () => {
-      if (!paraLines.length) return;
-      const p = mk(doc, 'p', 'ag-cm-md-p');
-      for (let i = 0; i < paraLines.length; i++) {
-        if (i > 0) p.appendChild(mk(doc, 'br', ''));
-        appendInlineMd(doc, p, paraLines[i], mk);
-      }
-      container.appendChild(p);
-      paraLines = [];
-    };
-    const flushList = () => { listEl = null; listKind = ''; };
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (!line.trim()) { flushPara(); flushList(); continue; }
-      if (line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
-        flushPara(); flushList();
-        const headers = splitPipeCells(line);
-        const aligns = splitPipeCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : 'left'));
-        const tblWrap = mk(doc, 'div', 'ag-cm-tbl-wrap'), tbl = mk(doc, 'table', 'ag-cm-tbl');
-        const thead = mk(doc, 'thead', ''), trH = mk(doc, 'tr', '');
-        headers.forEach((hTxt, ci) => {
-          const th = mk(doc, 'th', '');
-          if (aligns[ci] && aligns[ci] !== 'left') th.style.textAlign = aligns[ci];
-          appendInlineMd(doc, th, hTxt, mk);
-          trH.appendChild(th);
-        });
-        thead.appendChild(trH); tbl.appendChild(thead);
-        const tbody = mk(doc, 'tbody', '');
-        i += 2;
-        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-          const cells = splitPipeCells(lines[i]), trB = mk(doc, 'tr', '');
-          for (let ci = 0; ci < headers.length; ci++) {
-            const td = mk(doc, 'td', '');
-            if (aligns[ci] && aligns[ci] !== 'left') td.style.textAlign = aligns[ci];
-            appendInlineMd(doc, td, cells[ci] || '', mk);
-            trB.appendChild(td);
-          }
-          tbody.appendChild(trB);
-          i++;
-        }
-        i--;
-        tbl.appendChild(tbody); tblWrap.appendChild(tbl); container.appendChild(tblWrap);
-        continue;
-      }
-      const hm = line.match(/^(#{1,4})\s+(.+)$/);
-      if (hm) {
-        flushPara(); flushList();
-        const h = mk(doc, 'div', 'ag-cm-md-h');
-        h.setAttribute('data-lv', String(hm[1].length));
-        appendInlineMd(doc, h, hm[2], mk);
-        container.appendChild(h);
-        continue;
-      }
-      if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
-        flushPara(); flushList();
-        container.appendChild(mk(doc, 'hr', 'ag-cm-md-hr'));
-        continue;
-      }
-      const ulm = line.match(/^\s*[-*+]\s+(.+)$/);
-      const olm = !ulm && line.match(/^\s*\d+\.\s+(.+)$/);
-      if (ulm || olm) {
-        flushPara();
-        const want = ulm ? 'ul' : 'ol';
-        if (listKind !== want || !listEl) {
-          listKind = want; listEl = mk(doc, want, 'ag-cm-md-list'); container.appendChild(listEl);
-        }
-        const li = mk(doc, 'li', '');
-        appendInlineMd(doc, li, (ulm || olm)[1], mk);
-        listEl.appendChild(li);
-        continue;
-      }
-      const qm = line.match(/^\s*>\s?(.*)$/);
-      if (qm) {
-        flushPara(); flushList();
-        const bq = mk(doc, 'blockquote', 'ag-cm-md-quote');
-        appendInlineMd(doc, bq, qm[1], mk);
-        container.appendChild(bq);
-        continue;
-      }
-      flushList();
-      paraLines.push(line);
-    }
-    flushPara();
-  }
-
-  const FENCE_RE = /```([a-zA-Z0-9_+.-]*)(?:[ \t]*\r?\n([\s\S]*?)(```|$)|[ \t]*$)/g;
-
-  function findStableMarkdownCutoff(text) {
-    FENCE_RE.lastIndex = 0;
-    let lastIdx = 0, safeCut = 0, m;
-    while ((m = FENCE_RE.exec(text)) !== null) {
-      const gap = text.slice(lastIdx, m.index), nn = gap.lastIndexOf('\n\n');
-      if (nn >= 0) safeCut = lastIdx + nn + 2;
-      if (m[3] !== '```') return safeCut;
-      lastIdx = FENCE_RE.lastIndex;
-      if (m[0].length === 0) break;
-    }
-    const tailGap = text.slice(lastIdx), tailNn = tailGap.lastIndexOf('\n\n');
-    if (tailNn >= 0) safeCut = lastIdx + tailNn + 2;
-    return safeCut;
-  }
-
-  function appendRichSlice(doc, container, sliceText, copyStrings, mk, onInsertCode, allowEmpty) {
-    if (!sliceText && !allowEmpty) return;
-    const localRe = new RegExp(FENCE_RE.source, 'g');
-    let lastIdx = 0, match;
-    while ((match = localRe.exec(sliceText)) !== null) {
-      if (match.index > lastIdx) renderMarkdownSegment(doc, container, sliceText.slice(lastIdx, match.index), mk);
-      const lang = match[1] || 'code', codeBody = match[2] || '';
-      const wrap = mk(doc, 'div', 'ag-cm-code-wrap'), hd = mk(doc, 'div', 'ag-cm-code-hd'), btnGrp = mk(doc, 'span', 'ag-cm-hd-right');
-      hd.appendChild(mk(doc, 'span', '', lang));
-      if (typeof onInsertCode === 'function' && codeBody.trim()) {
-        const insBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.insertCode || 'Insert');
-        insBtn.type = 'button'; insBtn.addEventListener?.('click', () => onInsertCode(codeBody));
-        btnGrp.appendChild(insBtn);
-      }
-      const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.copy);
-      cpBtn.type = 'button';
-      cpBtn.addEventListener?.('click', () => {
-        try { G.navigator?.clipboard?.writeText?.(codeBody); cpBtn.textContent = copyStrings.copied; setTimeout(() => { cpBtn.textContent = copyStrings.copy; }, 1400); } catch {}
-      });
-      btnGrp.appendChild(cpBtn); hd.appendChild(btnGrp); wrap.appendChild(hd);
-      wrap.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', codeBody));
-      container.appendChild(wrap);
-      lastIdx = localRe.lastIndex;
-      if (match[0].length === 0) break;
-    }
-    if (lastIdx < sliceText.length || (sliceText.length === 0 && allowEmpty)) renderMarkdownSegment(doc, container, sliceText.slice(lastIdx), mk);
-  }
-
-  function childLen(el) { return el?.childNodes ? el.childNodes.length : el?.children ? el.children.length : 0; }
-  function trimChildrenTo(el, keep) {
-    while (childLen(el) > keep) {
-      const last = el.lastChild || (el.children ? el.children[el.children.length - 1] : null);
-      if (!last) break;
-      if (typeof last.remove === 'function') last.remove();
-      else if (typeof el.removeChild === 'function') el.removeChild(last);
-      else if (el.children) el.children.pop();
-      else break;
-    }
-  }
-
-  function renderRichMessageContent(doc, container, rawText, copyStrings, mk, onInsertCode) {
-    const text = String(rawText || '');
-    const prevStable = typeof container.__stableSrc === 'string' ? container.__stableSrc : '';
-    if (!prevStable || !text.startsWith(prevStable)) {
-      container.replaceChildren();
-      container.__stableSrc = '';
-      container.__stableNodes = 0;
-    } else {
-      trimChildrenTo(container, container.__stableNodes || 0);
-    }
-    const curStableLen = container.__stableSrc.length;
-    const nextStableLen = findStableMarkdownCutoff(text);
-    if (nextStableLen > curStableLen) {
-      appendRichSlice(doc, container, text.slice(curStableLen, nextStableLen), copyStrings, mk, onInsertCode, false);
-      container.__stableSrc = text.slice(0, nextStableLen);
-      container.__stableNodes = childLen(container);
-    }
-    const tail = text.slice(container.__stableSrc.length);
-    if (tail || text.length === 0) appendRichSlice(doc, container, tail, copyStrings, mk, onInsertCode, text.length === 0);
+    return fn;
   }
 
   const extrasApi = {
     createRpcBridge, createSessionVault, applyWireChunkToMsg, createDispatchedTaskTracker,
     attachDrawerResizeAndDock, extractImagesFromFiles, handlePasteImages, detectComposerTrigger,
     replaceComposerTrigger, autoResizeTextarea, createPopoverKeyNav, isOwnedMutationOnly,
-    mountComposerPopoverMenu, renderMarkdownSegment, renderRichMessageContent,
+    mountComposerPopoverMenu,
   };
 
   G.__agPrismCustomModelsComposerExtras = extrasApi;
+  if (typeof require === 'function') {
+    try { Object.assign(extrasApi, require('./custom-models-ux-pro.js')); } catch {}
+  }
   if (typeof module === 'object' && module.exports) module.exports = extrasApi;
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);

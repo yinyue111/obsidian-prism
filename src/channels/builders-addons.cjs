@@ -13,7 +13,7 @@ const { VALIDATORS, reconcileConfigAliases } = require('../config/schema.cjs');
 const { resolveBundleCachePathOption } = require('../compiler/cache-validate.cjs');
 const { packTextJsExpr } = require('../compiler/js-serializer.cjs');
 const { minifyEmbeddedGlslTemplates, compactStaticStringArrayMap } = require('../compiler/part-preprocess.cjs');
-const { minifySingleSource } = require('../compiler/js-string-pool.cjs');
+const { minifySingleSource, minifyMultiSources } = require('../compiler/js-string-pool.cjs');
 const { CHANNEL_MAIN_FRAME_HOST_GUARD } = require('./host-guard.cjs');
 
 function createAddonChannelBuilders({ rootDir, readConfig, bundleCache }) {
@@ -52,11 +52,11 @@ function createAddonChannelBuilders({ rootDir, readConfig, bundleCache }) {
       fileEntries,
       opts,
       compileFn: () => {
-        const minClientParts = [];
-        if (hasVerbs) minClientParts.push(minifySingleSource(fs.readFileSync(verbsPath, 'utf8'), { allowMemberProps: false }));
-        minClientParts.push(minifySingleSource(fs.readFileSync(clientPath, 'utf8'), { allowMemberProps: false }));
-        const minClient = minClientParts.join(';\n');
-        const minSettingsUi = minifySingleSource(fs.readFileSync(settingsUiPath, 'utf8'), { allowMemberProps: false });
+        const clientSrcs = [];
+        if (hasVerbs) clientSrcs.push(fs.readFileSync(verbsPath, 'utf8'));
+        clientSrcs.push(fs.readFileSync(clientPath, 'utf8'));
+        const minClient = minifyMultiSources(clientSrcs, { allowMemberProps: false, foldCssAndTemplates: true });
+        const minSettingsUi = minifySingleSource(fs.readFileSync(settingsUiPath, 'utf8'), { allowMemberProps: false, foldCssAndTemplates: true });
         const codeHash = computeHash(`${minClient}\n${minSettingsUi}`);
         return { minClient, minSettingsUi, codeHash };
       },
@@ -244,13 +244,14 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
           const packedTr = packTextJsExpr(trJson, 5600);
           parts.push(`globalThis.__agPrismI18nTr=JSON.parse(${packedTr});if(typeof window!=="undefined")window.__agPrismI18nTr=globalThis.__agPrismI18nTr`);
         }
-        parts.push(minifySingleSource(compactStaticStringArrayMap(fs.readFileSync(locPath, 'utf8'), 'UI_TABLE'), { allowMemberProps: false }));
+        const jsSources = [compactStaticStringArrayMap(fs.readFileSync(locPath, 'utf8'), 'UI_TABLE')];
         if (hasBrand) parts.push(minifySingleSource(fs.readFileSync(brandPath, 'utf8'), { allowMemberProps: false }));
         if (hasAtlas) parts.push(fs.readFileSync(atlasPath, 'utf8').trim());
-        if (hasStageGl) parts.push(minifySingleSource(minifyEmbeddedGlslTemplates(fs.readFileSync(stageGlPath, 'utf8')), { allowMemberProps: false }));
-        if (hasI18nExt) parts.push(minifySingleSource(fs.readFileSync(i18nExtPath, 'utf8'), { allowMemberProps: false }));
-        parts.push(minifySingleSource(fs.readFileSync(setPath, 'utf8'), { allowMemberProps: false }));
-        if (hasSetExt) parts.push(minifySingleSource(fs.readFileSync(setExtPath, 'utf8'), { allowMemberProps: false }));
+        if (hasStageGl) jsSources.push(minifyEmbeddedGlslTemplates(fs.readFileSync(stageGlPath, 'utf8')));
+        if (hasI18nExt) jsSources.push(fs.readFileSync(i18nExtPath, 'utf8'));
+        jsSources.push(fs.readFileSync(setPath, 'utf8'));
+        if (hasSetExt) jsSources.push(fs.readFileSync(setExtPath, 'utf8'));
+        parts.push(minifyMultiSources(jsSources, { allowMemberProps: false, foldCssAndTemplates: true }));
         const minRuntime = parts.join(';\n');
         const codeHash = computeHash(minRuntime);
         return { minRuntime, codeHash };
@@ -355,10 +356,10 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
       fileEntries,
       opts,
       compileFn: () => {
-        const parts = [];
-        if (hasHop) parts.push(minifySingleSource(fs.readFileSync(hopPath, 'utf8'), { allowMemberProps: false }));
-        parts.push(minifySingleSource(fs.readFileSync(mascotPath, 'utf8'), { allowMemberProps: false }));
-        const minRuntime = parts.join(';\n');
+        const srcs = [];
+        if (hasHop) srcs.push(fs.readFileSync(hopPath, 'utf8'));
+        srcs.push(fs.readFileSync(mascotPath, 'utf8'));
+        const minRuntime = minifyMultiSources(srcs, { allowMemberProps: false, foldCssAndTemplates: true });
         const codeHash = computeHash(minRuntime);
         return { minRuntime, codeHash };
       },

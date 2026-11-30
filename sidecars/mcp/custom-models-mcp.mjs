@@ -165,9 +165,10 @@ function formatTaskResultMarkdown(r) {
   }
   if (r.asyncPending) {
     const statusBadge = r.status === 'pending-approval' ? 'AWAITING USER APPROVAL IN DRAWER' : 'RUNNING IN BACKGROUND';
+    const thinkNote = r.reasoning ? ` · active thinking streamed: ${String(r.reasoning).length} chars` : '';
     const lines = [
       `### [${statusBadge}] ${r.title} — ${r.model} (${r.modelId}) · taskId=\`${r.taskId}\` · elapsed=${r.latencyMs}ms`,
-      `Completed tool steps so far: ${(r.toolEvents || []).length}`,
+      `Completed tool steps so far: ${(r.toolEvents || []).length}${thinkNote}`,
     ];
     if (r.pendingApprovalIds?.length) {
       lines.push(`Pending approval IDs in right-hand Copilot drawer: \`${r.pendingApprovalIds.join(', ')}\``);
@@ -182,9 +183,13 @@ function formatTaskResultMarkdown(r) {
     ? ` · tokens=${r.usage.inputTokens || 0}in${r.usage.cachedTokens ? `(${r.usage.cachedTokens}cached)` : ''}/${r.usage.outputTokens || 0}out`
     : '';
   const stepNote = r.stopReason === 'max_tool_steps' ? ' · synthesized-at-step-cap' : '';
+  const statusHead = r.synthesisFailed && r.changedFiles?.length ? 'PARTIAL — EDITS APPLIED, SUMMARY TIMED OUT' : 'DONE';
   const lines = [
-    `### [DONE] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms${usageStr}${stepNote}`,
+    `### [${statusHead}] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms${usageStr}${stepNote}`,
   ];
+  if (r.synthesisFailed && r.changedFiles?.length) {
+    lines.push('> Warning: Workspace file modifications below ARE ALREADY APPLIED on disk. Only the final text summary timed out — inspect the diffs or use `undoIds` before re-running write steps.');
+  }
   if (r.changedFiles?.length) {
     lines.push(
       `\n**Changed Files (${r.changedFiles.length})** | Rollback undoIds: \`${JSON.stringify(r.undoIds)}\`:`,
@@ -192,6 +197,9 @@ function formatTaskResultMarkdown(r) {
     );
   } else {
     lines.push('\n*No workspace files modified.*');
+  }
+  if (r.reasoning) {
+    lines.push(`\n<thinking>\n${String(r.reasoning).trim().slice(-16000)}\n</thinking>`);
   }
   lines.push(`\n**Worker Summary:**\n${r.content || '(no text summary)'}`);
   return lines.join('\n');
@@ -215,6 +223,14 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
   const useBridge = opts.useDaemonBridge !== false && (Boolean(opts.homeDir) || isDefaultStore);
 
   const callWithDaemonPriority = async (action, payload) => {
+    if (
+      (action === 'get-dispatched-task' || action === 'cancel-dispatched-task') &&
+      payload?.taskId &&
+      service?._dispatchedTasks instanceof Map &&
+      service._dispatchedTasks.has(payload.taskId)
+    ) {
+      return service.handleAction(action, payload);
+    }
     if (useBridge) {
       const viaDaemon = await tryForwardViaDaemonBridge(action, payload, { homeDir: opts.homeDir });
       if (viaDaemon?.__bridgeError) {
@@ -274,10 +290,17 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         }
 
         if (toolName === 'ask_custom_model') {
-          const res = await callWithDaemonPriority('ask-model', { ...args, maxTotalTimeoutMs: 145000 });
+          const res = await callWithDaemonPriority('ask-model', { waitTimeoutMs: 115000, ...args });
           if (!res || !res.ok) throw new Error(res?.error || 'Consultation failed');
+          if (res.asyncPending) {
+            return {
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] },
+            };
+          }
           const uTag = res.usage && (res.usage.inputTokens || res.usage.outputTokens)
-            ? ` · tokens=${res.usage.inputTokens || 0}in/${res.usage.outputTokens || 0}out`
+            ? ` · tokens=${res.usage.inputTokens || 0}in${res.usage.cachedTokens ? `(${res.usage.cachedTokens}cached)` : ''}/${res.usage.outputTokens || 0}out`
             : '';
           const header = `[${res.displayName} (${res.modelId}) · effort=${res.reasoningEffort || 'high'} · ${res.latencyMs}ms${uTag}]`;
           const thinkBlock = res.reasoning ? `\n<thinking>\n${res.reasoning.trim()}\n</thinking>\n` : '';
@@ -289,7 +312,7 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         }
 
         if (toolName === 'compare_custom_models') {
-          const res = await callWithDaemonPriority('compare-models', { ...args, perModelTimeoutMs: 125000 });
+          const res = await callWithDaemonPriority('compare-models', { perModelTimeoutMs: 140000, ...args });
           if (!res || !Array.isArray(res.items)) throw new Error(res?.error || 'Comparison failed');
           const sections = res.items.map((item) =>
             item.ok

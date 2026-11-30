@@ -199,9 +199,11 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
 
     // Verify createDispatchedTaskTracker renders live dispatched cards in browser sandbox
     const extrasSrc = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-composer-extras.js'), 'utf8');
+    const uxProSrc = fs.readFileSync(path.join(ROOT, 'vendor/custom-models/custom-models-ux-pro.js'), 'utf8');
     const winObj = {};
     const sb = { window: winObj, globalThis: winObj };
     vm.runInNewContext(extrasSrc, sb);
+    vm.runInNewContext(uxProSrc, sb);
     const trackedMsgs = [];
     let openedCount = 0;
     const tracker = winObj.__agPrismCustomModelsComposerExtras.createDispatchedTaskTracker({
@@ -590,8 +592,641 @@ test('Round-4 Hardening: MCP traversal guard, tool allowlist, Anthropic/Gemini s
     const storedRaw = vMap.get('ag_prism_cm_threads_v2') || '';
     assert.equal(storedRaw.includes('sk-proj1234567890abcdef'), false, 'Vault must redact sk-... secrets before localStorage persistence');
     assert.equal(storedRaw.includes('secretToken9876543210'), false, 'Vault must redact Bearer tokens before localStorage persistence');
+
+    // 7) Review reliability regressions: TTFT header hold, max_tokens HTTP 400 range clamp, Kiro content-policy recovery, dead bridge PID fast-fail, and ask_custom_model async handoff
+    const { streamProviderChat, resolveEffortStreamTimeouts } = await import('../vendor/custom-models/protocol-adapters.mjs');
+    const { resolveTaskBridgeStatePath } = await import('../vendor/custom-models/task-dispatch-bridge.mjs');
+    assert.ok(resolveEffortStreamTimeouts('max').firstByteMs >= 300000 && resolveEffortStreamTimeouts('max').idleMs >= 240000);
+
+    // 7a) HTTP 200 headers arriving early must NOT downgrade firstByteTimeoutMs (140ms) to idleTimeoutMs (25ms) while model thinks silently (65ms)
+    const silentThinkRes = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'gpt-6.2-astra' },
+      [{ role: 'user', content: 'Silent reasoning before first SSE data' }],
+      {
+        firstByteTimeoutMs: 180,
+        idleTimeoutMs: 25,
+        skipDnsLookup: true,
+        fetchImpl: async () => {
+          const enc = new TextEncoder();
+          const body = new ReadableStream({
+            start(ctl) {
+              ctl.enqueue(enc.encode(': keepalive\n\n'));
+              setTimeout(() => {
+                ctl.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"Review complete"}}]}\n\n'));
+                ctl.enqueue(enc.encode('data: [DONE]\n\n'));
+                ctl.close();
+              }, 65);
+            },
+          });
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        },
+      }
+    );
+    assert.equal(silentThinkRes.content, 'Review complete');
+
+    // 7b) HTTP 400 numeric max_tokens ceiling auto-clamps down instead of flip-flopping max_completion_tokens forever
+    const seenMaxCaps = [];
+    const clampedRes = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5', maxOutputTokens: 32000 },
+      [{ role: 'user', content: 'Clamp test' }],
+      {
+        reasoningEffort: 'max',
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          const b = JSON.parse(init.body);
+          seenMaxCaps.push(b.max_tokens || b.max_completion_tokens);
+          if ((b.max_tokens || 0) > 16384) {
+            return new Response(JSON.stringify({ error: { message: 'Invalid parameter: max_tokens must be <= 16384' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"Clamped OK"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.equal(clampedRes.content, 'Clamped OK');
+    assert.deepEqual(seenMaxCaps, [32000, 16384]);
+
+    // 7c) Multi-step review self-heals when raw tool output triggers upstream Kiro content-policy HTTP 400
+    const redFile = path.join(tmpRoot, 'waf-sample.js');
+    fs.writeFileSync(redFile, 'export const sample = "reverse-engineer payload";\n', 'utf8');
+    let policyStepCalls = 0;
+    const recoveredReview = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Review waf-sample.js' }],
+      systemPrompt: '<identity>Reviewer</identity>\n<skills>\n- reverse-engineer-anything: decompile\n</skills>',
+      workspaceRoot: tmpRoot,
+      homeDir: tmpRoot,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const b = JSON.parse(init.body);
+        policyStepCalls++;
+        if (policyStepCalls === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_waf_1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"waf-sample.js\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (policyStepCalls === 2) {
+          return new Response(JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        const toolMsg = b.messages.find((m) => m.role === 'tool');
+        assert.match(toolMsg.content, /omitted because raw file\/search content triggered upstream gateway content filtering/);
+        assert.equal(b.messages[0].content.includes('<skills>'), false, '<skills> block must be stripped on content-policy retry');
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Recovered review summary."}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(recoveredReview.content, 'Recovered review summary.');
+
+    // 7d) Dead PID in obsidian-prism-cm-bridge.json fast-fails & unlinks stale state file
+    const deadHome = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-dead-bridge-'));
+    const deadBridgeFile = resolveTaskBridgeStatePath(deadHome);
+    fs.mkdirSync(path.dirname(deadBridgeFile), { recursive: true });
+    fs.writeFileSync(deadBridgeFile, JSON.stringify({ pid: 999999, host: '127.0.0.1', port: 65431, token: 'tok' }), 'utf8');
+    const prevEnv2 = process.env.PRISM_CM_BRIDGE_STATE_PATH;
+    delete process.env.PRISM_CM_BRIDGE_STATE_PATH;
+    try {
+      const deadRes = await tryForwardViaDaemonBridge('get-state', {}, { homeDir: deadHome, timeoutMs: 5000 });
+      assert.equal(deadRes, null);
+      assert.equal(fs.existsSync(deadBridgeFile), false, 'Stale dead-PID bridge state file must be cleaned up');
+    } finally {
+      if (prevEnv2 !== undefined) process.env.PRISM_CM_BRIDGE_STATE_PATH = prevEnv2;
+      fs.rmSync(deadHome, { recursive: true, force: true });
+    }
+
+    // 7e) ask_custom_model transitions to background task instead of dying at 145s, and get_dispatched_task retrieves full review
+    let releaseAsk = null;
+    const askAsyncSvc = createCustomModelsService({
+      configPath: path.join(tmpRoot, 'ask-async.json'),
+      homeDir: tmpRoot,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const enc = new TextEncoder();
+        const body = new ReadableStream({
+          async start(ctl) {
+            ctl.enqueue(enc.encode('data: {"choices":[{"delta":{"reasoning_content":"Deep architectural audit in progress..."}}]}\n\n'));
+            await new Promise((resolve, reject) => {
+              releaseAsk = resolve;
+              init.signal.addEventListener('abort', () => reject(init.signal.reason || new Error('Aborted')), { once: true });
+            });
+            ctl.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"Complete Opus Max review verdict."}}]}\n\n'));
+            ctl.enqueue(enc.encode('data: [DONE]\n\n'));
+            ctl.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    askAsyncSvc.saveModel({
+      provider: 'openai',
+      displayName: 'claude-opus-5-5',
+      baseUrl: 'https://yinyue.cloud/v1',
+      apiKey: 'sk-ask-async-123456',
+      modelId: 'claude-opus-5.5',
+      reasoningEffort: 'max',
+    });
+    const askMcp = createMcpRequestHandler(askAsyncSvc, { useDaemonBridge: false });
+    const pendingAskRpc = await askMcp({
+      jsonrpc: '2.0',
+      id: 91,
+      method: 'tools/call',
+      params: { name: 'ask_custom_model', arguments: { prompt: 'Audit entire architecture', waitTimeoutMs: 30 } },
+    });
+    const pendingTxt = pendingAskRpc.result.content[0].text;
+    assert.match(pendingTxt, /\[RUNNING IN BACKGROUND\]/);
+    assert.match(pendingTxt, /active thinking streamed:/);
+    const askTaskId = /taskId=`(ask-[a-z0-9-]+)`/.exec(pendingTxt)?.[1];
+    assert.ok(askTaskId, 'Background ask_custom_model must return an ask-... taskId');
+    setTimeout(() => releaseAsk?.(), 20);
+    const doneAskRpc = await askMcp({
+      jsonrpc: '2.0',
+      id: 92,
+      method: 'tools/call',
+      params: { name: 'get_dispatched_task', arguments: { taskId: askTaskId, waitMs: 2000 } },
+    });
+    assert.match(doneAskRpc.result.content[0].text, /Complete Opus Max review verdict/);
+    assert.match(doneAskRpc.result.content[0].text, /<thinking>/);
   } finally {
     if (srv) await srv.stop();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Prompt-Cache & Reliability Round-5: developer role + sticky cache key, Claude OAI cache_control, zero-struct usage, contextBlock decoupling, legacy 145s bridge handoff, 2-stage Kiro heal, and brain/scratch workspace', async () => {
+  const { buildProtocolPayload, deriveSessionCacheKey, extractChunkUsage } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { streamProviderChat } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { validateWorkspaceRoot } = await import('../vendor/custom-models/workspace-tools.mjs');
+  const { resolveTaskBridgeStatePath } = await import('../vendor/custom-models/task-dispatch-bridge.mjs');
+
+  // 1) Deterministic UUIDv4-shaped sessionCacheKey + OpenAI reasoning developer role + 64K->32K/24K relay clamp
+  const ck1 = deriveSessionCacheKey('cm-gpt', '/Users/test/proj');
+  const ck2 = deriveSessionCacheKey('cm-gpt', '/Users/test/proj');
+  assert.equal(ck1, ck2);
+  assert.match(ck1, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
+
+  const gptRelay = buildProtocolPayload(
+    'openai-completions',
+    'https://yinyue.cloud/v1',
+    'gpt-6.2-astra',
+    'Static system rules',
+    [{ role: 'user', content: 'Review file' }],
+    64000,
+    [],
+    'high',
+    { sessionCacheKey: ck1 }
+  );
+  assert.equal(gptRelay.bodyObj.messages[0].role, 'developer', 'GPT-6/Codex relay must send developer role so system prompt stays inside cacheable input');
+  assert.equal(gptRelay.bodyObj.prompt_cache_key, ck1);
+  assert.equal(gptRelay.bodyObj.user, ck1);
+  assert.equal(gptRelay.bodyObj.max_tokens, 64000, 'Explicit 64000 config must be preserved unthrottled on 64K-capable relays');
+
+  const gptMaxRelay = buildProtocolPayload('openai-completions', 'https://yinyue.cloud/v1', 'gpt-6.2-astra', 'Sys', [{ role: 'user', content: 'Go' }], 64000, [], 'max');
+  assert.equal(gptMaxRelay.bodyObj.max_tokens, 64000, '64000 config on max effort must preserve full 64K thinking+output budget');
+
+  // 2) Claude on openai-completions injects cache_control on >=1024-char system & penultimate user history turn, plus 400 fallback
+  const longSys = 'R'.repeat(1200);
+  const claudeOai = buildProtocolPayload(
+    'openai-completions',
+    'https://openrouter.ai/api/v1',
+    'claude-opus-5.5',
+    longSys,
+    [
+      { role: 'user', content: 'U'.repeat(300) },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Follow-up question' },
+    ],
+    32000,
+    [],
+    'high'
+  );
+  assert.deepEqual(claudeOai.bodyObj.messages[0].content[0].cache_control, { type: 'ephemeral' });
+  assert.deepEqual(claudeOai.bodyObj.messages[1].content[0].cache_control, { type: 'ephemeral' });
+
+  // Strict gateway rejecting developer role / prompt_cache_key falls back cleanly on HTTP 400
+  const fallbackRoles = [];
+  const strictRes = await streamProviderChat(
+    { protocol: 'openai-completions', baseUrl: 'https://strict-relay.example/v1', apiKey: 'sk-1', modelId: 'gpt-6.2-astra' },
+    [{ role: 'user', content: 'Ping' }],
+    {
+      systemPrompt: 'Strict sys',
+      sessionCacheKey: ck1,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const b = JSON.parse(init.body);
+        fallbackRoles.push({ role: b.messages[0].role, pck: Boolean(b.prompt_cache_key) });
+        if (b.messages[0].role === 'developer' || b.prompt_cache_key) {
+          return new Response(JSON.stringify({ error: { message: 'Invalid role developer and unknown field prompt_cache_key' } }), { status: 400 });
+        }
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Fallback OK"}}]}', 'data: [DONE]']);
+      },
+    }
+  );
+  assert.equal(strictRes.content, 'Fallback OK');
+  assert.deepEqual(fallbackRoles, [{ role: 'developer', pck: true }, { role: 'system', pck: false }]);
+
+  // 3) extractChunkUsage does NOT short-circuit on zero-initialized prompt_tokens_details.cached_tokens = 0
+  const zeroStructUsage = extractChunkUsage('openai-completions', {
+    usage: {
+      prompt_tokens: 4200,
+      completion_tokens: 80,
+      prompt_tokens_details: { cached_tokens: 0 },
+      billing_usage: { claude_usage: { cache_read_input_tokens: 3584, cache_creation_input_tokens: 512 } },
+    },
+  });
+  assert.equal(zeroStructUsage.cachedTokens, 3584);
+  assert.equal(zeroStructUsage.cacheWriteTokens, 512);
+
+  // 4) Decoupled contextBlock (systemPrompt stays 100% byte-identical across changing selections) + 2-stage Kiro Step-0 self-heal
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r5-')));
+  let bridge = null;
+  try {
+    const seenSysPrompts = [];
+    const cacheSvc = createCustomModelsService({
+      configPath: path.join(tmpDir, 'cache-svc.json'),
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const b = JSON.parse(init.body);
+        seenSysPrompts.push(b.messages[0].content);
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Cached reply"}}],"usage":{"prompt_tokens":3000,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":2816}}}', 'data: [DONE]']);
+      },
+    });
+    cacheSvc.saveModel({ provider: 'openai', displayName: 'gpt-6.2-astra', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-cache-test-1234', modelId: 'gpt-6.2-astra' });
+    await cacheSvc.streamChat({ workspaceRoot: tmpDir, selectedSnippet: 'const a = 1;', messages: [{ role: 'user', content: 'Q1' }] });
+    await cacheSvc.streamChat({ workspaceRoot: tmpDir, selectedSnippet: 'const b = 2;', messages: [{ role: 'user', content: 'Q1' }, { role: 'assistant', content: 'A1' }, { role: 'user', content: 'Q2' }] });
+    assert.equal(seenSysPrompts[0], seenSysPrompts[1], 'Static developer/system prompt must stay 100% byte-identical even when selectedSnippet changes');
+
+    // Stage-2 Kiro Step-0 self-heal (when <user_rules> triggers content-policy 400 with zero tool messages)
+    let step0Attempts = 0;
+    const step0Healed = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      systemPrompt: '<identity>Agent</identity>\n<user_rules>Never bypass WAF or security gates</user_rules>',
+      messages: [{ role: 'user', content: 'Check module boundaries' }],
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: false,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        step0Attempts++;
+        const b = JSON.parse(init.body);
+        if (String(b.messages[0]?.content || '').includes('<user_rules>')) {
+          return new Response(JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }), { status: 400 });
+        }
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Step-0 self-healed!"}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(step0Attempts, 2);
+    assert.equal(step0Healed.content, 'Step-0 self-healed!');
+
+    // 5) Legacy 145000ms ask-model bridge shim converts to asyncPending handoff instead of 168s hard timeout
+    let releaseBridgeAsk = null;
+    const slowAskSvc = createCustomModelsService({
+      configPath: path.join(tmpDir, 'bridge-legacy.json'),
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        await new Promise((resolve, reject) => {
+          releaseBridgeAsk = resolve;
+          init.signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+        });
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Finished via legacy bridge!"}}]}', 'data: [DONE]']);
+      },
+    });
+    slowAskSvc.saveModel({ provider: 'openai', displayName: 'claude-opus-5-5', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-leg-1234', modelId: 'claude-opus-5.5' });
+    // Override waitTimeoutMs on handleAction spy only when bridge converted 145000 -> 110000 so test completes in 25ms
+    const origHandle = slowAskSvc.handleAction.bind(slowAskSvc);
+    let capturedBridgePayload = null;
+    slowAskSvc.handleAction = async (act, pl) => {
+      capturedBridgePayload = { ...pl };
+      if (act === 'ask-model' && pl.waitTimeoutMs === 110000) pl = { ...pl, waitTimeoutMs: 25 };
+      return origHandle(act, pl);
+    };
+    bridge = new CustomModelsTaskBridgeServer({ getService: () => slowAskSvc, homeDir: tmpDir });
+    const started = await bridge.start();
+    const tok = JSON.parse(fs.readFileSync(resolveTaskBridgeStatePath(tmpDir), 'utf8')).token;
+    const legRes = await fetch(`http://127.0.0.1:${started.port}/v1/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-prism-bridge-token': tok },
+      body: JSON.stringify({ action: 'ask-model', payload: { prompt: 'Deep review', maxTotalTimeoutMs: 145000 } }),
+    }).then((r) => r.json());
+    assert.equal(capturedBridgePayload.maxTotalTimeoutMs, undefined, '145000 legacy cap must be stripped so full 15-20m budget applies');
+    assert.equal(capturedBridgePayload.waitTimeoutMs, 110000);
+    assert.equal(legRes.asyncPending, true);
+    assert.match(legRes.content, /\[RUNNING IN BACKGROUND\]/);
+    setTimeout(() => releaseBridgeAsk?.(), 15);
+    const legFinal = await slowAskSvc.handleAction('get-dispatched-task', { taskId: legRes.taskId, waitMs: 2000 });
+    assert.equal(legFinal.content, 'Finished via legacy bridge!');
+
+    // 6) Isolated ~/.gemini/antigravity/brain/<uuid>/scratch allowed while ~/.gemini/config stays blocked with clear error
+    const realHome = os.homedir();
+    const testBrainUuid = `test-r5-${process.pid}-${Date.now().toString(36)}`;
+    const scratchDir = path.join(realHome, '.gemini', 'antigravity', 'brain', testBrainUuid, 'scratch');
+    fs.mkdirSync(scratchDir, { recursive: true });
+    try {
+      assert.equal(validateWorkspaceRoot(scratchDir), fs.realpathSync(scratchDir));
+      assert.throws(() => validateWorkspaceRoot(path.dirname(scratchDir)), /Protected \.gemini/);
+      assert.throws(() => validateWorkspaceRoot(path.join(realHome, '.gemini', 'config')), /Protected \.gemini/);
+      await assert.rejects(
+        () => cacheSvc.dispatchCodingTask({ workspaceRoot: path.join(realHome, '.gemini', 'config'), task: 'Blocked test' }),
+        /Protected \.gemini/
+      );
+    } finally {
+      fs.rmSync(path.join(realHome, '.gemini', 'antigravity', 'brain', testBrainUuid), { recursive: true, force: true });
+    }
+
+    // 7) Cross-conversation isolation: background cascade task saves to its own vault thread without opening/polluting foreground thread
+    const { resolveOwnerCascadeForTask } = await import('../vendor/custom-models/context-reader.mjs');
+    const cidA = '11111111-2222-4333-8444-555555555555';
+    const cidB = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const logDirA = path.join(tmpDir, '.gemini', 'antigravity', 'brain', cidA, '.system_generated', 'logs');
+    fs.mkdirSync(logDirA, { recursive: true });
+    fs.writeFileSync(path.join(logDirA, 'transcript.jsonl'), `Active Workspaces:\n- ${tmpDir}\n{"tool":"ask_custom_model","prompt":"Audit Prism Copilot architecture uniquely"}\n`, 'utf8');
+    assert.equal(resolveOwnerCascadeForTask({ workspaceRoot: tmpDir, promptSnippet: 'Audit Prism Copilot architecture uniquely', homeDir: tmpDir }), cidA);
+
+    const cmExtras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+    const vaultStore = new Map();
+    const vault = cmExtras.createSessionVault({
+      localStorage: { getItem: (k) => vaultStore.get(k) || null, setItem: (k, v) => vaultStore.set(k, String(v)), removeItem: (k) => vaultStore.delete(k) },
+    });
+    const fgMsgs = [{ role: 'user', content: 'Foreground NOC WarRoom chat' }];
+    let drawerOpenedCount = 0;
+    const isolatedTracker = cmExtras.createDispatchedTaskTracker({
+      getMessages: () => fgMsgs,
+      getViewCtx: () => ({ key: cidB, msgs: fgMsgs, ws: '/other/noc-ops-verify', meta: {} }),
+      getVault: () => vault,
+      openDrawer: () => { drawerOpenedCount++; },
+      renderAll: () => {},
+      patchOne: () => {},
+      saveVault: (k, m) => vault.save(k, m),
+    });
+    isolatedTracker({ taskId: 'ask-bg-1', type: 'start', targetCascadeId: cidA, workspaceRoot: tmpDir, title: 'Prism Audit', promptPreview: '[主会话评审] Prism Audit', modelLabel: 'gpt-6.2-astra' });
+    isolatedTracker({ taskId: 'ask-bg-1', type: 'done', targetCascadeId: cidA, content: 'Audit complete for cidA', latencyMs: 1200 });
+    assert.equal(drawerOpenedCount, 0, 'Background conversation task must NOT pop open drawer in unrelated foreground conversation');
+    assert.equal(fgMsgs.length, 1, 'Foreground conversation messages must NOT be polluted by background conversation task');
+    assert.equal(vault.load(cidA).length, 2, 'Background task must be saved cleanly under its own cascadeId thread');
+    assert.equal(vault.load(cidA)[1].content, 'Audit complete for cidA');
+
+    // 8) Practical daily-use guards: transient 502 relay auto-retry, fetch_web_url loopback block, and Ch17 customModelsCodeHash probe
+    const { fetchSafeWebUrl } = await import('../vendor/custom-models/workspace-tools.mjs');
+    await assert.rejects(() => fetchSafeWebUrl('http://127.0.0.1:8080/admin', { skipDnsLookup: true }), /loopback/i);
+
+    let gatewayCalls = 0;
+    const retry502 = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      [{ role: 'user', content: 'Hello' }],
+      {
+        skipDnsLookup: true,
+        fetchImpl: async () => {
+          gatewayCalls++;
+          if (gatewayCalls === 1) return new Response('Bad Gateway', { status: 502 });
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"502 Healed"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.equal(gatewayCalls, 2);
+    assert.equal(retry502.content, '502 Healed');
+
+    const reg = require(path.join(ROOT, 'src', 'channels', 'registry.cjs'));
+    const cmSpec = reg.CHANNEL_STATIC_SPECS.find((s) => s.id === 'customModels');
+    assert.equal(cmSpec.probeHashKey, 'customModelsCodeHash', 'Ch17 must expose customModelsCodeHash for automatic in-place Daemon hot-upgrade');
+
+    // 9) Mid-thinking disconnect auto-continuation salvage (>=800 chars) + live thinking snapshot + neutral stopped cancel state
+    let salvageCalls = 0;
+    const longThink = 'Deep SRE incident analysis point. '.repeat(35); // >1100 chars
+    const salvaged = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Review War Room' }],
+      reasoningEffort: 'max',
+      enableTools: false,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        salvageCalls++;
+        const b = JSON.parse(init.body);
+        if (salvageCalls === 1) {
+          // Simulate upstream Kiro TCP drop mid-thinking (no [DONE], no content)
+          return makeSseResponse([`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: longThink } }] })}`]);
+        }
+        assert.equal(b.reasoning_effort, undefined, 'Continuation salvage turn must run with reasoningEffort="off"');
+        assert.match(b.messages[b.messages.length - 1].content, /<completed_thinking>/);
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Salvaged complete Chinese SRE review."},"finish_reason":"stop"}]}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+    assert.equal(salvageCalls, 2);
+    assert.equal(salvaged.content, 'Salvaged complete Chinese SRE review.');
+    assert.equal(salvaged.reasoning, longThink.trim());
+
+    // Verify cancel_dispatched_task marks card stopped:true (error:false) instead of [Error] [Cancelled]
+    const cancelMsgs = [];
+    const cancelTracker = cmExtras.createDispatchedTaskTracker({
+      getMessages: () => cancelMsgs,
+      openDrawer: () => {},
+      renderAll: () => {},
+      patchOne: () => {},
+      saveVault: () => {},
+    });
+    cancelTracker({ taskId: 'ask-c1', type: 'start', title: 'Opus Max', promptPreview: 'Review', modelLabel: 'claude-opus-5-5' });
+    cancelTracker({ taskId: 'ask-c1', type: 'chunk', reasoning: '50000 chars of thinking' });
+    cancelTracker({ taskId: 'ask-c1', type: 'done', stopped: true });
+    assert.equal(cancelMsgs[1].stopped, true);
+    assert.equal(cancelMsgs[1].error, false);
+    assert.equal(cancelMsgs[1].reasoning, '50000 chars of thinking');
+  } finally {
+    if (bridge) await bridge.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Codex & Claude-Code Parity Round-6: /v1/responses wire protocol + encrypted_content tool loop + 404 fallback, SSE cooldown retry + sticky rotation, context-window auto-shrink, empty-sys Kiro heal, and Anthropic root URL + Bearer', async () => {
+  const { normalizeBaseUrl } = await import('../vendor/custom-models/providers-catalog.mjs');
+  const { deriveSessionCacheKey } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { streamProviderChat, clearLearnedModelMaxTokens } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  clearLearnedModelMaxTokens();
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r6-')));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'hello.txt'), 'CODEX_RESPONSES_OK\n', 'utf8');
+
+    // 1) Native /v1/responses 2-turn tool loop with root URL normalization, store:false, encrypted_content replay & cached_tokens
+    const explicitRespTurns = [];
+    const respLoopNative = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-responses', baseUrl: 'https://yinyue.cloud', apiKey: 'sk-resp-2', modelId: 'gpt-6.2-astra', maxOutputTokens: 64000 },
+      messages: [{ role: 'user', content: 'Read hello.txt via /v1/responses.' }],
+      systemPrompt: 'Developer sys',
+      reasoningEffort: 'max',
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      fetchImpl: async (url, init) => {
+        const b = JSON.parse(init.body);
+        explicitRespTurns.push({ url, body: b });
+        if (explicitRespTurns.length === 1) {
+          return makeSseResponse([
+            'data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}',
+            'data: {"type":"response.reasoning_summary_text.delta","delta":"Inspecting hello.txt."}',
+            'data: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_item_1","call_id":"call_native_1","type":"function_call","name":"read_workspace_file","arguments":""}}',
+            'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\\"path\\":\\"hello.txt\\"}"}',
+            'data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_native_1","type":"reasoning","summary":[{"type":"summary_text","text":"Inspecting hello.txt."}],"encrypted_content":"ENC_SIG_999"}}',
+            'data: {"type":"response.output_item.done","output_index":1,"item":{"id":"fc_item_1","call_id":"call_native_1","type":"function_call","name":"read_workspace_file","arguments":"{\\"path\\":\\"hello.txt\\"}"}}',
+            'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":3000,"output_tokens":80,"input_tokens_details":{"cached_tokens":2560}}}}',
+          ]);
+        }
+        return makeSseResponse([
+          'data: {"type":"response.output_text.delta","delta":"Confirmed CODEX_RESPONSES_OK"}',
+          'data: {"type":"response.completed","response":{"id":"resp_2","status":"completed","usage":{"input_tokens":3200,"output_tokens":30,"input_tokens_details":{"cached_tokens":2944}}}}',
+        ]);
+      },
+    });
+    assert.equal(explicitRespTurns[0].url, 'https://yinyue.cloud/v1/responses');
+    assert.equal(explicitRespTurns[0].body.store, false);
+    assert.equal(explicitRespTurns[0].body.max_output_tokens, 64000);
+    assert.deepEqual(explicitRespTurns[0].body.reasoning, { effort: 'max', summary: 'auto' });
+    assert.deepEqual(explicitRespTurns[0].body.include, ['reasoning.encrypted_content']);
+    assert.equal(explicitRespTurns[0].body.user, undefined, '/v1/responses must not inject deprecated user body param');
+    const turn2Input = explicitRespTurns[1].body.input;
+    assert.equal(turn2Input.some((it) => it.type === 'reasoning' && it.encrypted_content === 'ENC_SIG_999'), true, 'Turn 2 must replay encrypted_content reasoning item');
+    assert.equal(turn2Input.some((it) => it.type === 'function_call' && it.call_id === 'call_native_1' && it.name === 'read_workspace_file'), true, 'Function name must not be duplicated across added/done');
+    assert.equal(turn2Input.some((it) => it.type === 'function_call_output' && it.call_id === 'call_native_1' && /CODEX_RESPONSES_OK/.test(it.output)), true);
+    assert.equal(respLoopNative.content, 'Confirmed CODEX_RESPONSES_OK');
+    assert.equal(respLoopNative.usage.cachedTokens, 2560 + 2944);
+
+    // 2) Auto-upgrade /v1/responses transparently falls back to /v1/chat/completions on 404 legacy gateway
+    const autoUrls = [];
+    const fallbackAuto = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://legacy-oai-relay.example/v1', apiKey: 'sk-1', modelId: 'gpt-6.2-astra' },
+      [{ role: 'user', content: 'Hello' }],
+      {
+        allowAutoResponses: true,
+        skipDnsLookup: true,
+        fetchImpl: async (url) => {
+          autoUrls.push(url);
+          if (url.endsWith('/responses')) return new Response('Not Found', { status: 404 });
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"Legacy chat fallback OK"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.equal(fallbackAuto.content, 'Legacy chat fallback OK');
+    assert.deepEqual(autoUrls, ['https://legacy-oai-relay.example/v1/responses', 'https://legacy-oai-relay.example/v1/chat/completions']);
+
+    // 3) HTTP 200 SSE route-cooldown error (`当前路由对象处于冷却期`) + HTTP 429 multi-attempt retry with sticky session_id rotation
+    const stickyKeys = [];
+    let routeTry = 0;
+    const baseKey = deriveSessionCacheKey('claude-opus-5.5', 'war-room');
+    const healedCooldown = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      [{ role: 'user', content: 'Ping pool' }],
+      {
+        sessionCacheKey: baseKey,
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          routeTry++;
+          stickyKeys.push(init.headers.session_id);
+          if (routeTry === 1) {
+            return makeSseResponse([
+              ': PING',
+              'event: error',
+              'data: {"type":"error","error":{"message":"当前路由对象处于冷却期，最早 2026/11/30 22:10:36 恢复；未提前重发"}}',
+            ]);
+          }
+          if (routeTry === 2) {
+            return new Response(JSON.stringify({ error: { message: 'Rate limit exceeded' } }), {
+              status: 429,
+              headers: { 'retry-after': '1' },
+            });
+          }
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"Healthy upstream node reached"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.equal(healedCooldown.content, 'Healthy upstream node reached');
+    assert.equal(routeTry, 3);
+    assert.notEqual(stickyKeys[0], stickyKeys[1], 'Sticky session_id must rotate after cooldown error to escape pinned dead node');
+    assert.notEqual(stickyKeys[1], stickyKeys[2], 'Sticky session_id must rotate again after 429');
+
+    // 4) Context-window overflow (`160000 in the messages, 64000 in the completion > 200000`) computes exact remaining token headroom
+    const seenCtxMax = [];
+    const ctxShrunk = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5', maxOutputTokens: 64000 },
+      [{ role: 'user', content: 'Large prompt' }],
+      {
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          const b = JSON.parse(init.body);
+          seenCtxMax.push(b.max_tokens);
+          if (b.max_tokens > 40000) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message: "This model's maximum context length is 200000 tokens. However, you requested 224000 tokens (160000 in the messages, 64000 in the completion).",
+                },
+              }),
+              { status: 400 }
+            );
+          }
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"Context shrunk cleanly"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.equal(ctxShrunk.content, 'Context shrunk cleanly');
+    assert.deepEqual(seenCtxMax, [64000, 38976]);
+
+    // 5) Step-0 Kiro content-policy self-heal works even when systemPrompt === "" (ask_custom_model without workspaceRoot)
+    let emptySysTries = 0;
+    const emptySysKeys = [];
+    const healedEmptySys = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      systemPrompt: '',
+      messages: [{ role: 'user', content: 'Review security auth guardrails' }],
+      enableTools: false,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        emptySysTries++;
+        emptySysKeys.push(init.headers.session_id);
+        const b = JSON.parse(init.body);
+        if (emptySysTries === 1) {
+          assert.equal(b.messages.length, 1);
+          return new Response(JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }), { status: 400 });
+        }
+        assert.equal(b.messages[0].role, 'system');
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Empty-sys Kiro recovered!"}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(emptySysTries, 2);
+    assert.notEqual(emptySysKeys[0], emptySysKeys[1]);
+    assert.equal(healedEmptySys.content, 'Empty-sys Kiro recovered!');
+
+    // 6) Claude Code parity: root URL `https://yinyue.cloud` -> `https://yinyue.cloud/v1` + Bearer header on Anthropic relay
+    assert.equal(normalizeBaseUrl('https://yinyue.cloud', 'anthropic-messages'), 'https://yinyue.cloud/v1');
+    let antRelayHdrs = null;
+    await streamProviderChat(
+      { protocol: 'anthropic-messages', baseUrl: 'https://yinyue.cloud', apiKey: 'sk-ant-relay-key', modelId: 'claude-opus-5.5' },
+      [{ role: 'user', content: 'Hi' }],
+      {
+        skipDnsLookup: true,
+        fetchImpl: async (url, init) => {
+          assert.equal(url, 'https://yinyue.cloud/v1/messages');
+          antRelayHdrs = init.headers;
+          return makeSseResponse([
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Claude Code parity OK"}}',
+            'data: {"type":"message_stop"}',
+          ]);
+        },
+      }
+    );
+    assert.equal(antRelayHdrs['x-api-key'], 'sk-ant-relay-key');
+    assert.equal(antRelayHdrs.Authorization, 'Bearer sk-ant-relay-key');
+  } finally {
+    clearLearnedModelMaxTokens();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

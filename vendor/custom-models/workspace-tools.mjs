@@ -16,19 +16,7 @@ import {
 import { isSensitiveInlineDiffPath } from '../../src/daemon/inline-diff-filter.mjs';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 
-const IGNORED_DIRS = new Set([
-  '.git',
-  'node_modules',
-  '.next',
-  'dist',
-  'build',
-  'out',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.bundle-cache',
-  '.cache',
-]);
+const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'out', '.venv', 'venv', '__pycache__', '.bundle-cache', '.cache']);
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
@@ -231,7 +219,14 @@ export function validateWorkspaceRoot(rawRoot) {
   const geminiCmp = normCmp(geminiDir);
   const resCmp = normCmp(resolved);
   if (resCmp === geminiCmp || resCmp.startsWith(geminiCmp + path.sep)) {
-    throw new Error('Protected .gemini configuration directory cannot be used as a workspace');
+    const relGem = path.relative(geminiDir, resolved).replace(/\\/g, '/');
+    const isIsolatedBrainScratch =
+      /^antigravity\/brain\/[a-z0-9_-]{8,64}\/scratch(?:\/[^/]+)*$/i.test(relGem) && !relGem.includes('/.');
+    if (!isIsolatedBrainScratch) {
+      throw new Error(
+        'Protected .gemini configuration directory cannot be used as a workspace (only isolated brain/<id>/scratch directories are permitted)'
+      );
+    }
   }
   const st = fs.lstatSync(resolved);
   if (st.isSymbolicLink() || !st.isDirectory()) {
@@ -400,8 +395,8 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
     if (st.size > MAX_READ_BYTES * 2) throw new Error(`File too large (${st.size} B): ${relPath}`);
     const allLines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
     const start = Math.max(1, Number(args.startLine) || 1);
-    const end = Math.min(allLines.length, Math.max(start, Number(args.endLine) || start + 249));
-    const slice = allLines.slice(start - 1, Math.min(end, start + 399));
+    const end = Math.min(allLines.length, Math.max(start, Number(args.endLine) || start + 599));
+    const slice = allLines.slice(start - 1, Math.min(end, start + 799));
     return `File: ${relPath} (lines ${start}-${start + slice.length - 1} of ${allLines.length})\n${slice.map((l, idx) => `${start + idx}: ${l}`).join('\n')}`;
   }
 
@@ -615,6 +610,9 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
 export async function fetchSafeWebUrl(rawUrl, { fetchImpl, dnsLookup, skipDnsLookup, signal } = {}) {
   if (signal?.aborted) throw signal.reason || new Error('Aborted');
   const url = String(rawUrl || '').trim();
+  if (/^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|[^/:]*\.localhost)(?:[:/?#]|$)/i.test(url)) {
+    throw new Error('Blocked SSRF target: loopback URLs are not permitted in fetch_web_url');
+  }
   await verifyOutboundUrlSafety(url, { dnsLookup, skipDnsLookup: Boolean(skipDnsLookup) });
   const fn = fetchImpl || globalThis.fetch;
   const ac = new AbortController();

@@ -146,6 +146,7 @@ export function resolveEffectiveWorkspace({
   windowTitle = '',
   homeDir = os.homedir(),
 } = {}) {
+  let explicitError = '';
   for (const cand of [explicitWorkspace, candidateWorkspace]) {
     if (typeof cand === 'string' && cand.trim()) {
       try {
@@ -154,14 +155,79 @@ export function resolveEffectiveWorkspace({
           workspaceRoot: validateWorkspaceRoot(stripFileUriToPath(cand)),
           source: cand === explicitWorkspace ? 'explicit' : 'dom',
         };
-      } catch {}
+      } catch (err) {
+        if (cand === explicitWorkspace && !explicitError) explicitError = err?.message || String(err);
+      }
     }
   }
   const fromTranscript = extractWorkspaceFromTranscriptHead(cascadeId, homeDir);
   if (fromTranscript) return { ok: true, workspaceRoot: fromTranscript, source: 'transcript' };
   const fromTitle = resolveWorkspaceFromWindowTitle(windowTitle, homeDir);
   if (fromTitle) return { ok: true, workspaceRoot: fromTitle, source: 'window-title' };
-  return { ok: false, workspaceRoot: '', source: 'none' };
+  return { ok: false, workspaceRoot: '', source: 'none', ...(explicitError ? { error: explicitError } : {}) };
+}
+
+export function resolveOwnerCascadeForTask({
+  explicitCascadeId = '',
+  workspaceRoot = '',
+  promptSnippet = '',
+  homeDir = os.homedir(),
+} = {}) {
+  const cleanExplicit = String(explicitCascadeId || '').trim();
+  if (CASCADE_UUID_RE.test(cleanExplicit)) return cleanExplicit;
+  const brainDir = path.join(path.resolve(homeDir), '.gemini', 'antigravity', 'brain');
+  let entries = [];
+  try {
+    if (!fs.existsSync(brainDir)) return '';
+    const now = Date.now();
+    for (const ent of fs.readdirSync(brainDir, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !CASCADE_UUID_RE.test(ent.name)) continue;
+      const logPath = path.join(brainDir, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+      try {
+        const st = fs.lstatSync(logPath);
+        if (!st.isSymbolicLink() && st.isFile() && now - st.mtimeMs < 12 * 3600 * 1000) {
+          entries.push({ id: ent.name, logPath, size: st.size, mtimeMs: st.mtimeMs });
+        }
+      } catch {}
+    }
+  } catch {
+    return '';
+  }
+  if (entries.length === 0) return '';
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const top = entries.slice(0, 12);
+  const rawNeedle = String(promptSnippet || '').trim().slice(0, 32);
+  const jsonNeedle = rawNeedle.length >= 6 ? JSON.stringify(rawNeedle).slice(1, -1) : '';
+  if (jsonNeedle) {
+    const recentCutoff = Date.now() - 180000;
+    for (const item of top.slice(0, 6)) {
+      if (item.mtimeMs < recentCutoff || item.size <= 0) continue;
+      let fd = -1;
+      try {
+        const readLen = Math.min(item.size, 40960);
+        fd = fs.openSync(item.logPath, 'r');
+        const buf = Buffer.alloc(readLen);
+        const n = fs.readSync(fd, buf, 0, readLen, Math.max(0, item.size - readLen));
+        const tailStr = buf.subarray(0, n).toString('utf8');
+        if (tailStr.includes(jsonNeedle) || tailStr.includes(rawNeedle)) return item.id;
+      } catch {} finally {
+        if (fd >= 0) { try { fs.closeSync(fd); } catch {} }
+      }
+    }
+  }
+  const normTargetWs = workspaceRoot ? path.resolve(stripFileUriToPath(workspaceRoot)) : '';
+  if (normTargetWs) {
+    const cmpTarget = process.platform === 'win32' ? normTargetWs.toLowerCase() : normTargetWs;
+    for (const item of top) {
+      const ws = extractWorkspaceFromTranscriptHead(item.id, homeDir);
+      if (!ws) continue;
+      const cmpWs = process.platform === 'win32' ? ws.toLowerCase() : ws;
+      if (cmpTarget === cmpWs || cmpTarget.startsWith(cmpWs + path.sep) || cmpWs.startsWith(cmpTarget + path.sep)) {
+        return item.id;
+      }
+    }
+  }
+  return '';
 }
 
 export function readTranscriptFallbackTurns(cascadeId, maxTurns = 6, homeDir = os.homedir()) {

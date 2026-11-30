@@ -15,6 +15,7 @@ export const MAX_CHAT_CONTENT_LEN = 1048576;
 
 export const PROTOCOLS = Object.freeze([
   'openai-completions',
+  'openai-responses',
   'anthropic-messages',
   'google-gemini',
   'ollama',
@@ -215,10 +216,12 @@ export function normalizeBaseUrl(rawUrl, protocol = 'openai-completions') {
   }
   const cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
   let clean = `${parsed.origin}${cleanPath}`;
-  if (protocol === 'openai-completions') {
-    clean = clean.replace(/\/chat\/completions$/i, '');
+  if (protocol === 'openai-completions' || protocol === 'openai-responses') {
+    clean = clean.replace(/\/(?:chat\/completions|responses)$/i, '');
+    if (clean === parsed.origin) clean = `${clean}/v1`;
   } else if (protocol === 'anthropic-messages') {
     clean = clean.replace(/\/messages$/i, '');
+    if (clean === parsed.origin) clean = `${clean}/v1`;
   } else if (protocol === 'ollama') {
     clean = clean.replace(/\/api\/(?:chat|tags|generate)$/i, '');
   }

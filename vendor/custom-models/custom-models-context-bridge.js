@@ -7,20 +7,6 @@
   const EXCLUDED_PANE_SEL = '[data-side-panel-focus-scope="true"],[data-testid="side-question-panel"],[data-testid="subagent-tab-conversation"],[data-ag-prism-cm-owned="1"]';
   const NOISE_NODE_SEL = '[data-testid="worked-for-collapsible"],[data-testid="tool-group-collapsible"],[data-testid="changed-files-card"],[data-testid="user-message-actions"],[data-testid="step-plan"],.ag-prism-thought-overlay,.ag-prism-thought-raw-toggle,[data-ag-prism-cm-owned="1"],button,script,style,svg,[aria-hidden="true"]';
   const NO_TR_ATTRS = 'translate=no|data-no-translate=true|data-ag-localization-skip=true|data-agy-no-translate=true|data-antigravity-zh-skip=1|data-ag-no-i18n='.split('|').map((s) => s.split('='));
-
-  const BRAND_SVG_PATHS = {
-    openai: 'M20.56 10.19c.25-.69.31-1.38.25-2.06-.06-.69-.31-1.38-.63-2a5.1 5.1 0 0 0-5.43-2.44A5.17 5.17 0 0 0 11 2a5.17 5.17 0 0 0-4.81 3.44c-.75.19-1.38.5-2 .88a5.2 5.2 0 0 0-2 4.62c.12 1.06.5 2.06 1.25 2.88-.25.69-.31 1.38-.25 2.06.06.69-.31 1.38.63 2a5.1 5.1 0 0 0 5.43 2.44c.5.5 1.06.94 1.69 1.25.62.31 1.31.43 2.06.43a5.17 5.17 0 0 0 4.81-3.44c.75-.19 1.38-.5 1.94-.88a5.2 5.2 0 0 0 2-4.62c-.13-1.06-.5-2.06-1.19-2.87ZM12 8.5l3.2 1.85v3.7L12 15.9l-3.2-1.85v-3.7L12 8.5Z',
-    claude: 'M12 2.25l1.95 5.85 5.85-1.95-3.9 4.88L21.75 12l-5.85 1.95 1.95 5.85-4.88-3.9L12 21.75l-1.95-5.85-5.85 1.95 3.9-4.88L2.25 12l5.85-1.95-1.95-5.85 4.88 3.9L12 2.25Z',
-    gemini: 'M24 12.02c-6.44.39-11.59 5.54-11.98 11.98h-.04C11.59 17.56 6.44 12.41 0 12.02v-.04C6.44 11.59 11.59 6.44 11.98 0h.04c.39 6.44 5.54 11.59 11.98 11.98v.04Z',
-    deepseek: 'M4.5 11.5c0-4.14 3.58-7.5 8-7.5 3.42 0 6.34 2.01 7.48 4.85l2.52-.85-1.2 3.6c.13.45.2.92.2 1.4 0 4.14-3.58 7.5-8 7.5-4.42 0-8-3.36-8-7.5Zm5.5-1a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z',
-    qwen: 'M12 2L20.66 7v10L12 22 3.34 17V7L12 2Zm0 3.2L6.1 8.6v6.8L12 18.8l5.9-3.4V8.6L12 5.2Zm0 3.3a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z',
-    ollama: 'M8 3.5a2.5 2.5 0 0 1 2.45 2h3.1a2.5 2.5 0 0 1 4.45 1.55v2.2A5.5 5.5 0 0 1 19.5 13v4.5A3.5 3.5 0 0 1 16 21H8a3.5 3.5 0 0 1-3.5-3.5V13A5.5 5.5 0 0 1 6 9.25v-2.2A2.5 2.5 0 0 1 8 3.5Zm1.5 8a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Zm5 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z',
-    mistral: 'M3 4h4v4H3V4Zm14 0h4v4h-4V4ZM3 9h8v4H3V9Zm10 0h8v4h-8V9ZM3 14h4v6H3v-6Zm7 0h4v4h-4v-4Zm7 0h4v6h-4v-6Z',
-    openrouter: 'M4 7h6l4 5-4 5H4l4-5-4-5Zm9 0h7v3h-5l-2-3Zm-2 10 2-3h5v3h-7Z',
-    grok: 'M4 19.5L19.5 4h2.5L6.5 19.5H4Zm2.2-12.3a6.5 6.5 0 0 1 9.6 8.6l-1.6-1.6a4.3 4.3 0 0 0-6.4-5.4L6.2 7.2Z',
-    glm: 'M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4L12 2.5Zm-3.5 6v2h4.2l-4.2 5h6.8v-2H11l4.3-5H8.5Z',
-    custom: 'M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.86L12 17.77 5.82 21 7 14.14 2 9.27l7.1-1.01L12 2Z',
-  };
   const CLIENT_CSS = [
     '.ag-cm-dd-mgr-btn{border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);color:var(--foreground,#F2F2F5);border-radius:5px;padding:1px 7px;font-size:10.5px;font-weight:500;cursor:pointer;white-space:nowrap}html[data-ag-cs-theme="light"] .ag-cm-dd-mgr-btn{background:rgba(15,23,42,.05);color:#0F172A;border-color:rgba(15,23,42,.15)}.ag-cm-dd-glyph{width:14px;height:14px;flex:0 0 14px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary,#669DF6)}.ag-cm-dd-name{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ag-cm-dd-tag{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.14);color:var(--muted-foreground,#94A3B8);flex:0 0 auto;white-space:nowrap}',
     '.ag-cm-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;margin-left:4px;border-radius:999px;border:1px solid rgba(102,157,246,.32);background:rgba(102,157,246,.1);color:var(--foreground,#F2F2F5);font-size:11.5px;font-weight:500;cursor:pointer;max-width:200px;white-space:nowrap;transition:background-color .13s ease,border-color .13s ease,color .13s ease}.ag-cm-pill:hover{background:rgba(102,157,246,.16);border-color:rgba(102,157,246,.5)}html[data-ag-cs-theme="light"] .ag-cm-pill{color:#0F172A;background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.26)}html[data-ag-cs-theme="light"] .ag-cm-pill:hover{background:rgba(37,99,235,.13);border-color:rgba(37,99,235,.42)}.ag-cm-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
@@ -37,52 +23,20 @@
 
   const UI_COPY = {
     'zh-CN': {
-      secTitle: '第三方模型 · Custom Models',
-      manage: '配置',
-      addPrompt: '+ 接入第三方服务商与模型...',
-      modelFilterPh: '快速筛选模型...',
-      newChat: '新对话',
-      histBtn: '历史',
-      histEmpty: '暂无已归档的历史对话',
-      archivedToast: '已归档上一段对话',
-      undoChat: '撤回清空',
-      editBtn: '编辑重发',
-      insertCode: '填入追问',
-      wsBindBtn: '绑定目录',
-      wsAutoBtn: '自动跟随',
+      secTitle: '第三方模型 · Custom Models', manage: '配置', addPrompt: '+ 接入第三方服务商与模型...', modelFilterPh: '快速筛选模型...',
+      newChat: '新对话', histBtn: '历史', histEmpty: '暂无已归档的历史对话', archivedToast: '已归档上一段对话', undoChat: '撤回清空',
+      editBtn: '编辑重发', insertCode: '填入追问', wsBindBtn: '绑定目录', wsAutoBtn: '自动跟随',
       emptyHint: '支持 Claude / Codex 六档思考调节（⌥⌘L 快捷呼出），自动复用 Antigravity 提示词、Skills、本地文件/终端/MCP 工具链与主会话派单。',
-      placeholder: '输入问题，支持 Cmd+V 粘贴截图、输入 / 调 Skill、输入 @ 引用文件 (Enter 发送)...',
-      thinking: '思考过程',
-      thinkingLive: '思考中... ({0}字)',
-      thinkingDone: '思考过程 ({0}字)',
-      copy: '复制',
-      copied: '已复制',
-      retryBtn: '重试',
-      noModels: '选择或添加模型',
-      wsUnset: '目录: 未绑定',
-      wsPrompt: '设置允许读写的项目工作区根目录路径：',
-      agyOn: 'AGY提示词+Skills({0})',
-      agyOff: 'AGY提示词: 关',
-      pickSkill: '+ Skill',
-      skillSearchPh: '搜索 Antigravity Skill 注入当前对话...',
-      modeConfirm: '审批执行',
-      modeAuto: '自动执行',
-      ctxOff: '主会话同步: 关',
-      ctxOn: '主会话: {0}轮({1})',
-      quoteSel: '+ 引用选中({0}字)',
-      quotedTag: '已引用({0}字) ×',
-      approveBtn: '允许并执行',
-      rejectBtn: '拒绝',
-      undoBtn: '撤回修改',
-      undoneLbl: '已撤回',
-      appliedLbl: '已执行',
-      rejectedLbl: '已拒绝',
-      relayInsert: '填入主输入框',
-      relayExec: '交给主会话执行',
-      dispatchedTag: '派单',
-      imgTooLarge: '图片过大，压缩后仍超限',
+      placeholder: '输入问题，支持粘贴/拖入截图、输入 / 调 Skill、输入 @ 引用文件 (Enter 发送)...',
+      thinking: '思考过程', thinkingLive: '思考中... ({0}字)', thinkingDone: '思考过程 ({0}字)', copy: '复制', copied: '已复制',
+      retryBtn: '重试', noModels: '选择或添加模型', wsUnset: '目录: 未绑定', wsPrompt: '设置允许读写的项目工作区根目录路径：',
+      agyOn: 'AGY+Skills({0})', agyOff: 'AGY提示词: 关', pickSkill: '+ Skill', pickImg: '+ 图片',
+      skillSearchPh: '搜索 Antigravity Skill 注入当前对话...', modeConfirm: '审批执行', modeAuto: '自动执行',
+      ctxOff: '主会话同步: 关', ctxOn: '主会话: {0}轮({1})', quoteSel: '+ 引用选中({0}字)', quotedTag: '已引用({0}字) ×',
+      approveBtn: '允许并执行', rejectBtn: '拒绝', undoBtn: '撤回修改', undoneLbl: '已撤回', appliedLbl: '已执行', rejectedLbl: '已拒绝',
+      relayInsert: '填入主输入框', relayExec: '交给主会话执行', dispatchedTag: '派单', imgTooLarge: '图片过大，压缩后仍超限',
       effLabels: { off: '思考: 关', low: '思考: 低', medium: '思考: 中', high: '思考: 高', xhigh: '思考: 极高', max: '思考: Max' },
-      effDescs: { off: '不开启推理预算，极速直出', low: '轻量推理 (~2K tokens)', medium: '均衡思考 (~8K tokens)', high: '深度推理 (~16K · 推荐)', xhigh: '高阶思考 (~32K / xhigh)', max: '满血思考 (~64K / max)' },
+      effDescs: { off: '不开启推理预算，极速直出', low: '轻量推理 (~2K tokens)', medium: '均衡思考 (~8K tokens)', high: '深度推理 (~16K · 推荐)', xhigh: '高阶思考 (~32K / xhigh)', max: '满血思考 (~32K+ / max)' },
       relayPrefix: '请根据以下方案修改当前项目代码并完成验证：\n\n',
     },
     en: {
@@ -90,16 +44,16 @@
       newChat: 'New Chat', histBtn: 'History', histEmpty: 'No archived sessions yet', archivedToast: 'Previous chat archived',
       undoChat: 'Undo', editBtn: 'Edit', insertCode: 'Insert', wsBindBtn: 'Bind', wsAutoBtn: 'Auto-follow',
       emptyHint: 'Claude/Codex 6-level Thinking (Opt+Cmd+L), Antigravity Prompt + Skills reuse, workspace tools, and main chat sync.',
-      placeholder: 'Ask, paste screenshots (Cmd+V), type / for Skills or @ for files (Enter to send)...',
+      placeholder: 'Ask, paste/drop screenshots, type / for Skills or @ for files (Enter to send)...',
       thinking: 'Thinking', thinkingLive: 'Thinking... ({0}c)', thinkingDone: 'Thinking ({0}c)', copy: 'Copy', copied: 'Copied',
       retryBtn: 'Retry', noModels: 'Select Model', wsUnset: 'Dir: Unset', wsPrompt: 'Set workspace root path:',
-      agyOn: 'AGY+Skills({0})', agyOff: 'AGY Prompt: Off', pickSkill: '+ Skill', skillSearchPh: 'Filter Antigravity Skills to attach...',
+      agyOn: 'AGY+Skills({0})', agyOff: 'AGY Prompt: Off', pickSkill: '+ Skill', pickImg: '+ Image', skillSearchPh: 'Filter Antigravity Skills to attach...',
       modeConfirm: 'Ask First', modeAuto: 'Auto Run', ctxOff: 'Host Sync: Off', ctxOn: 'Host: {0}({1})',
       quoteSel: '+ Quote({0}c)', quotedTag: 'Quoted({0}c) x', approveBtn: 'Approve & Run', rejectBtn: 'Reject',
       undoBtn: 'Undo Edit', undoneLbl: 'Reverted', appliedLbl: 'Done', rejectedLbl: 'Rejected',
       relayInsert: 'Insert to Composer', relayExec: 'Send to Main Agent', dispatchedTag: 'Task', imgTooLarge: 'Image exceeds size limit',
       effLabels: { off: 'Think: Off', low: 'Think: Low', medium: 'Think: Med', high: 'Think: High', xhigh: 'Think: XHigh', max: 'Think: Max' },
-      effDescs: { off: 'Fast direct response', low: 'Light (~2K)', medium: 'Balanced (~8K)', high: 'Deep (~16K)', xhigh: 'Extra high (~32K)', max: 'Max effort (~64K)' },
+      effDescs: { off: 'Fast direct response', low: 'Light (~2K)', medium: 'Balanced (~8K)', high: 'Deep (~16K)', xhigh: 'Extra high (~32K)', max: 'Max effort (~32K+ / max)' },
       relayPrefix: 'Please apply and verify the following changes in the workspace:\n\n',
     },
   };
@@ -126,12 +80,9 @@
     return markOwned(el);
   }
   function createBrandSvg(doc, brandKey, size = 14) {
-    const d = BRAND_SVG_PATHS[brandKey] || BRAND_SVG_PATHS.custom;
-    if (typeof doc.createElementNS !== 'function') return mk(doc, 'span', 'ag-cm-dd-glyph', '*');
-    const w = mk(doc, 'span', 'ag-cm-dd-glyph'), svg = doc.createElementNS(SVG_NS, 'svg'), p = doc.createElementNS(SVG_NS, 'path');
-    for (const [k, v] of [['width', String(size)], ['height', String(size)], ['viewBox', '0 0 24 24'], ['fill', 'currentColor'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
-    p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd'); svg.appendChild(p); w.appendChild(svg);
-    return w;
+    const fn = G.__agPrismCustomModelsComposerExtras?.createBrandSvg;
+    if (fn) return fn(doc, brandKey, size);
+    return mk(doc, 'span', 'ag-cm-dd-glyph', '*');
   }
   function renderFormattedContent(doc, container, rawText, copyStrings, onInsertCode) {
     const rich = G.__agPrismCustomModelsComposerExtras?.renderRichMessageContent;
@@ -141,9 +92,22 @@
 
   function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}, ownerMsg = null) {
     if (!Array.isArray(toolEvents) || !toolEvents.length) return;
-    const wrap = mk(doc, 'div', 'ag-cm-tools');
+    const isZh = Boolean(copy?.secTitle?.includes('第三方'));
+    const wrap = mk(doc, 'div', 'ag-cm-tools'), foldFn = bridgeApi.ui.renderFoldableRoutineTools, proRow = bridgeApi.ui.createToolRowEl, routine = [];
+    const mkRow = (ev, tag) => {
+      if (typeof proRow === 'function') return proRow(doc, ev, isZh);
+      const r = mk(doc, 'div', 'ag-cm-tool-row'); r.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `${ev.name}(${ev.summary || ''})`)); r.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', tag)); return r;
+    };
+    const flushRoutine = () => {
+      if (!routine.length) return;
+      const batch = routine.splice(0, routine.length);
+      if (typeof foldFn === 'function') foldFn(doc, wrap, batch, copy, ownerMsg);
+      else for (const ev of batch) wrap.appendChild(mkRow(ev, ev.status === 'error' ? ev.error || 'err' : ev.status));
+    };
     for (const ev of toolEvents) {
-      if (ev.diffText || ev.commandPreview) {
+      if (ev.diffText || ev.commandPreview || ev.status === 'pending-approval' || ev.status === 'error') {
+        flushRoutine();
+        if (!ev.diffText && !ev.commandPreview) { wrap.appendChild(mkRow(ev, ev.error || ev.status)); continue; }
         const card = mk(doc, 'div', 'ag-cm-diff-card'), hd = mk(doc, 'div', 'ag-cm-diff-hd');
         card.setAttribute('data-testid', 'prism-cm-diff-card');
         hd.appendChild(mk(doc, 'span', 'ag-cm-dd-name', ev.diffText ? `${ev.relPath || ev.summary} (+${ev.addedLines || 0}/-${ev.removedLines || 0})` : `$ ${ev.commandPreview}`));
@@ -173,12 +137,10 @@
         }
         wrap.appendChild(card);
       } else {
-        const row = mk(doc, 'div', 'ag-cm-tool-row');
-        row.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `${ev.name}(${ev.summary || ''})`));
-        row.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', ev.status === 'error' ? ev.error || 'err' : ev.status));
-        wrap.appendChild(row);
+        routine.push(ev);
       }
     }
+    flushRoutine();
     container.appendChild(wrap);
   }
 
@@ -356,23 +318,11 @@
     card.setAttribute('data-role', msg.role);
     if (msg.role === 'user') {
       card.replaceChildren();
-      if (Array.isArray(msg.images) && msg.images.length) {
-        const bar = mk(doc, 'div', 'ag-cm-img-bar');
-        for (const im of msg.images) { const th = mk(doc, 'img', 'ag-cm-img-thumb'); th.src = im.dataUrl || `data:${im.mimeType};base64,${im.data}`; bar.appendChild(th); }
-        card.appendChild(bar);
+      if (typeof bridgeApi.ui.renderUserCardBody === 'function') {
+        bridgeApi.ui.renderUserCardBody(doc, card, msg, copy, callbacks);
+        return card;
       }
       card.appendChild(mk(doc, 'div', 'ag-cm-text', msg.content || ''));
-      if (msg.content && (typeof callbacks.onEditUser === 'function' || G.navigator?.clipboard)) {
-        const uActs = mk(doc, 'div', 'ag-cm-u-acts');
-        if (typeof callbacks.onEditUser === 'function') {
-          const edBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.editBtn || 'Edit');
-          edBtn.type = 'button'; edBtn.addEventListener('click', () => callbacks.onEditUser(msg)); uActs.appendChild(edBtn);
-        }
-        const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copy.copy);
-        cpBtn.type = 'button';
-        cpBtn.addEventListener('click', () => { try { G.navigator?.clipboard?.writeText?.(msg.content); cpBtn.textContent = copy.copied; setTimeout(() => { cpBtn.textContent = copy.copy; }, 1200); } catch {} });
-        uActs.appendChild(cpBtn); card.appendChild(uActs);
-      }
       return card;
     }
     if (!card.__slots) {
@@ -385,88 +335,104 @@
       card.__slots = { meta, thinkDet, thinkSum, thinkBody, toolsSlot, contentBox, relaySlot };
     }
 
-    const s = card.__slots;
+    const s = card.__slots, isZh = Boolean(copy?.secTitle?.includes('第三方'));
     const effTag = msg.effort ? ` · ${copy.effLabels[msg.effort] || msg.effort}` : '';
+    const stopTag = msg.stopped ? ` · ${isZh ? '已停止' : 'Stopped'}` : '';
     const fmtTok = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
     const u = msg.usage;
     const uStr = u && (u.inputTokens || u.outputTokens)
       ? `${fmtTok(u.inputTokens || 0)}↑${u.cachedTokens ? `(${fmtTok(u.cachedTokens)}⚡)` : ''}/${fmtTok(u.outputTokens || 0)}↓`
       : '';
-    const rightMeta = [uStr, msg.latencyMs ? `${msg.latencyMs}ms` : ''].filter(Boolean).join(' · ');
-    const metaSig = `${msg.modelLabel || ''}|${effTag}|${rightMeta}`;
+    const latStr = msg.latencyMs ? (bridgeApi.ui.formatLatency ? bridgeApi.ui.formatLatency(msg.latencyMs) : `${msg.latencyMs}ms`) : '';
+    const rightMeta = [uStr, latStr].filter(Boolean).join(' · ');
+    const metaSig = `${msg.modelLabel || ''}|${effTag}|${stopTag}|${rightMeta}`;
     if (s.meta.__sig !== metaSig) {
-      s.meta.__sig = metaSig;
-      s.meta.replaceChildren();
-      s.meta.appendChild(mk(doc, 'span', '', `${msg.modelLabel || 'Assistant'}${effTag}`));
+      s.meta.__sig = metaSig; s.meta.replaceChildren();
+      s.meta.appendChild(mk(doc, 'span', '', `${msg.modelLabel || 'Assistant'}${effTag}${stopTag}`));
       if (rightMeta) s.meta.appendChild(mk(doc, 'span', '', ` ${rightMeta}`));
     }
 
     if (msg.reasoning) {
       s.thinkDet.hidden = false;
-      const rLen = msg.reasoning.length;
-      s.thinkSum.textContent = msg.streaming && !msg.content
-        ? fmt(copy.thinkingLive || copy.thinking, [rLen])
-        : fmt(copy.thinkingDone || copy.thinking, [rLen]);
-      if (!s.thinkDet.__userToggled) s.thinkDet.open = Boolean(msg.streaming && !msg.content);
-      const prevR = s.thinkBody.__raw || '';
-      if (prevR !== msg.reasoning) {
-        const tn = s.thinkBody.firstChild;
-        if (prevR && msg.reasoning.startsWith(prevR) && tn && typeof tn.appendData === 'function') {
-          tn.appendData(msg.reasoning.slice(prevR.length));
-        } else if (typeof doc.createTextNode === 'function' && typeof s.thinkBody.replaceChildren === 'function') {
-          s.thinkBody.replaceChildren(doc.createTextNode(msg.reasoning));
+      const rLen = msg.reasoning.length, thinkLive = Boolean(msg.streaming && !msg.content);
+      s.thinkSum.textContent = fmt((thinkLive ? copy.thinkingLive : copy.thinkingDone) || copy.thinking, [rLen]);
+      if (!s.thinkDet.__userToggled) s.thinkDet.open = thinkLive;
+      const thinkKey = `${thinkLive ? 'L' : 'D'}:${msg.reasoning}`;
+      if (s.thinkBody.__sig !== thinkKey) {
+        if (thinkLive) {
+          const prevR = s.thinkBody.__raw || '', tn = s.thinkBody.firstChild;
+          if (s.thinkBody.__mode === 'L' && prevR && msg.reasoning.startsWith(prevR) && tn?.appendData) tn.appendData(msg.reasoning.slice(prevR.length));
+          else if (doc.createTextNode && s.thinkBody.replaceChildren) s.thinkBody.replaceChildren(doc.createTextNode(msg.reasoning));
+          else s.thinkBody.textContent = msg.reasoning;
+          s.thinkBody.__mode = 'L'; s.thinkBody.__raw = msg.reasoning;
         } else {
-          s.thinkBody.textContent = msg.reasoning;
+          s.thinkBody.__mode = 'D'; s.thinkBody.__raw = '';
+          renderFormattedContent(doc, s.thinkBody, msg.reasoning, copy);
         }
-        s.thinkBody.__raw = msg.reasoning;
+        s.thinkBody.__sig = thinkKey;
       }
     } else {
       s.thinkDet.hidden = true;
     }
 
     const evArr = Array.isArray(msg.toolEvents) ? msg.toolEvents : [];
-    const toolsSig = `${msg.__toolsVer || 0}:${evArr.length}:${evArr.map((e) => `${e.id || e.name}:${e.status}:${e.undone ? 1 : 0}:${e.approvalId || ''}:${(e.diffText || '').length}:${(e.outputPreview || '').length}`).join(',')}`;
+    const toolsSig = `${msg.__toolsVer || 0}:${evArr.length}:${evArr.map((e) => `${e.id || e.name}:${e.status}:${e.durationMs || 0}:${e.undone ? 1 : 0}:${e.approvalId || ''}:${(e.diffText || '').length}:${(e.outputPreview || '').length}`).join(',')}`;
     if (s.toolsSlot.__sig !== toolsSig) {
-      s.toolsSlot.__sig = toolsSig;
-      s.toolsSlot.replaceChildren();
+      s.toolsSlot.__sig = toolsSig; s.toolsSlot.replaceChildren();
       if (evArr.length) renderToolEvents(doc, s.toolsSlot, evArr, copy, callbacks, msg);
     }
 
-    const dispText = msg.content || (msg.streaming ? '...' : '');
-    if (s.contentBox.__raw !== dispText) {
-      s.contentBox.__raw = dispText;
-      renderFormattedContent(doc, s.contentBox, dispText, copy, callbacks.onInsertCode);
+    if (!msg.content && msg.streaming) {
+      if (s.contentBox.__raw !== '__WAIT__') {
+        s.contentBox.__raw = '__WAIT__'; s.contentBox.replaceChildren();
+        const w = mk(doc, 'div', 'ag-cm-wait');
+        w.appendChild(mk(doc, 'span', 'ag-cm-wait-dot'));
+        w.appendChild(mk(doc, 'span', '', isZh ? '正在等待模型响应...' : 'Waiting for model...'));
+        s.contentBox.appendChild(w);
+      }
+    } else if (msg.stopped && !msg.content) {
+      if (s.contentBox.__raw !== '__STOPPED__') {
+        s.contentBox.__raw = '__STOPPED__'; s.contentBox.replaceChildren();
+        s.contentBox.appendChild(mk(doc, 'div', 'ag-cm-stopped', isZh ? '⏹ 已停止生成' : '⏹ Generation stopped'));
+      }
+    } else if (msg.error && typeof bridgeApi.ui.renderErrorCard === 'function') {
+      const errSig = `__ERR__:${msg.errorText || msg.content || ''}:${msg.effort || ''}`;
+      if (s.contentBox.__raw !== errSig) {
+        s.contentBox.__raw = errSig;
+        bridgeApi.ui.renderErrorCard(doc, s.contentBox, msg, copy, callbacks);
+      }
+    } else if (s.contentBox.__raw !== (msg.content || '')) {
+      s.contentBox.__raw = msg.content || '';
+      renderFormattedContent(doc, s.contentBox, msg.content || '', copy, callbacks.onInsertCode);
     }
 
     s.relaySlot.replaceChildren();
-    if (!msg.streaming && msg.content) {
+    if (!msg.streaming && (msg.content || msg.error || msg.stopped)) {
       const relayBar = mk(doc, 'div', 'ag-cm-relay-bar');
-      if (msg.error && typeof callbacks.onRetry === 'function') {
+      if (msg.error) relayBar.setAttribute('data-vis', '1');
+      if (msg.error && !bridgeApi.ui.renderErrorCard && typeof callbacks.onRetry === 'function') {
         const retryBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.retryBtn || 'Retry');
-        retryBtn.type = 'button';
-        retryBtn.addEventListener('click', () => callbacks.onRetry(msg));
+        retryBtn.type = 'button'; retryBtn.addEventListener('click', () => callbacks.onRetry(msg));
         relayBar.appendChild(retryBtn);
-      } else if (!msg.error) {
+      } else if (!msg.error && msg.content) {
         const cpAllBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.copy);
         cpAllBtn.type = 'button';
         cpAllBtn.addEventListener('click', () => {
-          try {
-            G.navigator?.clipboard?.writeText?.(msg.content);
-            cpAllBtn.textContent = copy.copied;
-            setTimeout(() => { cpAllBtn.textContent = copy.copy; }, 1400);
-          } catch {}
+          try { G.navigator?.clipboard?.writeText?.(msg.content); cpAllBtn.textContent = copy.copied; setTimeout(() => { cpAllBtn.textContent = copy.copy; }, 1400); } catch {}
         });
         relayBar.appendChild(cpAllBtn);
         if (typeof callbacks.onRelay === 'function') {
-          const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert);
-          insBtn.type = 'button';
+          const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert), execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
+          insBtn.type = execBtn.type = 'button';
           insBtn.addEventListener('click', () => callbacks.onRelay(msg.content, false));
-          const execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
-          execBtn.type = 'button';
           execBtn.addEventListener('click', () => callbacks.onRelay(`${copy.relayPrefix}${msg.content}`, true));
-          relayBar.appendChild(insBtn);
-          relayBar.appendChild(execBtn);
+          relayBar.appendChild(insBtn); relayBar.appendChild(execBtn);
         }
+      }
+      if (typeof callbacks.onDeleteMsg === 'function') {
+        const delBtn = mk(doc, 'button', 'ag-cm-icon-btn', '×');
+        delBtn.type = 'button'; delBtn.addEventListener('click', () => callbacks.onDeleteMsg(msg));
+        relayBar.appendChild(delBtn);
       }
       if (relayBar.children?.length || relayBar.firstChild) s.relaySlot.appendChild(relayBar);
     }
