@@ -72,14 +72,20 @@ function parseSkillFrontmatter(rawMarkdown, fallbackName) {
   return { name, description: desc.slice(0, 320) };
 }
 
-function collectSkillsUnderDir(skillsParentDir, sourceTag, outList, seenNames) {
+function collectSkillsUnderDir(skillsParentDir, sourceTag, outList, seenNames, autoPrompt = true) {
   try {
     if (!fs.existsSync(skillsParentDir)) return;
     const entries = fs.readdirSync(skillsParentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
-      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      if (ent.name.startsWith('.')) continue;
       const skillDir = path.join(skillsParentDir, ent.name);
-      const skillMd = path.join(skillDir, 'SKILL.md');
+      let dirReal;
+      try {
+        if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
+        dirReal = fs.realpathSync(skillDir);
+        if (!fs.statSync(dirReal).isDirectory()) continue;
+      } catch { continue; }
+      const skillMd = path.join(dirReal, 'SKILL.md');
       if (!fs.existsSync(skillMd)) continue;
       let st;
       try { st = fs.lstatSync(skillMd); } catch { continue; }
@@ -92,8 +98,9 @@ function collectSkillsUnderDir(skillsParentDir, sourceTag, outList, seenNames) {
         name,
         description: description || `Specialized workflow skill (${sourceTag})`,
         source: sourceTag,
-        dirPath: fs.realpathSync(skillDir),
+        dirPath: dirReal,
         skillMdPath: fs.realpathSync(skillMd),
+        autoPrompt,
       });
     }
   } catch {}
@@ -107,10 +114,10 @@ export function discoverAntigravitySkills({ workspaceRoot = '', homeDir = os.hom
 
     if (workspaceRoot) {
       for (const dirName of ['.agents', '.agent', '_agents', '_agent']) {
-        collectSkillsUnderDir(path.join(workspaceRoot, dirName, 'skills'), 'workspace', skills, seen);
+        collectSkillsUnderDir(path.join(workspaceRoot, dirName, 'skills'), 'workspace', skills, seen, true);
       }
     }
-    collectSkillsUnderDir(path.join(homeDir, '.gemini', 'config', 'skills'), 'global', skills, seen);
+    collectSkillsUnderDir(path.join(homeDir, '.gemini', 'config', 'skills'), 'global', skills, seen, true);
 
     const pluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
     try {
@@ -124,6 +131,9 @@ export function discoverAntigravitySkills({ workspaceRoot = '', homeDir = os.hom
     } catch {}
 
     collectSkillsUnderDir(path.join(homeDir, '.gemini', 'antigravity', 'builtin', 'skills'), 'builtin', skills, seen);
+    for (const userAgentDir of ['.agents', '.agent']) {
+      collectSkillsUnderDir(path.join(homeDir, userAgentDir, 'skills'), 'user-agents', skills, seen, false);
+    }
     return skills;
   });
 }
@@ -424,6 +434,7 @@ export function composeAntigravitySystemPrompt({
   homeDir = os.homedir(),
   enableAgyPrompt = true,
   includeToolCatalogs = true,
+  includeMcpCatalog = includeToolCatalogs,
   pinnedSkillNames = [],
 } = {}) {
   const parts = [];
@@ -453,20 +464,22 @@ export function composeAntigravitySystemPrompt({
     }
 
     if (includeToolCatalogs) {
-      const skills = discoverAntigravitySkills({ workspaceRoot, homeDir });
+      const skills = discoverAntigravitySkills({ workspaceRoot, homeDir }).filter((s) => s.autoPrompt !== false);
       if (skills.length > 0) {
-        const idxLines = skills.slice(0, 60).map((s) => `- ${s.name}: ${String(s.description || '').slice(0, 160)}`);
+        const idxLines = skills.slice(0, 60).map((s) => `- ${s.name}: ${String(s.description || '').slice(0, 120)}`);
         parts.push(
           `<skills>\nAvailable Antigravity skills (call \`load_skill\` with {"name": "<skill>"} to load full SKILL.md instructions):\n${idxLines.join('\n')}\n</skills>`
         );
       }
 
-      const mcpServers = discoverLocalMcpServers({ homeDir });
-      if (mcpServers.length > 0) {
-        const mcpLines = mcpServers.map((s) => `- ${s.name}: ${s.cachedTools.slice(0, 12).join(', ') || 'stdio MCP'}`);
-        parts.push(
-          `<mcp_servers>\nAvailable local MCP servers (use \`call_mcp_tool\` to list schemas or invoke tools):\n${mcpLines.join('\n')}\n</mcp_servers>`
-        );
+      if (includeMcpCatalog) {
+        const mcpServers = discoverLocalMcpServers({ homeDir });
+        if (mcpServers.length > 0) {
+          const mcpLines = mcpServers.map((s) => `- ${s.name}: ${s.cachedTools.slice(0, 12).join(', ') || 'stdio MCP'}`);
+          parts.push(
+            `<mcp_servers>\nAvailable local MCP servers (use \`call_mcp_tool\` to list schemas or invoke tools):\n${mcpLines.join('\n')}\n</mcp_servers>`
+          );
+        }
       }
     }
   }

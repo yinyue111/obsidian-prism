@@ -167,7 +167,7 @@
       if (selectedProvId && getSelectedProvider()) return selectedProvId;
       const res = await getBridge()?.call('save-provider', collectProviderDraft());
       if (res?.ok && res.savedProvider?.id) {
-        setState(res); selectedProvId = res.savedProvider.id; getClient()?.applyState?.(res); renderProviderSidebar();
+        setState(res); selectedProvId = res.savedProvider.id; isNewDraft = false; getClient()?.applyState?.(res); renderProviderSidebar();
         return selectedProvId;
       }
       setNotice(res?.error || 'Failed to save provider', true);
@@ -237,13 +237,26 @@
           if (r?.ok) syncRes(r);
         });
 
+        const pingBtn = mk(doc, 'button', 'ag-cm-btn', t.testBtn);
+        pingBtn.type = 'button'; pingBtn.style.height = '24px'; pingBtn.style.padding = '0 7px'; pingBtn.style.fontSize = '11px';
+        pingBtn.addEventListener('click', async () => {
+          const bridge = getBridge();
+          if (!bridge || pingBtn.disabled) return;
+          pingBtn.disabled = true; setNotice(t.testing, false);
+          try {
+            const r = await bridge.call('test-model', { ...collectProviderDraft(), providerId: selectedProvId, modelId: m.modelId });
+            if (r?.ok) setNotice(fmt(t.testOk, [r.latencyMs, `${r.modelId}: ${r.replyPreview}`]), false);
+            else setNotice(r?.error || 'Connection failed', true);
+          } finally { pingBtn.disabled = false; }
+        });
+
         const rmBtn = mk(doc, 'button', 'ag-cm-btn ag-cm-btn-danger', '×');
         rmBtn.type = 'button'; rmBtn.style.height = '24px'; rmBtn.style.padding = '0 7px';
         rmBtn.addEventListener('click', async () => {
           const r = await getBridge()?.call('delete-provider-model', { id: m.id });
           if (r?.ok) syncRes(r, true);
         });
-        ap(row, aliasInp, effSel, togBtn, rmBtn);
+        ap(row, aliasInp, effSel, togBtn, pingBtn, rmBtn);
         configuredList.appendChild(row);
       }
     }
@@ -300,13 +313,15 @@
 
     fetchBtn.addEventListener('click', async () => {
       const bridge = getBridge();
-      if (!bridge) return;
-      setNotice(t.fetching, false);
-      const res = await bridge.call('fetch-models', { ...collectProviderDraft(), providerId: selectedProvId });
-      if (res?.ok && Array.isArray(res.models)) {
-        fetchedModelIds = res.models; filterInp.value = ''; renderFetchedGrid();
-        setNotice(fmt(t.fetchOk, [res.models.length, res.latencyMs]), false);
-      } else setNotice(res?.error || 'Failed to fetch models', true);
+      if (!bridge || fetchBtn.disabled) return;
+      fetchBtn.disabled = true; setNotice(t.fetching, false);
+      try {
+        const res = await bridge.call('fetch-models', { ...collectProviderDraft(), providerId: selectedProvId });
+        if (res?.ok && Array.isArray(res.models)) {
+          fetchedModelIds = res.models; filterInp.value = ''; renderFetchedGrid();
+          setNotice(fmt(t.fetchOk, [res.models.length, res.latencyMs]), false);
+        } else setNotice(res?.error || 'Failed to fetch models', true);
+      } finally { fetchBtn.disabled = false; }
     });
 
     saveProvBtn.addEventListener('click', async () => {
@@ -329,11 +344,13 @@
 
     testBtn.addEventListener('click', async () => {
       const bridge = getBridge();
-      if (!bridge) return;
-      setNotice(t.testing, false);
-      const res = await bridge.call('test-model', { ...collectProviderDraft(), providerId: selectedProvId, activeModelId: stNow().activeModelId });
-      if (res?.ok) setNotice(fmt(t.testOk, [res.latencyMs, `${res.modelId}: ${res.replyPreview}`]), false);
-      else setNotice(res?.error || 'Connection failed', true);
+      if (!bridge || testBtn.disabled) return;
+      testBtn.disabled = true; setNotice(t.testing, false);
+      try {
+        const res = await bridge.call('test-model', { ...collectProviderDraft(), providerId: selectedProvId, activeModelId: stNow().activeModelId });
+        if (res?.ok) setNotice(fmt(t.testOk, [res.latencyMs, `${res.modelId}: ${res.replyPreview}`]), false);
+        else setNotice(res?.error || 'Connection failed', true);
+      } finally { testBtn.disabled = false; }
     });
 
     delProvBtn.addEventListener('click', async () => {

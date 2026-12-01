@@ -14,16 +14,17 @@
   const MIN_DRAWER_W = 360;
   const MAX_DRAWER_W = 780;
 
-  const redactVaultTxt = (s) => String(s || '').replace(/\b(?:sk|rk|pk|ak|AIza)[A-Za-z0-9_\-]{10,}\b/g, '[REDACTED]').replace(/\bBearer\s+[A-Za-z0-9._\-]{10,}\b/gi, 'Bearer [REDACTED]');
+  const redactVaultTxt = (s) => String(s || '').replace(/\b(?:(?:sk|rk|pk|ak)[-_][A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{25,})\b/g, '[REDACTED]').replace(/\bBearer\s+[A-Za-z0-9._\-]{10,}\b/gi, 'Bearer [REDACTED]');
   function sanitizeMsgForStore(m, maxChars) {
     return {
       role: m.role, modelLabel: m.modelLabel, effort: m.effort,
       content: redactVaultTxt(String(m.content || '').slice(0, maxChars)),
       reasoning: redactVaultTxt(String(m.reasoning || '').slice(0, Math.floor(maxChars / 2))),
       latencyMs: m.latencyMs, usage: m.usage, error: m.error, stopped: m.stopped,
+      errorText: m.errorText ? redactVaultTxt(String(m.errorText).slice(0, 1200)) : undefined,
       toolEvents: Array.isArray(m.toolEvents)
         ? m.toolEvents.slice(-10).map((e) => ({
-            name: e.name, summary: redactVaultTxt(String(e.summary || '').slice(0, 240)), relPath: e.relPath, status: e.status,
+            name: e.name, summary: redactVaultTxt(String(e.summary || '').slice(0, 240)), relPath: e.relPath, status: e.status === 'pending-approval' ? 'rejected' : e.status,
             durationMs: e.durationMs, addedLines: e.addedLines, removedLines: e.removedLines, undoId: e.undoId,
             diffText: e.diffText ? redactVaultTxt(String(e.diffText).slice(0, 3200)) : undefined,
             commandPreview: e.commandPreview ? redactVaultTxt(e.commandPreview) : undefined,
@@ -583,7 +584,7 @@
         const th = resolveThreadForStart(ev);
         const msgs = th.msgs, tag = getCopy?.()?.dispatchedTag || 'Task';
         msgs.push({ role: 'user', content: ev.promptPreview || `[Dispatched] ${ev.title || ''}` });
-        const msg = { role: 'assistant', modelLabel: `${ev.modelLabel || 'Worker'} · ${tag}`, effort: ev.effort || 'high', content: '', reasoning: '', toolEvents: [], streaming: true };
+        const msg = { role: 'assistant', dispatchTaskId: ev.taskId, modelLabel: `${ev.modelLabel || 'Worker'} · ${tag}`, effort: ev.effort || 'high', content: '', reasoning: '', toolEvents: [], streaming: true };
         msgs.push(msg);
         const entry = { msg, key: th.key, msgs, lastSavedAt: Date.now() };
         activeMap.set(ev.taskId, entry);
@@ -602,6 +603,7 @@
         if (ev.content === '[Cancelled]') ev = { ...ev, content: undefined };
         applyWireChunkToMsg(targetMsg, ev);
         targetMsg.streaming = false;
+        targetMsg.dispatchTaskId = '';
         targetMsg.stopped = true;
         targetMsg.error = false;
         if (ev.latencyMs) targetMsg.latencyMs = ev.latencyMs;
@@ -614,6 +616,7 @@
       const visible = isEntryVisible(entry);
       if (ev.type === 'done') {
         targetMsg.streaming = false;
+        targetMsg.dispatchTaskId = '';
         if (ev.latencyMs) targetMsg.latencyMs = ev.latencyMs;
         if (ev.error) { targetMsg.error = true; targetMsg.errorText = typeof ev.error === 'string' ? ev.error : ''; }
         activeMap.delete(ev.taskId);
@@ -631,11 +634,32 @@
     return fn;
   }
 
+  function findHostComposerFooter(doc) {
+    const sideSel = '[data-testid="side-question-panel"],[data-side-panel-focus-scope="true"]';
+    for (const s of ['[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]', '.agy-composer-footer']) {
+      const list = doc.querySelectorAll?.(s) || (doc.querySelector ? [doc.querySelector(s)].filter(Boolean) : []);
+      for (const f of list) if (!f.closest?.(sideSel)) return f;
+    }
+    return null;
+  }
+
+  function renderPinnedSkillChips(doc, wrap, pinnedSkills, mk, onUnpin) {
+    const pSig = pinnedSkills.join('\x1f');
+    if (wrap.__sig === pSig) return;
+    wrap.__sig = pSig; wrap.replaceChildren();
+    for (const sName of pinnedSkills) {
+      const c = mk(doc, 'button', 'ag-cm-chip', `/${sName} ×`);
+      c.type = 'button'; c.setAttribute('data-on', '1');
+      c.addEventListener('click', () => onUnpin(sName));
+      wrap.appendChild(c);
+    }
+  }
+
   const extrasApi = {
     createRpcBridge, createSessionVault, applyWireChunkToMsg, createDispatchedTaskTracker,
     attachDrawerResizeAndDock, extractImagesFromFiles, handlePasteImages, detectComposerTrigger,
     replaceComposerTrigger, autoResizeTextarea, createPopoverKeyNav, isOwnedMutationOnly,
-    mountComposerPopoverMenu,
+    mountComposerPopoverMenu, findHostComposerFooter, renderPinnedSkillChips,
   };
 
   G.__agPrismCustomModelsComposerExtras = extrasApi;

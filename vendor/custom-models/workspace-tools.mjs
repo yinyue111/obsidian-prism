@@ -16,13 +16,13 @@ import {
 import { isSensitiveInlineDiffPath } from '../../src/daemon/inline-diff-filter.mjs';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 
-const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'out', '.venv', 'venv', '__pycache__', '.bundle-cache', '.cache']);
+const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'out', 'coverage', 'target', '.nuxt', '.svelte-kit', '.turbo', '.venv', 'venv', '__pycache__', '.bundle-cache', '.cache']);
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_UNDO_ENTRIES = 40;
 const MAX_TERMINAL_OUTPUT_CHARS = 32000;
-const DEFAULT_TERMINAL_TIMEOUT_MS = 45000;
+const DEFAULT_TERMINAL_TIMEOUT_MS = 60000;
 
 export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
@@ -59,7 +59,7 @@ export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         path: { type: 'string', description: 'Relative file path inside workspace.' },
         startLine: { type: 'integer', description: '1-based start line (default 1).' },
-        endLine: { type: 'integer', description: '1-based end line (default startLine + 249).' },
+        endLine: { type: 'integer', description: '1-based end line (default startLine + 599, max 800 lines per call).' },
       },
       required: ['path'],
       additionalProperties: false,
@@ -112,6 +112,7 @@ export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         command: { type: 'string', description: 'Shell command line to run in workspace root.' },
         cwdSubPath: { type: 'string', description: 'Optional relative subdirectory inside workspace.' },
+        timeoutSec: { type: 'integer', description: 'Optional timeout in seconds (5 to 180, default 60).' },
       },
       required: ['command'],
       additionalProperties: false,
@@ -307,6 +308,39 @@ export function buildCompactUnifiedDiff(relPath, beforeText, afterText, maxPrevi
   return { diffText: sliced.join('\n'), addedLines: addedCount, removedLines: removedCount };
 }
 
+const SKIP_SEARCH_FILE_RE = /\.(?:min\.(?:js|mjs|cjs|css)|map|lock)$/i;
+const MAX_SEARCH_SCANNED_FILES = 1500;
+
+function prepareWorkspaceSearch(args, workspaceRoot) {
+  const query = String(args?.query || '').trim();
+  if (!query) throw new Error('query is required');
+  const { rootReal, absPath } = resolveSafeWorkspacePath(workspaceRoot, args?.subPath || '.', {
+    allowMissingLeaf: false,
+    allowDirectory: true,
+  });
+  let matcher = null;
+  if (args?.isRegex) {
+    if (/\([^)]*[+*][^)]*\)[+*?{]/.test(query)) throw new Error('Unsafe nested quantifier regex pattern');
+    try { matcher = new RegExp(query.slice(0, 180), 'i'); }
+    catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
+  }
+  return { query, rootReal, absPath, matcher, needle: query.toLowerCase(), hits: [] };
+}
+
+function shouldSkipSearchRel(rel) {
+  return isSensitiveInlineDiffPath(rel) || SKIP_SEARCH_FILE_RE.test(rel);
+}
+
+function collectBufferMatches(buf, rel, matcher, needle, hits) {
+  if (buf.subarray(0, 512).includes(0)) return;
+  const lines = buf.toString('utf8').split(/\r?\n/);
+  for (let i = 0; i < lines.length && hits.length < 60; i++) {
+    if (matcher ? matcher.test(lines[i].slice(0, 4096)) : lines[i].toLowerCase().includes(needle)) {
+      hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
+    }
+  }
+}
+
 export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot) {
   if (toolName === 'list_workspace_files') {
     const { rootReal, absPath } = resolveSafeWorkspacePath(workspaceRoot, args.subPath || '.', {
@@ -336,50 +370,26 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
   }
 
   if (toolName === 'search_in_workspace') {
-    const query = String(args.query || '').trim();
-    if (!query) throw new Error('query is required');
-    const { rootReal, absPath } = resolveSafeWorkspacePath(workspaceRoot, args.subPath || '.', {
-      allowMissingLeaf: false,
-      allowDirectory: true,
-    });
-    let matcher = null;
-    if (args.isRegex) {
-      if (/\([^)]*[+*][^)]*\)[+*?{]/.test(query)) throw new Error('Unsafe nested quantifier regex pattern');
-      try { matcher = new RegExp(query.slice(0, 180), 'i'); }
-      catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
-    }
-    const needle = query.toLowerCase();
-    const hits = [];
+    const { query, rootReal, absPath, matcher, needle, hits } = prepareWorkspaceSearch(args, workspaceRoot);
     let scannedFiles = 0;
-    const searchFile = (filePath) => {
-      if (hits.length >= 60 || scannedFiles >= 800) return;
-      const rel = path.relative(rootReal, filePath).replace(/\\/g, '/');
-      if (isSensitiveInlineDiffPath(rel)) return;
-      let st;
-      try { st = fs.statSync(filePath); } catch { return; }
-      if (!st.isFile() || st.size > MAX_READ_BYTES) return;
-      scannedFiles += 1;
-      let buf;
-      try { buf = fs.readFileSync(filePath); } catch { return; }
-      if (buf.subarray(0, 512).includes(0)) return;
-      const lines = buf.toString('utf8').split(/\r?\n/);
-      for (let i = 0; i < lines.length && hits.length < 60; i++) {
-        if (matcher ? matcher.test(lines[i].slice(0, 4096)) : lines[i].toLowerCase().includes(needle)) {
-          hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
-        }
-      }
-    };
     const walk = (target) => {
-      if (hits.length >= 60 || scannedFiles >= 800) return;
+      if (hits.length >= 60 || scannedFiles >= MAX_SEARCH_SCANNED_FILES) return;
       let st;
       try { st = fs.lstatSync(target); } catch { return; }
       if (st.isSymbolicLink()) return;
-      if (st.isFile()) { searchFile(target); return; }
+      if (st.isFile()) {
+        const rel = path.relative(rootReal, target).replace(/\\/g, '/');
+        if (shouldSkipSearchRel(rel) || st.size > MAX_READ_BYTES) return;
+        scannedFiles += 1;
+        try { collectBufferMatches(fs.readFileSync(target), rel, matcher, needle, hits); } catch {}
+        return;
+      }
       if (!st.isDirectory()) return;
       let entries = [];
       try { entries = fs.readdirSync(target, { withFileTypes: true }); } catch { return; }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const ent of entries) {
-        if (hits.length >= 60 || scannedFiles >= 800) break;
+        if (hits.length >= 60 || scannedFiles >= MAX_SEARCH_SCANNED_FILES) break;
         if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
         walk(path.join(target, ent.name));
       }
@@ -405,51 +415,27 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
 
 export async function executeReadOnlyWorkspaceToolAsync(toolName, args = {}, workspaceRoot) {
   if (toolName === 'search_in_workspace') {
-    const query = String(args.query || '').trim();
-    if (!query) throw new Error('query is required');
-    const { rootReal, absPath } = resolveSafeWorkspacePath(workspaceRoot, args.subPath || '.', {
-      allowMissingLeaf: false,
-      allowDirectory: true,
-    });
-    let matcher = null;
-    if (args.isRegex) {
-      if (/\([^)]*[+*][^)]*\)[+*?{]/.test(query)) throw new Error('Unsafe nested quantifier regex pattern');
-      try { matcher = new RegExp(query.slice(0, 180), 'i'); }
-      catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
-    }
-    const needle = query.toLowerCase();
-    const hits = [];
+    const { query, rootReal, absPath, matcher, needle, hits } = prepareWorkspaceSearch(args, workspaceRoot);
     let scannedFiles = 0;
-    const searchFileAsync = async (filePath) => {
-      if (hits.length >= 60 || scannedFiles >= 800) return;
-      const rel = path.relative(rootReal, filePath).replace(/\\/g, '/');
-      if (isSensitiveInlineDiffPath(rel)) return;
-      let st;
-      try { st = await fs.promises.stat(filePath); } catch { return; }
-      if (!st.isFile() || st.size > MAX_READ_BYTES) return;
-      scannedFiles += 1;
-      if (scannedFiles % 32 === 0) await new Promise((r) => setImmediate(r));
-      let buf;
-      try { buf = await fs.promises.readFile(filePath); } catch { return; }
-      if (buf.subarray(0, 512).includes(0)) return;
-      const lines = buf.toString('utf8').split(/\r?\n/);
-      for (let i = 0; i < lines.length && hits.length < 60; i++) {
-        if (matcher ? matcher.test(lines[i].slice(0, 4096)) : lines[i].toLowerCase().includes(needle)) {
-          hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
-        }
-      }
-    };
     const walkAsync = async (target) => {
-      if (hits.length >= 60 || scannedFiles >= 800) return;
+      if (hits.length >= 60 || scannedFiles >= MAX_SEARCH_SCANNED_FILES) return;
       let st;
       try { st = await fs.promises.lstat(target); } catch { return; }
       if (st.isSymbolicLink()) return;
-      if (st.isFile()) { await searchFileAsync(target); return; }
+      if (st.isFile()) {
+        const rel = path.relative(rootReal, target).replace(/\\/g, '/');
+        if (shouldSkipSearchRel(rel) || st.size > MAX_READ_BYTES) return;
+        scannedFiles += 1;
+        if (scannedFiles % 32 === 0) await new Promise((r) => setImmediate(r));
+        try { collectBufferMatches(await fs.promises.readFile(target), rel, matcher, needle, hits); } catch {}
+        return;
+      }
       if (!st.isDirectory()) return;
       let entries = [];
       try { entries = await fs.promises.readdir(target, { withFileTypes: true }); } catch { return; }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const ent of entries) {
-        if (hits.length >= 60 || scannedFiles >= 800) break;
+        if (hits.length >= 60 || scannedFiles >= MAX_SEARCH_SCANNED_FILES) break;
         if (ent.isSymbolicLink() || IGNORED_DIRS.has(ent.name)) continue;
         await walkAsync(path.join(target, ent.name));
       }
@@ -527,7 +513,7 @@ export function prepareWorkspaceMutation(toolName, args = {}, workspaceRoot) {
   };
 }
 
-export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = '', workspaceRoot, signal } = {}) {
+export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = '', timeoutSec, workspaceRoot, signal } = {}) {
   const cmdStr = String(command || '').trim();
   if (!cmdStr || cmdStr.length > 8192) throw new Error('Invalid or empty terminal command');
   if (/(?:^|[;&|]\s*)rm\s+-rf\s+\/(?:\s|$|\*)|\bmkfs\b|\bdd\s+if=.*of=\/dev\//i.test(cmdStr)) {
@@ -538,6 +524,10 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
     allowDirectory: true,
   });
   if (!fs.statSync(cwdDir).isDirectory()) throw new Error(`cwdSubPath is not a directory: ${cwdSubPath}`);
+  const effectiveTimeoutMs =
+    timeoutSec !== undefined && Number.isFinite(Number(timeoutSec))
+      ? Math.max(5000, Math.min(180000, Math.round(Number(timeoutSec) * 1000)))
+      : DEFAULT_TERMINAL_TIMEOUT_MS;
 
   const shellBin =
     process.platform === 'win32'
@@ -557,9 +547,22 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
       detached: isPosix,
       windowsHide: true,
     });
-    let out = '';
-    let timedOut = false;
-    let killEscalateTimer = null;
+    let out = '', timedOut = false, aborted = false, settled = false, killEscalateTimer = null, exitGraceTimer = null;
+    const finish = (code, sigName) => {
+      if (settled) return;
+      settled = true;
+      for (const t of [timer, killEscalateTimer, exitGraceTimer]) if (t) clearTimeout(t);
+      if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
+      const cleanOut = sanitizeSecretText(out.slice(0, MAX_TERMINAL_OUTPUT_CHARS)).trim();
+      const statusHeader =
+        aborted || signal?.aborted ? '[Aborted]' : timedOut ? `[Timed out after ${Math.round(effectiveTimeoutMs / 1000)}s]` : code === null ? `[Terminated by signal: ${sigName || 'SIGTERM'}]` : `[Exit code: ${code}]`;
+      resolve(`${statusHeader}\n${cleanOut || '(no stdout/stderr output)'}`);
+    };
+    const armExitGrace = (code, sigName, ms) => {
+      if (settled || exitGraceTimer) return;
+      exitGraceTimer = setTimeout(() => { try { child.stdout?.destroy(); child.stderr?.destroy(); } catch {} finish(code, sigName); }, ms);
+      if (typeof exitGraceTimer.unref === 'function') exitGraceTimer.unref();
+    };
     const killProcessGroup = () => {
       try {
         if (isPosix && child.pid) process.kill(-child.pid, 'SIGTERM');
@@ -570,6 +573,7 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
       if (!killEscalateTimer) {
         killEscalateTimer = setTimeout(() => {
           try { if (isPosix && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch {}
+          armExitGrace(null, 'SIGKILL', 1500);
         }, 1500);
         if (typeof killEscalateTimer.unref === 'function') killEscalateTimer.unref();
       }
@@ -584,26 +588,21 @@ export async function executeWorkspaceTerminalCommand({ command, cwdSubPath = ''
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessGroup();
-    }, DEFAULT_TERMINAL_TIMEOUT_MS);
+    }, effectiveTimeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
 
-    const onAbort = () => killProcessGroup();
+    const onAbort = () => { aborted = true; killProcessGroup(); };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
     child.on('error', (err) => {
-      clearTimeout(timer);
-      if (killEscalateTimer) clearTimeout(killEscalateTimer);
+      if (settled) return;
+      settled = true;
+      for (const t of [timer, killEscalateTimer, exitGraceTimer]) if (t) clearTimeout(t);
       if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
       resolve(`Command failed to spawn: ${sanitizeSecretText(err.message)}`);
     });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (killEscalateTimer) clearTimeout(killEscalateTimer);
-      if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
-      const cleanOut = sanitizeSecretText(out.slice(0, MAX_TERMINAL_OUTPUT_CHARS)).trim();
-      const statusHeader = timedOut ? `[Timed out after 45s]` : `[Exit code: ${code ?? 0}]`;
-      resolve(`${statusHeader}\n${cleanOut || '(no stdout/stderr output)'}`);
-    });
+    child.on('exit', (code, sigName) => armExitGrace(code, sigName, 2000));
+    child.on('close', finish);
   });
 }
 

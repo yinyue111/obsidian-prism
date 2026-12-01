@@ -316,7 +316,18 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
     const bodyObj = { contents, generationConfig };
     if (sysParts.length > 0) bodyObj.systemInstruction = { parts: [{ text: sysParts.join('\n\n') }] };
     if (hasTools && (!disableToolUse || hasHistoryFnParts)) {
-      bodyObj.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }];
+      const stripMeta = (n) => {
+        if (Array.isArray(n)) return n.map(stripMeta);
+        if (!n || typeof n !== 'object') return n;
+        const o = {};
+        for (const [k, v] of Object.entries(n)) {
+          if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+            o.properties = Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, stripMeta(pv)]));
+          } else if (k !== 'additionalProperties' && k !== '$schema') o[k] = stripMeta(v);
+        }
+        return o;
+      };
+      bodyObj.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: stripMeta(t.parameters) })) }];
       if (disableToolUse && !opts.omitToolChoice) {
         bodyObj.toolConfig = { functionCallingConfig: { mode: 'NONE' } };
       }

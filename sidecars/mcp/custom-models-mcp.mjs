@@ -34,11 +34,13 @@ export const MCP_TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
+        title: { type: 'string', description: 'Optional short card title shown in the right-hand Copilot drawer.' },
         prompt: { type: 'string', description: 'The question or review prompt.' },
         model: { type: 'string', description: 'Optional model ID or displayName (e.g. "claude-opus-5-5", "gpt-6.2-astra").' },
         reasoningEffort: { type: 'string', enum: EFFORT_ENUM, description: 'Optional thinking effort override.' },
         workspaceRoot: { type: 'string', description: 'Optional workspace directory for read-only file/search/skill lookup.' },
         systemPrompt: { type: 'string', description: 'Optional system instruction override.' },
+        maxToolSteps: { type: 'number', description: 'Optional max read-only tool steps when workspaceRoot is provided (2 to 40, default 8).' },
       },
       required: ['prompt'],
       additionalProperties: false,
@@ -82,7 +84,7 @@ export const MCP_TOOLS = Object.freeze([
           description: 'Optional relative path/glob allowlist (e.g. ["src/ui/**", "test/ui.test.mjs"]) restricting file mutations.',
         },
         allowTerminal: { type: 'boolean', description: 'Allow running verification shell commands (default true).' },
-        maxToolSteps: { type: 'number', description: 'Optional max tool-calling steps before final synthesis (4 to 40, default 24).' },
+        maxToolSteps: { type: 'number', description: 'Optional max tool-calling steps before final synthesis (2 to 40, default 24).' },
       },
       required: ['task', 'workspaceRoot'],
       additionalProperties: false,
@@ -205,19 +207,6 @@ function formatTaskResultMarkdown(r) {
   return lines.join('\n');
 }
 
-function resolveTargetModelEntry(state, query) {
-  const enabled = (state.models || []).filter((m) => m.enabled);
-  if (!query || !String(query).trim()) return enabled.find((m) => m.id === state.activeModelId) || enabled[0] || null;
-  const q = String(query).trim().toLowerCase();
-  return (
-    enabled.find((m) => m.id.toLowerCase() === q) ||
-    enabled.find((m) => m.displayName.toLowerCase() === q) ||
-    enabled.find((m) => m.modelId.toLowerCase() === q) ||
-    enabled.find((m) => m.displayName.toLowerCase().includes(q) || m.modelId.toLowerCase().includes(q)) ||
-    null
-  );
-}
-
 export function createMcpRequestHandler(service = new CustomModelsService(), opts = {}) {
   const isDefaultStore = !service?.configPath || service.configPath === resolveCustomModelsConfigPath();
   const useBridge = opts.useDaemonBridge !== false && (Boolean(opts.homeDir) || isDefaultStore);
@@ -278,6 +267,7 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
             protocol: m.protocol,
             modelId: m.modelId,
             reasoningEffort: m.reasoningEffort || 'high',
+            maxOutputTokens: m.maxOutputTokens || 32000,
             enabled: m.enabled,
             active: m.id === state.activeModelId,
             ready: Boolean(m.hasApiKey || m.keylessAllowed),

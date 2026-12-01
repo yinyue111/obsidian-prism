@@ -21,7 +21,10 @@
     let destroyed = false, activeThreadKey = 'global', activeStreamId = '', hostSyncLimitIdx = 0, threadEpoch = 0, deferredCascadeId = null;
     let state = { activeModelId: '', providers: [], models: [], presets: [], protocols: [] };
     let messages = sessionVault ? sessionVault.load('global') : [];
-    let useAgyPrompt = true, writeMode = 'confirm', currentEffort = 'high', explicitWorkspace = '', resolvedWorkspace = '', lastProbedCascadeId = '';
+    let useAgyPrompt = true, writeMode = 'confirm', currentEffort = 'high', resolvedWorkspace = '', lastProbeKey = '';
+    const explicitWsMap = new Map();
+    const getExplicitWs = () => explicitWsMap.get(activeThreadKey) || '';
+    const setExplicitWs = (v) => { const s = String(v || '').trim(); s ? explicitWsMap.set(activeThreadKey, s) : explicitWsMap.delete(activeThreadKey); };
     let availableSkills = [], pinnedSkills = [], pendingImages = [], liveSelection = '', attachedQuote = '', openPopoverKind = '', activeTrigger = null;
     let hasUnreadBg = false, undoBanner = null, toastCtl = null, tokBadgeEl = null, onDispatchedTaskEvent = null;
     const cancelledStreams = new Set();
@@ -74,21 +77,24 @@
       if (drawerTaEl) draftStore?.set(activeThreadKey, drawerTaEl.value);
       sessionVault.save(activeThreadKey, messages);
       activeThreadKey = nextKey;
-      if (!explicitWorkspace) resolvedWorkspace = '';
+      resolvedWorkspace = '';
       messages = onDispatchedTaskEvent?.getLiveThreadMsgs?.(activeThreadKey) || sessionVault.load(activeThreadKey);
       if (drawerTaEl) { drawerTaEl.value = draftStore?.get(activeThreadKey) || ''; ex?.autoResizeTextarea?.(drawerTaEl); }
       renderAllMessages();
+      syncComposerControls();
     }
 
     async function refreshEnvAndWorkspace(force = false) {
       const meta = getHostMetaFast();
       syncThreadForCascade(meta.cascadeId);
       if (!bridge.isOnline()) return;
-      if (!force && resolvedWorkspace && meta.cascadeId === lastProbedCascadeId && availableSkills.length > 0 && !explicitWorkspace) return;
-      lastProbedCascadeId = meta.cascadeId;
-      const res = await bridge.call('list-skills', { explicitWorkspace, candidateWorkspace: meta.candidateWorkspace, cascadeId: meta.cascadeId, windowTitle: meta.windowTitle });
+      const reqThread = activeThreadKey, reqExWs = getExplicitWs(), probeKey = `${reqThread}|${reqExWs}`;
+      if (!force && (reqExWs || resolvedWorkspace) && probeKey === lastProbeKey && availableSkills.length > 0) return;
+      const res = await bridge.call('list-skills', { explicitWorkspace: reqExWs, candidateWorkspace: meta.candidateWorkspace, cascadeId: meta.cascadeId, windowTitle: meta.windowTitle });
+      if (reqThread !== activeThreadKey || reqExWs !== getExplicitWs()) return;
+      lastProbeKey = probeKey;
       if (res && res.ok) {
-        if (res.workspaceRoot) resolvedWorkspace = res.workspaceRoot;
+        resolvedWorkspace = res.workspaceRoot || '';
         if (Array.isArray(res.skills)) availableSkills = res.skills;
       }
       syncComposerControls();
@@ -121,7 +127,7 @@
       if (fileTrigTimer) { clearTimeout(fileTrigTimer); fileTrigTimer = 0; }
       const lookupQuickFiles = async () => {
         const meta = getHostMetaFast();
-        const res = await bridge.call('quick-files', { explicitWorkspace: explicitWorkspace || resolvedWorkspace, candidateWorkspace: meta.candidateWorkspace, cascadeId: meta.cascadeId, windowTitle: meta.windowTitle, query: trigger.query });
+        const res = await bridge.call('quick-files', { explicitWorkspace: getExplicitWs() || resolvedWorkspace, candidateWorkspace: meta.candidateWorkspace, cascadeId: meta.cascadeId, windowTitle: meta.windowTitle, query: trigger.query });
         return res?.files || [];
       };
       const run = () => ex.renderTriggerAutocomplete({
@@ -145,7 +151,7 @@
         effortKeys: EFFORT_KEYS, currentEffort,
         steps: [0, 4, 8, 16], currentLimit: CTX_LIMIT_STEPS[hostSyncLimitIdx], availableTurns: kind === 'ctx' ? getHostMetaFast().turnCount : 0,
         availableSkills, getPinnedSkills: () => pinnedSkills,
-        explicitWorkspace, resolvedWorkspace,
+        explicitWorkspace: getExplicitWs(), resolvedWorkspace,
         candidateWorkspace: kind === 'workspace' ? getHostMetaFast().candidateWorkspace : '',
         historyList: kind === 'history' ? (sessionVault?.listHistory?.() || []) : [],
         onSelectLimit: (lim) => {
@@ -154,8 +160,8 @@
           closePopover(); syncComposerControls();
         },
         onBindWorkspace: (nextPath) => {
-          explicitWorkspace = String(nextPath || '').trim();
-          if (!explicitWorkspace) resolvedWorkspace = '';
+          setExplicitWs(nextPath);
+          if (!getExplicitWs()) resolvedWorkspace = '';
           closePopover(); void refreshEnvAndWorkspace(true);
         },
         onLoadHistory: (archiveId) => {
@@ -195,7 +201,7 @@
       if (!drawerEl) return;
       const copy = getCopy(doc), limit = CTX_LIMIT_STEPS[hostSyncLimitIdx], meta = limit > 0 ? getHostMetaFast() : { turnCount: 0 };
       if (wsBtnEl) {
-        const activeWs = explicitWorkspace || resolvedWorkspace;
+        const activeWs = getExplicitWs() || resolvedWorkspace;
         const shortWs = activeWs ? activeWs.replace(/\\/g, '/').split('/').filter(Boolean).pop() || activeWs : '';
         ex?.setChipIconAndText ? ex.setChipIconAndText(doc, wsBtnEl, 'folder', shortWs || copy.wsUnset) : (wsBtnEl.textContent = shortWs || copy.wsUnset);
         wsBtnEl.title = activeWs || copy.wsUnset;
@@ -208,17 +214,8 @@
         else if (liveSelection) { quoteChipEl.hidden = false; quoteChipEl.setAttribute('data-on', '0'); quoteChipEl.textContent = fmt(copy.quoteSel, [liveSelection.length]); }
         else quoteChipEl.hidden = true;
       }
-      if (pinnedSkillsWrap) {
-        const pSig = pinnedSkills.join('\x1f');
-        if (pinnedSkillsWrap.__sig !== pSig) {
-          pinnedSkillsWrap.__sig = pSig; pinnedSkillsWrap.replaceChildren();
-          for (const sName of pinnedSkills) {
-            const c = mk(doc, 'button', 'ag-cm-chip', `/${sName} ×`);
-            c.type = 'button'; c.setAttribute('data-on', '1');
-            c.addEventListener('click', () => { pinnedSkills = pinnedSkills.filter((x) => x !== sName); syncComposerControls(); });
-            pinnedSkillsWrap.appendChild(c);
-          }
-        }
+      if (pinnedSkillsWrap && ex?.renderPinnedSkillChips) {
+        ex.renderPinnedSkillChips(doc, pinnedSkillsWrap, pinnedSkills, mk, (sName) => { pinnedSkills = pinnedSkills.filter((x) => x !== sName); syncComposerControls(); });
       }
       if (imgBarEl) {
         const iSig = pendingImages.map((x, i) => `${i}:${x.name || ''}:${(x.data || x.dataUrl || '').length}`).join('|');
@@ -233,7 +230,7 @@
         tokBadgeEl.hidden = !(ts.total > 0);
         if (ts.total > 0) {
           tokBadgeEl.textContent = `Σ ${ts.total >= 1000 ? `${(ts.total / 1000).toFixed(1)}k` : ts.total}`;
-          tokBadgeEl.title = `Input: ${ts.inp} · Cached: ${ts.cached} · Output: ${ts.out}`;
+          tokBadgeEl.title = ts.tooltip || '';
         }
       }
       syncActiveModelPillsOnly();
@@ -289,6 +286,15 @@
       },
       onSwitchModel: () => openPopover('model'),
       onOpenManager: () => openManagerModal(state.activeModelId),
+      onCancelDispatch: async (m) => {
+        if (!m?.dispatchTaskId) return;
+        let r = null;
+        try { r = await bridge.call('cancel-dispatched-task', { taskId: m.dispatchTaskId }); } catch {}
+        if (!r?.ok && m.streaming) {
+          m.streaming = false; m.dispatchTaskId = ''; m.stopped = true;
+          patchMessageInPlace(m); sessionVault?.save(activeThreadKey, messages); syncPillUI(); syncComposerControls();
+        }
+      },
       onDeleteMsg: (targetMsg) => {
         if (activeStreamId && targetMsg?.streaming) return;
         const idx = messages.indexOf(targetMsg);
@@ -441,7 +447,7 @@
         {
           id: active.id, streamId, messages: historyPayload, reasoningEffort: currentEffort, useAgyPrompt, pinnedSkills: skillsSnap,
           syncHostContext: limit > 0, hostContextLimit: limit, hostContextTurns: limit > 0 ? hostSnap.turns : [],
-          selectedSnippet: quoteSnap, cascadeId: hostSnap.cascadeId, windowTitle: hostSnap.windowTitle, workspaceRoot: explicitWorkspace || resolvedWorkspace,
+          selectedSnippet: quoteSnap, cascadeId: hostSnap.cascadeId, windowTitle: hostSnap.windowTitle, workspaceRoot: getExplicitWs() || resolvedWorkspace,
           candidateWorkspace: hostSnap.candidateWorkspace, enableTools: true, writeMode,
         },
         {
@@ -464,7 +470,7 @@
         if (Array.isArray(res.toolEvents)) { assistantMsg.toolEvents = res.toolEvents; assistantMsg.__toolsVer = (assistantMsg.__toolsVer || 0) + 1; }
         assistantMsg.latencyMs = res.latencyMs;
         if (res.usage) assistantMsg.usage = res.usage;
-        if (res.workspaceRoot && !explicitWorkspace) resolvedWorkspace = res.workspaceRoot;
+        if (res.workspaceRoot && threadKey === activeThreadKey && !getExplicitWs()) resolvedWorkspace = res.workspaceRoot;
         if (!drawerEl || drawerEl.hidden) hasUnreadBg = true;
       } else if (wasStopped) {
         assistantMsg.stopped = true;
@@ -474,7 +480,7 @@
         assistantMsg.content = assistantMsg.content ? `${assistantMsg.content}\n\n[Error] ${errTxt}` : `[Error] ${errTxt}`;
         if (!drawerEl || drawerEl.hidden) hasUnreadBg = true;
       }
-      setSendBtnStop(false);
+      if (!activeStreamId) setSendBtnStop(false);
       if (messages === threadMsgs) patchMessageInPlace(assistantMsg);
       if (epochSnap === threadEpoch || threadKey !== activeThreadKey) sessionVault?.save(threadKey, threadMsgs);
       if (deferredCascadeId !== null && !activeStreamId) syncThreadForCascade(deferredCascadeId);
@@ -517,15 +523,7 @@
       const active = getActiveModel(), copy = getCopy(doc), labelTxt = active?.displayName || copy.noModels, liveSt = getPillLiveStatus();
       const sig = `${active?.id || ''}:${labelTxt}:${active?.brand || ''}:${liveSt}`;
       if (existingPill && existingPill.parentElement && existingPill.getAttribute('data-cm-sig') === sig) { cachedPillEl = existingPill; return; }
-      const sideSel = '[data-testid="side-question-panel"],[data-side-panel-focus-scope="true"]';
-      const findFooter = () => {
-        for (const s of ['[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]', '.agy-composer-footer']) {
-          const list = doc.querySelectorAll?.(s) || (doc.querySelector ? [doc.querySelector(s)].filter(Boolean) : []);
-          for (const f of list) if (!f.closest?.(sideSel)) return f;
-        }
-        return null;
-      };
-      const footer = existingPill?.parentElement || findFooter();
+      const footer = existingPill?.parentElement || ex.findHostComposerFooter?.(doc);
       if (!footer) return;
       let pill = existingPill;
       if (!pill) {
@@ -662,11 +660,11 @@
       getViewCtx: () => {
         const meta = getHostMetaFast();
         if (meta.cascadeId && meta.cascadeId !== activeThreadKey && !activeStreamId) syncThreadForCascade(meta.cascadeId);
-        return { key: activeThreadKey, msgs: messages, ws: explicitWorkspace || resolvedWorkspace, meta };
+        return { key: activeThreadKey, msgs: messages, ws: getExplicitWs() || resolvedWorkspace, meta };
       },
       getVault: () => sessionVault,
       openDrawer: () => openDrawerWithModel(''), renderAll: renderAllMessages, patchOne: patchMessageInPlace,
-      saveVault: (k, m) => sessionVault?.save(k || activeThreadKey, m || messages), getCopy: () => getCopy(doc),
+      saveVault: (k, m) => { const tk = k || activeThreadKey; if (tk === activeThreadKey && m && m !== messages) return; sessionVault?.save(tk, m || messages); }, getCopy: () => getCopy(doc),
       onStatusChange: (kind) => {
         if (kind === 'done' && (!drawerEl || drawerEl.hidden)) hasUnreadBg = true;
         syncPillUI();

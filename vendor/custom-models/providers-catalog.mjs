@@ -361,7 +361,7 @@ export function normalizeProviderEntry(input = {}, existingProvider = null) {
   const id =
     idRaw && /^[a-z0-9][a-z0-9._-]{1,79}$/i.test(idRaw)
       ? idRaw
-      : `prov-${sanitizeModelIdSlug(name)}-${Date.now().toString(36).slice(-5)}`;
+      : `prov-${sanitizeModelIdSlug(name)}-${Date.now().toString(36).slice(-5)}-${Math.random().toString(36).slice(2, 6)}`;
 
   return {
     id,
@@ -571,4 +571,50 @@ export function toPublicModelEntry(entry) {
     brand: entry.brand || inferBrandFromModel(entry.provider, entry.modelId, entry.displayName),
     updatedAt: entry.updatedAt || 0,
   };
+}
+
+export function serializeProvidersForExport(providers = []) {
+  const exportedProviders = providers.map((p) => ({
+    preset: p.preset,
+    name: p.name,
+    protocol: p.protocol,
+    baseUrl: p.baseUrl,
+    maxOutputTokens: p.maxOutputTokens,
+    systemPrompt: p.systemPrompt,
+    models: (p.models || []).map((m) => ({
+      modelId: m.modelId,
+      displayName: m.displayName,
+      enabled: m.enabled,
+      reasoningEffort: m.reasoningEffort,
+    })),
+  }));
+  return {
+    ok: true,
+    json: JSON.stringify({ schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, exportedAt: new Date().toISOString(), providers: exportedProviders }, null, 2),
+    count: exportedProviders.reduce((n, p) => n + p.models.length, 0),
+  };
+}
+
+export function mergeImportedProviders(targetProviders, incomingProviders) {
+  let importedCount = 0;
+  for (const p of incomingProviders) {
+    const existing = targetProviders.find((ep) => ep.protocol === p.protocol && ep.baseUrl.toLowerCase() === p.baseUrl.toLowerCase());
+    if (existing) {
+      const seenM = new Set((existing.models || []).map((m) => m.modelId.toLowerCase()));
+      for (const m of p.models || []) {
+        if (!seenM.has(m.modelId.toLowerCase())) {
+          seenM.add(m.modelId.toLowerCase());
+          existing.models.push(m);
+          importedCount += 1;
+        }
+      }
+      continue;
+    }
+    if (targetProviders.length >= MAX_CUSTOM_PROVIDERS) break;
+    if (targetProviders.some((ep) => ep.id === p.id)) p.id = `${p.id}-${Math.random().toString(36).slice(2, 6)}`;
+    p.apiKey = '';
+    targetProviders.push(p);
+    importedCount += p.models.length;
+  }
+  return importedCount;
 }

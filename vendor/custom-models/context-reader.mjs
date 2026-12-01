@@ -146,25 +146,31 @@ export function resolveEffectiveWorkspace({
   windowTitle = '',
   homeDir = os.homedir(),
 } = {}) {
-  let explicitError = '';
-  for (const cand of [explicitWorkspace, candidateWorkspace]) {
-    if (typeof cand === 'string' && cand.trim()) {
-      try {
-        return {
-          ok: true,
-          workspaceRoot: validateWorkspaceRoot(stripFileUriToPath(cand)),
-          source: cand === explicitWorkspace ? 'explicit' : 'dom',
-        };
-      } catch (err) {
-        if (cand === explicitWorkspace && !explicitError) explicitError = err?.message || String(err);
-      }
+  if (typeof explicitWorkspace === 'string' && explicitWorkspace.trim()) {
+    try {
+      return {
+        ok: true,
+        workspaceRoot: validateWorkspaceRoot(stripFileUriToPath(explicitWorkspace)),
+        source: 'explicit',
+      };
+    } catch (err) {
+      return { ok: false, workspaceRoot: '', source: 'none', error: err?.message || String(err) };
     }
+  }
+  if (typeof candidateWorkspace === 'string' && candidateWorkspace.trim()) {
+    try {
+      return {
+        ok: true,
+        workspaceRoot: validateWorkspaceRoot(stripFileUriToPath(candidateWorkspace)),
+        source: 'dom',
+      };
+    } catch {}
   }
   const fromTranscript = extractWorkspaceFromTranscriptHead(cascadeId, homeDir);
   if (fromTranscript) return { ok: true, workspaceRoot: fromTranscript, source: 'transcript' };
   const fromTitle = resolveWorkspaceFromWindowTitle(windowTitle, homeDir);
   if (fromTitle) return { ok: true, workspaceRoot: fromTitle, source: 'window-title' };
-  return { ok: false, workspaceRoot: '', source: 'none', ...(explicitError ? { error: explicitError } : {}) };
+  return { ok: false, workspaceRoot: '', source: 'none' };
 }
 
 export function resolveOwnerCascadeForTask({

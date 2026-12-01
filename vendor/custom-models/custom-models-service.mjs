@@ -21,6 +21,8 @@ import {
   flattenProvidersToRuntimeModels,
   toPublicProviderEntry,
   toPublicModelEntry,
+  serializeProvidersForExport,
+  mergeImportedProviders,
 } from './providers-catalog.mjs';
 import { fetchProviderModels, streamProviderChat, clearLearnedModelMaxTokens } from './protocol-adapters.mjs';
 import {
@@ -398,26 +400,7 @@ export class CustomModelsService {
   }
 
   exportSanitizedConfig() {
-    const store = this._loadStoreSync();
-    const exportedProviders = store.providers.map((p) => ({
-      preset: p.preset,
-      name: p.name,
-      protocol: p.protocol,
-      baseUrl: p.baseUrl,
-      maxOutputTokens: p.maxOutputTokens,
-      systemPrompt: p.systemPrompt,
-      models: p.models.map((m) => ({
-        modelId: m.modelId,
-        displayName: m.displayName,
-        enabled: m.enabled,
-        reasoningEffort: m.reasoningEffort,
-      })),
-    }));
-    return {
-      ok: true,
-      json: JSON.stringify({ schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, exportedAt: new Date().toISOString(), providers: exportedProviders }, null, 2),
-      count: exportedProviders.reduce((n, p) => n + p.models.length, 0),
-    };
+    return serializeProvidersForExport(this._loadStoreSync().providers);
   }
 
   importSanitizedConfig(input = {}) {
@@ -429,13 +412,7 @@ export class CustomModelsService {
     const { providers: incoming } = migrateParsedStoreToProviders(Array.isArray(parsed) ? { models: parsed } : parsed);
     if (!incoming || incoming.length === 0) throw new Error('No valid providers or models found in JSON');
     const store = this._loadStoreSync();
-    let importedCount = 0;
-    for (const p of incoming) {
-      if (store.providers.length >= MAX_CUSTOM_PROVIDERS) break;
-      p.apiKey = '';
-      store.providers.push(p);
-      importedCount += p.models.length;
-    }
+    const importedCount = mergeImportedProviders(store.providers, incoming);
     this._persistStoreSync();
     return { ...this.getPublicState(), importedCount };
   }
@@ -640,6 +617,7 @@ export class CustomModelsService {
       explicitWorkspace: input.workspaceRoot || '',
       candidateWorkspace: input.candidateWorkspace || '',
       cascadeId: input.cascadeId || '',
+      windowTitle: input.windowTitle || '',
     });
 
     let hostTurns = Array.isArray(input.hostContextTurns) ? input.hostContextTurns : [];
@@ -656,7 +634,7 @@ export class CustomModelsService {
       workspaceRoot: wsResolved.workspaceRoot,
       homeDir: this._homeDir,
       enableAgyPrompt: input.useAgyPrompt !== false,
-      includeToolCatalogs: input.enableTools !== false,
+      includeToolCatalogs: input.enableTools !== false, includeMcpCatalog: input.enableTools !== false && !input.readOnlyToolsOnly,
       pinnedSkillNames: Array.isArray(input.pinnedSkills) ? input.pinnedSkills : [],
     });
     const loopMessages = Array.isArray(input.messages)

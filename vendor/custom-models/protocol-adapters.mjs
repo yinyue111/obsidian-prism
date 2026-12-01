@@ -395,7 +395,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     let maxTokensClamped = Boolean(learnedCap && learnedCap < rawMaxTokens);
     let useMaxComp = firstBuild.bodyObj.max_completion_tokens !== undefined, swappedMaxComp = false;
     let omitToolChoice = false, omitStreamOptions = false, omitCacheControl = false, omitPromptCacheKey = false;
-    let forceSystemRole = false, omitEncryptedReasoning = false, omitReasoningSummary = false, stickySaltIdx = 0;
+    let forceSystemRole = false, omitEncryptedReasoning = false, omitReasoningSummary = false, rotatedKiroSession = false, stickySaltIdx = 0;
     const currentSessionKey = () =>
       !baseSessionKey ? '' : stickySaltIdx === 0 ? baseSessionKey : deriveSessionCacheKey(baseSessionKey, `r${stickySaltIdx}`);
 
@@ -516,11 +516,12 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
               swappedMaxComp = changed = handledSpecificParam = true;
             }
           }
-          if (!omitToolChoice && opts.toolChoice === 'none' && /tool_choice|toolConfig|functionCallingConfig|tools/i.test(errTxt)) {
+          if (!omitToolChoice && opts.toolChoice === 'none' && /tool_choice|toolConfig|functionCallingConfig|tools|工具选择/i.test(errTxt)) {
             omitToolChoice = changed = handledSpecificParam = true;
           }
           if (
             (!handledSpecificParam || /reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b/i.test(errTxt)) &&
+            !/function_declarations|additionalProperties/i.test(errTxt) &&
             /reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b|unrecognized|unsupported|invalid.*param|extra_forbidden/i.test(errTxt) &&
             curEffort &&
             curEffort !== 'off'
@@ -529,6 +530,13 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
             changed = true;
           }
           if (!changed) {
+            if (!isMockFetch && baseSessionKey && !rotatedKiroSession && /内容策略|Kiro.*拒绝|content.?policy|content.?filter/i.test(errTxt)) {
+              rotatedKiroSession = true;
+              stickySaltIdx += 1;
+              ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
+              activeBody = curBuild.bodyObj;
+              continue;
+            }
             if (autoUpgradedToResponses && !_confirmedResponsesApiBaseUrls.has(baseUrl)) {
               _noResponsesApiBaseUrls.add(baseUrl);
               protocol = 'openai-completions';

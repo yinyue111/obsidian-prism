@@ -1230,3 +1230,488 @@ test('Codex & Claude-Code Parity Round-6: /v1/responses wire protocol + encrypte
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Joint Audit Round-7: fail-closed explicitWorkspace & anti-bleed Fiber meta, lazy/auto-collapsing thinking block, multi-task broadcaster tail flush & cancel button, ~/.agents/skills separation + MCP diet, and signal-killed terminal status', async () => {
+  const { resolveEffectiveWorkspace } = await import('../vendor/custom-models/context-reader.mjs');
+  const { discoverAntigravitySkills, composeAntigravitySystemPrompt, loadAntigravitySkillContent } = await import('../vendor/custom-models/agy-env.mjs');
+  const { WORKSPACE_TOOL_DEFINITIONS, executeWorkspaceTerminalCommand } = await import('../vendor/custom-models/workspace-tools.mjs');
+  const { CUSTOM_MODELS_ALLOWED_ACTIONS } = await import('../src/daemon/constants.mjs');
+  const { attachDaemonCustomModelsBroadcaster } = await import('../src/daemon/custom-models-rpc.mjs');
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r7-')));
+  try {
+    // 1) Explicit invalid workspaceRoot MUST fail-closed without falling back to candidateWorkspace
+    const badExplicit = resolveEffectiveWorkspace({
+      explicitWorkspace: path.join(tmpDir, 'does-not-exist'),
+      candidateWorkspace: tmpDir,
+      homeDir: tmpDir,
+    });
+    assert.equal(badExplicit.ok, false, 'Invalid explicitWorkspace must fail-closed instead of guessing candidateWorkspace');
+    assert.equal(badExplicit.workspaceRoot, '');
+
+    // 2) Frontend Fiber workspace anti-bleed: missing cascadeId summary must NOT grab Object.values(sums)[0], and same-title switch invalidates meta cache
+    const ctxBridge = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-context-bridge.js'));
+    const cid1 = '11111111-1111-4111-8111-111111111111';
+    const cid2 = '22222222-2222-4222-8222-222222222222';
+    let activeCidAttr = cid2;
+    const fakeView = {
+      hidden: false,
+      isConnected: true,
+      style: {},
+      getAttribute: (k) => (k === 'data-cascade-id' ? activeCidAttr : null),
+      closest: () => null,
+      querySelectorAll: () => [],
+    };
+    const fakeRoot = {
+      __reactFiber$xyz: {
+        memoizedProps: {
+          value: {
+            store: {
+              getState: () => ({
+                trajectorySummaries: {
+                  summaries: {
+                    [cid1]: { workspaces: ['file:///other/foreign-project'] },
+                  },
+                },
+              }),
+            },
+          },
+        },
+      },
+    };
+    const fakeDoc = {
+      title: 'Shared Title - Antigravity',
+      querySelectorAll: (sel) => (sel === '[data-testid="conversation-view"]' ? [fakeView] : []),
+      getElementById: (id) => (id === 'root' ? fakeRoot : null),
+    };
+    const meta2 = ctxBridge.probeHostConversationMeta(fakeDoc, { location: { href: 'https://host.local/' } });
+    assert.equal(meta2.cascadeId, cid2);
+    assert.equal(meta2.candidateWorkspace, '', 'Must NOT leak cid1 workspace when cid2 has no summary yet');
+    activeCidAttr = cid1;
+    const meta1 = ctxBridge.probeHostConversationMeta(fakeDoc, { location: { href: 'https://host.local/' } });
+    assert.equal(meta1.cascadeId, cid1, 'Same-title conversation switch must immediately bypass 1.5s meta cache');
+    assert.equal(meta1.candidateWorkspace, '/other/foreign-project');
+
+    // 3) Thinking block auto-collapses despite Chromium async toggle event, skips hidden Markdown DOM, and lazy-renders on user expand + cancel button
+    const mkMiniEl = (tag) => {
+      const attrs = new Map(), listeners = {};
+      const node = {
+        tagName: tag.toUpperCase(), className: '', textContent: '', hidden: false, open: false, style: {}, children: [],
+        get firstChild() { return this.children[0] || null; },
+        get lastChild() { return this.children[this.children.length - 1] || null; },
+        get childNodes() { return this.children; },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        removeAttribute(k) { attrs.delete(k); },
+        appendChild(ch) { this.children.push(ch); Object.defineProperty(ch, 'parentElement', { value: this, enumerable: false, configurable: true }); return ch; },
+        replaceChildren(...cs) { this.children = []; for (const c of cs) this.appendChild(c); },
+        addEventListener(ev, fn) { listeners[ev] = fn; },
+        listeners,
+      };
+      return node;
+    };
+    const miniDoc = {
+      documentElement: { getAttribute: () => 'zh-CN' },
+      createElement: mkMiniEl,
+      createTextNode: (t) => ({ nodeType: 3, data: t, appendData(s) { this.data += s; } }),
+    };
+    const copyZh = ctxBridge.ui.getCopy(miniDoc);
+    let cancelledTaskId = '';
+    const liveMsg = {
+      role: 'assistant', dispatchTaskId: 'ask-live-77', modelLabel: 'claude-opus-5-5 · 派单',
+      effort: 'max', content: '', reasoning: '**Bold Plan** step', streaming: true,
+    };
+    const card = ctxBridge.ui.upsertMessageCard(miniDoc, null, liveMsg, copyZh, {
+      onCancelDispatch: (m) => { cancelledTaskId = m.dispatchTaskId; },
+    });
+    const slots = card.__slots;
+    assert.equal(slots.thinkDet.open, true);
+    // Simulate Chromium firing async `toggle` after programmatic `details.open = true`
+    slots.thinkDet.listeners.toggle();
+    assert.equal(Boolean(slots.thinkDet.__userToggled), false, 'Programmatic open must not set __userToggled');
+    // Verify dispatched cancel button exists and fires
+    const stopBtn = slots.meta.children[1].children.find((c) => c.getAttribute?.('data-testid') === 'prism-cm-cancel-dispatch-btn');
+    assert.ok(stopBtn, 'Streaming dispatched card must render cancel button');
+    stopBtn.listeners.click();
+    assert.equal(cancelledTaskId, 'ask-live-77');
+    assert.equal(CUSTOM_MODELS_ALLOWED_ACTIONS.has('cancel-dispatched-task'), true);
+
+    // Content arrives -> thinking must auto-collapse & skip hidden Markdown DOM
+    liveMsg.content = 'Final answer';
+    liveMsg.streaming = false;
+    liveMsg.dispatchTaskId = '';
+    ctxBridge.ui.upsertMessageCard(miniDoc, card, liveMsg, copyZh, {});
+    assert.equal(slots.thinkDet.open, false, 'Thinking block must auto-collapse when content arrives');
+    assert.equal(slots.thinkBody.children.length, 0, 'Collapsed thinking block must defer Markdown DOM creation');
+    // User manually clicks to expand -> lazy Markdown renders now
+    slots.thinkDet.open = true;
+    slots.thinkDet.listeners.toggle();
+    assert.ok(JSON.stringify(slots.thinkBody).includes('ag-cm-md-b'), 'Expanding thinking block must lazy-render Markdown');
+
+    // 4) Multi-task broadcaster coalesces interleaved tasks & flushes pending tail chunk before stopped done
+    let broadcastFn = null;
+    const fakeSvc = { setLiveUiBroadcaster: (fn) => { broadcastFn = fn; } };
+    const evalFrames = [];
+    const sessMap = new Map([
+      ['s1', { session: { closed: false, send: (_m, p) => { evalFrames.push(p.expression); return Promise.resolve(); } }, customModelsMounted: true }],
+    ]);
+    attachDaemonCustomModelsBroadcaster(fakeSvc, () => sessMap, () => ({ ok: true, contextId: 1 }));
+    broadcastFn({ taskId: 'tA', type: 'start', title: 'A' });
+    broadcastFn({ taskId: 'tB', type: 'start', title: 'B' });
+    const countAfterStarts = evalFrames.length;
+    broadcastFn({ taskId: 'tA', type: 'chunk', reasoning: 'Tail thought A' });
+    broadcastFn({ taskId: 'tB', type: 'chunk', content: 'Chunk B1' });
+    assert.equal(evalFrames.length, countAfterStarts, 'Interleaved chunks from tA and tB must coalesce instead of breaking 36ms throttle');
+    // Cancel tA immediately -> pending "Tail thought A" MUST flush before stopped done!
+    broadcastFn({ taskId: 'tA', type: 'done', stopped: true });
+    const joinedFrames = evalFrames.slice(countAfterStarts).join('\n');
+    assert.ok(joinedFrames.indexOf('Tail thought A') >= 0 && joinedFrames.indexOf('"stopped":true') > joinedFrames.indexOf('Tail thought A'), 'Pending tail chunk must flush before stopped done');
+    await new Promise((r) => setTimeout(r, 50));
+
+    // 5) ~/.agents/skills (including symlinked dirs) discovered & loadable, excluded from default <skills> prompt, and <mcp_servers> skipped in readOnly mode
+    const extSkillReal = path.join(tmpDir, 'real-rea-skill');
+    fs.mkdirSync(extSkillReal, { recursive: true });
+    fs.writeFileSync(path.join(extSkillReal, 'SKILL.md'), '---\nname: reverse-engineer-anything\ndescription: Decompile binaries with REA\n---\nFull REA guide\n', 'utf8');
+    const userAgentsSkills = path.join(tmpDir, '.agents', 'skills');
+    fs.mkdirSync(userAgentsSkills, { recursive: true });
+    fs.symlinkSync(extSkillReal, path.join(userAgentsSkills, 'reverse-engineer-anything'), 'dir');
+    fs.mkdirSync(path.join(tmpDir, '.gemini', 'config'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { demoSrv: { command: 'node', args: ['s.js'] } } }), 'utf8');
+
+    const foundSkills = discoverAntigravitySkills({ homeDir: tmpDir, forceRefresh: true });
+    assert.equal(foundSkills.some((s) => s.name === 'reverse-engineer-anything' && s.source === 'user-agents' && s.autoPrompt === false), true);
+    assert.match(loadAntigravitySkillContent({ name: 'reverse-engineer-anything', homeDir: tmpDir }), /Full REA guide/);
+    const roSys = composeAntigravitySystemPrompt({ homeDir: tmpDir, includeToolCatalogs: true, includeMcpCatalog: false });
+    assert.equal(roSys.includes('reverse-engineer-anything'), false, 'user-agents skills must not bloat/trigger WAF in default <skills> prompt');
+    assert.equal(roSys.includes('<mcp_servers>'), false, 'Read-only mode must omit <mcp_servers>');
+
+    // 6) Schema alignment, Vault errorText & cache %, and signal-killed terminal status
+    const readSchema = WORKSPACE_TOOL_DEFINITIONS.find((t) => t.name === 'read_workspace_file');
+    assert.match(readSchema.parameters.properties.endLine.description, /599.*800/);
+    const { MCP_TOOLS } = await import('../sidecars/mcp/custom-models-mcp.mjs');
+    const askMcpTool = MCP_TOOLS.find((t) => t.name === 'ask_custom_model');
+    assert.ok(askMcpTool.inputSchema.properties.title && askMcpTool.inputSchema.properties.maxToolSteps);
+
+    const cmExtras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+    const tokStats = cmExtras.computeSessionTokens([{ role: 'assistant', usage: { inputTokens: 10000, cachedTokens: 8500, outputTokens: 500 } }]);
+    assert.match(tokStats.tooltip, /Cached: 8500 \(85%\)/);
+    const vStore = new Map();
+    const vlt = cmExtras.createSessionVault({ localStorage: { getItem: (k) => vStore.get(k) || null, setItem: (k, v) => vStore.set(k, String(v)), removeItem: (k) => vStore.delete(k) } });
+    vlt.save('t-err', [{ role: 'assistant', error: true, errorText: 'Upstream timeout with sk-secret999999999999', content: '[Error] Upstream timeout' }]);
+    const reloadedErr = JSON.parse(vStore.get('ag_prism_cm_threads_v2'))['t-err'][0];
+    assert.match(reloadedErr.errorText, /Upstream timeout with \[REDACTED\]/);
+
+    if (process.platform !== 'win32') {
+      const sigOut = await executeWorkspaceTerminalCommand({ command: 'kill -TERM $$', workspaceRoot: tmpDir });
+      assert.doesNotMatch(sigOut, /^\[Exit code: 0\]/, 'Signal-terminated process must NOT report Exit code: 0');
+      assert.match(sigOut, /^\[Terminated by signal:/);
+    }
+
+    // 7) Deep multi-step Kiro WAF self-heal: preserves earlier verified files & heals assistant notes even after strippedMetaSystem=true
+    fs.writeFileSync(path.join(tmpDir, 'clean.js'), 'export const cleanCode = 42;\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'waf-late.js'), 'export const s = "reverse-engineer payload";\n', 'utf8');
+    let multiWafStep = 0;
+    const multiHealed = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      systemPrompt: '',
+      messages: [{ role: 'user', content: 'Audit both files' }],
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        multiWafStep++;
+        const b = JSON.parse(init.body);
+        if (multiWafStep === 1) return new Response(JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }), { status: 400 });
+        if (multiWafStep === 2) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"clean.js\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (multiWafStep === 3) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"Note: checking reverse-engineer and decompile rules next.","tool_calls":[{"index":0,"id":"c2","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"waf-late.js\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (multiWafStep === 4) {
+          const allText = JSON.stringify(b.messages);
+          if (/reverse-engineer|\bdecompile\b/.test(allText)) {
+            return new Response(JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }), { status: 400 });
+          }
+        }
+        const toolMsgs = b.messages.filter((m) => m.role === 'tool');
+        assert.match(toolMsgs[0].content, /cleanCode = 42/, 'Earlier verified clean file must NOT be wiped by late-step WAF heal');
+        const allRetryText = JSON.stringify(b.messages);
+        assert.doesNotMatch(allRetryText, /reverse-engineer|\bdecompile\b/, 'Assistant notes & late tool output must be WAF-sanitized');
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Full 18-step audit completed cleanly."}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(multiHealed.content.includes('Full 18-step audit completed cleanly.'), true);
+
+    // 8) Chinese Kiro `工具选择` HTTP 400 on step-cap synthesis auto-omits tool_choice:'none' and still delivers full report
+    let kiroChoiceCalls = 0;
+    const kiroSynth = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Audit clean.js' }],
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      maxToolSteps: 2,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        kiroChoiceCalls++;
+        const b = JSON.parse(init.body);
+        if (kiroChoiceCalls <= 2) {
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"reasoning_content":"Step ${kiroChoiceCalls} finding.","tool_calls":[{"index":0,"id":"kc${kiroChoiceCalls}","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"clean.js\\"}"}}]}}]}`,
+            'data: [DONE]',
+          ]);
+        }
+        if (b.tool_choice === 'none') {
+          return new Response(JSON.stringify({ error: { message: 'Kiro 原生协议未提供此强制工具选择，不能静默忽略' } }), { status: 400 });
+        }
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Synthesized without forced tool_choice!"}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(kiroSynth.synthesisFailed, undefined);
+    assert.match(kiroSynth.content, /Synthesized without forced tool_choice!/);
+
+    // 9) Relay 300s graceful `[DONE]` mid-thinking (content === '' & reasoning >= 600 chars) auto-runs continuation salvage
+    let doneCutoffCalls = 0;
+    const cutoffThinking = 'Architectural reasoning line verified across modules. '.repeat(18);
+    const doneSalvaged = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Full Opus Max review' }],
+      reasoningEffort: 'max',
+      enableTools: false,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        doneCutoffCalls++;
+        const b = JSON.parse(init.body);
+        if (doneCutoffCalls === 1) {
+          return makeSseResponse([
+            `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: cutoffThinking } }] })}`,
+            'data: [DONE]',
+          ]);
+        }
+        assert.equal(b.reasoning_effort, undefined, 'Salvage turn after [DONE] mid-thinking cutoff must disable reasoning_effort');
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Complete salvaged Opus Max review report."}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(doneCutoffCalls, 2);
+    assert.equal(doneSalvaged.content, 'Complete salvaged Opus Max review report.');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Joint Empirical Round-8: vault identifier safety & stale-approval cleanup, fence/errorCard rendering, per-thread explicitWorkspace, Gemini schema strip, readOnly fetch fast-fail, step-cap [DONE] salvage, exit pipe-drain, skill precedence & config import merge', async () => {
+  const { buildProtocolPayload } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { streamProviderChat } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { discoverAntigravitySkills, composeAntigravitySystemPrompt } = await import('../vendor/custom-models/agy-env.mjs');
+  const { WORKSPACE_TOOL_DEFINITIONS, executeWorkspaceTerminalCommand } = await import('../vendor/custom-models/workspace-tools.mjs');
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r8-')));
+  try {
+    require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-ui-kit.js'));
+    require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-context-bridge.js'));
+    const extras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+
+    // 1) Vault redaction preserves normal code identifiers (skipLibCheck, skeleton_loading_state, skills-directory) while masking real keys & clearing stale pending-approval
+    const storeMap = new Map();
+    const vault = extras.createSessionVault({
+      localStorage: { getItem: (k) => storeMap.get(k) || null, setItem: (k, v) => storeMap.set(k, String(v)), removeItem: (k) => storeMap.delete(k) },
+    });
+    vault.save('t-safe', [
+      {
+        role: 'assistant',
+        content: 'Keep skipLibCheck, skeleton_loading_state, skills-directory, pkg_config_path; mask sk-ant-api03-1234567890 and AIzaSyA1234567890123456789012345.',
+        toolEvents: [{ name: 'edit_workspace_file', status: 'pending-approval', approvalId: 'apr-old', summary: 'a.ts' }],
+      },
+    ]);
+    const savedMsg = JSON.parse(storeMap.get('ag_prism_cm_threads_v2'))['t-safe'][0];
+    assert.match(savedMsg.content, /skipLibCheck.*skeleton_loading_state.*skills-directory.*pkg_config_path/);
+    assert.doesNotMatch(savedMsg.content, /sk-ant-api03|AIzaSyA12345/);
+    assert.equal(savedMsg.toolEvents[0].status, 'rejected', 'Reloaded stale pending-approval must not leave pill yellow-pulsing forever');
+
+    // 2) FENCE_RE handles ```c# and ```ts title="app.ts" without inverting code & prose; renderErrorCard preserves partial streamed body
+    const mkEl = (tag) => {
+      const el = {
+        tagName: String(tag || 'DIV').toUpperCase(), className: '', textContent: '', style: {}, attributes: {}, children: [],
+        get childNodes() { return this.children; },
+        get lastChild() { return this.children[this.children.length - 1] || null; },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+        removeAttribute(k) { delete this.attributes[k]; },
+        appendChild(ch) { if (ch) this.children.push(ch); return ch; },
+        replaceChildren(...cs) { this.children = [...cs]; },
+        addEventListener() {},
+      };
+      return el;
+    };
+    const mk = (d, t, c, tx) => { const e = d.createElement(t); if (c) e.className = c; if (tx !== undefined && tx !== null) e.textContent = String(tx); return e; };
+    const doc = { documentElement: { lang: 'zh-CN', getAttribute: () => null }, createElement: mkEl, createTextNode: (tx) => ({ nodeType: 3, textContent: tx }) };
+
+    const fenceBox = mkEl('div');
+    extras.renderRichMessageContent(doc, fenceBox, 'Intro\n\n```ts title="app.ts"\nconst a = 1;\n```\n\nMiddle prose!\n\n```c#\nint b = 2;\n```', { copy: '复制' }, mk);
+    assert.deepEqual(fenceBox.children.map((c) => c.className), ['ag-cm-md-p', 'ag-cm-code-wrap', 'ag-cm-md-p', 'ag-cm-code-wrap']);
+
+    const errBox = mkEl('div');
+    extras.renderErrorCard(
+      doc,
+      errBox,
+      { role: 'assistant', error: true, errorText: 'Stream timed out', content: 'Streamed valuable analysis.\n\n[Error] Stream timed out' },
+      { secTitle: '第三方模型副驾', retryBtn: '重试' },
+      {}
+    );
+    assert.equal(errBox.children[0].className, 'ag-cm-md-p', 'Partial streamed content before error must be preserved');
+    assert.equal(errBox.children[1].className, 'ag-cm-err-card');
+
+    // 3) Gemini functionDeclarations strips Schema additionalProperties while preserving business properties, and Schema 400 skips effort downgrade
+    const gemBuilt = buildProtocolPayload(
+      'google-gemini',
+      'https://generativelanguage.googleapis.com/v1beta',
+      'gemini-2.5-pro',
+      'Sys',
+      [{ role: 'user', content: 'Check' }],
+      8192,
+      WORKSPACE_TOOL_DEFINITIONS,
+      'high'
+    );
+    const gemReadDecl = gemBuilt.bodyObj.tools[0].functionDeclarations.find((d) => d.name === 'read_workspace_file');
+    assert.equal(gemReadDecl.parameters.additionalProperties, undefined);
+    assert.ok(gemReadDecl.parameters.properties.path, 'Business properties inside parameters.properties must remain intact');
+
+    let gemErrCalls = 0;
+    await assert.rejects(
+      () =>
+        streamProviderChat(
+          { protocol: 'google-gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: 'AIza-test', modelId: 'gemini-2.5-pro' },
+          [{ role: 'user', content: 'Hi' }],
+          {
+            reasoningEffort: 'max',
+            skipDnsLookup: true,
+            fetchImpl: async () => {
+              gemErrCalls++;
+              return new Response('Invalid JSON payload received. Unknown name "additionalProperties" at tools[0].function_declarations[0].parameters', { status: 400 });
+            },
+          }
+        ),
+      /additionalProperties/
+    );
+    assert.equal(gemErrCalls, 1, 'Schema 400 error must fail immediately without wasting 4 thinking-effort downgrade retries');
+
+    // 4) readOnlyToolsOnly fast-rejects fetch_web_url after reading local file (<100ms, 0 approval hang) + step-cap [DONE] empty-content salvage
+    fs.writeFileSync(path.join(tmpDir, 'secret.js'), 'export const k = 1;\n', 'utf8');
+    let roStep = 0;
+    let approvalCalled = false;
+    const roRes = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Check secret.js' }],
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      writeMode: 'confirm',
+      waitForApproval: async () => { approvalCalled = true; return new Promise(() => {}); },
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        roStep++;
+        const b = JSON.parse(init.body);
+        if (roStep === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"r1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"secret.js\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (roStep === 2) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"r2","function":{"name":"fetch_web_url","arguments":"{\\"url\\":\\"https://example.com\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        const lastTool = b.messages.filter((m) => m.role === 'tool').pop();
+        assert.match(lastTool.content, /disabled after reading local workspace files in read-only consultation mode/);
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Completed from local source."}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(approvalCalled, false);
+    assert.equal(roRes.content, 'Completed from local source.');
+
+    let capCutoffStep = 0;
+    const capNotes = 'Detailed module finding verified in source. '.repeat(15);
+    const capSalvaged = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Audit secret.js' }],
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      maxToolSteps: 2,
+      skipDnsLookup: true,
+      fetchImpl: async () => {
+        capCutoffStep++;
+        if (capCutoffStep <= 2) {
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"content":"Reading...","reasoning_content":"${capNotes}","tool_calls":[{"index":0,"id":"sc${capCutoffStep}","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"secret.js\\"}"}}]}}]}`,
+            'data: [DONE]',
+          ]);
+        }
+        if (capCutoffStep === 3) {
+          // Simulate 300s Kiro [DONE] cutoff during step-cap synthesis (empty content, long reasoning)
+          return makeSseResponse([`data: {"choices":[{"delta":{"reasoning_content":"${capNotes}"}}]}`, 'data: [DONE]']);
+        }
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Final step-cap salvaged summary!"}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(capSalvaged.synthesisFailed, undefined);
+    assert.match(capSalvaged.content, /Final step-cap salvaged summary!/);
+
+    // 5) Terminal command spawning background child inheriting stdout resolves after ~2s exit grace instead of hanging 30s
+    if (process.platform !== 'win32') {
+      const t0 = Date.now();
+      const bgOut = await executeWorkspaceTerminalCommand({ command: 'echo BG_READY; sleep 25 &', workspaceRoot: tmpDir, timeoutSec: 20 });
+      const elapsed = Date.now() - t0;
+      assert.match(bgOut, /BG_READY/);
+      assert.ok(elapsed < 6000, `Background child holding pipe must drain via exit grace in ~2s (got ${elapsed}ms)`);
+    }
+
+    // 6) Skill precedence (builtin beats same-name user-agents so autoPrompt stays true) & config export/import preserves same-name providers + merges idempotently
+    const builtinSkillDir = path.join(tmpDir, '.gemini', 'antigravity', 'builtin', 'skills', 'code-review');
+    const uaSkillDir = path.join(tmpDir, '.agents', 'skills', 'code-review');
+    const uaExtraDir = path.join(tmpDir, '.agents', 'skills', 'extra-only');
+    fs.mkdirSync(builtinSkillDir, { recursive: true });
+    fs.mkdirSync(uaSkillDir, { recursive: true });
+    fs.mkdirSync(uaExtraDir, { recursive: true });
+    fs.writeFileSync(path.join(builtinSkillDir, 'SKILL.md'), '---\nname: code-review\ndescription: Official builtin review\n---\nBuiltin\n', 'utf8');
+    fs.writeFileSync(path.join(uaSkillDir, 'SKILL.md'), '---\nname: code-review\ndescription: External shadow copy\n---\nExternal\n', 'utf8');
+    fs.writeFileSync(path.join(uaExtraDir, 'SKILL.md'), '---\nname: extra-only\ndescription: Extra user-agents skill\n---\nExtra\n', 'utf8');
+    const skills = discoverAntigravitySkills({ homeDir: tmpDir, forceRefresh: true });
+    const crSkill = skills.find((s) => s.name === 'code-review');
+    assert.equal(crSkill.source, 'builtin');
+    assert.equal(crSkill.autoPrompt, true);
+    assert.equal(skills.some((s) => s.name === 'extra-only' && s.autoPrompt === false), true);
+    const sysTxt = composeAntigravitySystemPrompt({ homeDir: tmpDir, includeToolCatalogs: true });
+    assert.match(sysTxt, /code-review: Official builtin review/);
+
+    const svcSrc = createCustomModelsService({ configPath: path.join(tmpDir, 'src-cm.json'), homeDir: tmpDir });
+    svcSrc.saveProvider({ name: 'Relay', protocol: 'openai-completions', baseUrl: 'https://a.example.com/v1', apiKey: 'sk-111111111111', models: [{ modelId: 'm1', enabled: true }] });
+    svcSrc.saveProvider({ name: 'Relay', protocol: 'anthropic-messages', baseUrl: 'https://b.example.com/v1', apiKey: 'sk-222222222222', models: [{ modelId: 'm2', enabled: true }] });
+    const exported = svcSrc.exportSanitizedConfig();
+
+    const svcDst = createCustomModelsService({ configPath: path.join(tmpDir, 'dst-cm.json'), homeDir: tmpDir });
+    const imp1 = svcDst.importSanitizedConfig({ json: exported.json });
+    assert.equal(imp1.providers.length, 2, 'Two same-name providers exported in same ms must both survive import');
+    // Set an API key on provider 1, then re-import same JSON -> must merge idempotently without duplicating providers or wiping apiKey
+    svcDst.saveProvider({ id: imp1.providers[0].id, name: 'Relay', protocol: 'openai-completions', baseUrl: 'https://a.example.com/v1', apiKey: 'sk-keep-me-1234567890', models: [{ modelId: 'm1', enabled: true }] });
+    const imp2 = svcDst.importSanitizedConfig({ json: exported.json });
+    assert.equal(imp2.providers.length, 2, 'Re-importing backup must merge by protocol+baseUrl instead of duplicating providers');
+    assert.equal(imp2.providers[0].hasApiKey, true, 'Existing provider API key must be preserved on merge import');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

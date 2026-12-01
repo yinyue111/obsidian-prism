@@ -75,6 +75,7 @@ export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
   'undo-edit',
   'chat-stream',
   'cancel-chat',
+  'cancel-dispatched-task',
   'export-config',
   'import-config',
   'ensure-modal-ui',

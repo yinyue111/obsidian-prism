@@ -231,6 +231,53 @@
     wrap.appendChild(det);
   }
 
+  function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}, ownerMsg = null) {
+    if (!Array.isArray(toolEvents) || !toolEvents.length) return;
+    const mk = getMk(doc), isZh = Boolean(copy?.secTitle?.includes('第三方'));
+    const wrap = mk(doc, 'div', 'ag-cm-tools'), proRow = G.__agPrismCustomModelsComposerExtras?.createToolRowEl, routine = [];
+    const mkRow = (ev, tag) => {
+      if (typeof proRow === 'function') return proRow(doc, ev, isZh);
+      const r = mk(doc, 'div', 'ag-cm-tool-row'); r.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `${ev.name}(${ev.summary || ''})`)); r.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', tag)); return r;
+    };
+    const flushRoutine = () => { if (routine.length) renderFoldableRoutineTools(doc, wrap, routine.splice(0, routine.length), copy, ownerMsg); };
+    for (const ev of toolEvents) {
+      if (ev.diffText || ev.commandPreview || ev.status === 'pending-approval' || ev.status === 'error') {
+        flushRoutine();
+        if (!ev.diffText && !ev.commandPreview) { wrap.appendChild(mkRow(ev, ev.error || ev.status)); continue; }
+        const card = mk(doc, 'div', 'ag-cm-diff-card'), hd = mk(doc, 'div', 'ag-cm-diff-hd');
+        card.setAttribute('data-testid', 'prism-cm-diff-card');
+        hd.appendChild(mk(doc, 'span', 'ag-cm-dd-name', ev.diffText ? `${ev.relPath || ev.summary} (+${ev.addedLines || 0}/-${ev.removedLines || 0})` : `$ ${ev.commandPreview}`));
+        hd.appendChild(mk(doc, 'span', '', ev.undone ? copy.undoneLbl : ev.status === 'applied' ? copy.appliedLbl : ev.status === 'rejected' ? copy.rejectedLbl : ev.name));
+        card.appendChild(hd);
+        if (ev.diffText) {
+          const pre = mk(doc, 'div', 'ag-cm-diff-pre');
+          for (const ln of String(ev.diffText).split('\n')) {
+            const dl = mk(doc, 'div', 'ag-cm-dl', ln);
+            if (ln.startsWith('+') && !ln.startsWith('+++')) dl.setAttribute('data-k', 'add');
+            else if (ln.startsWith('-') && !ln.startsWith('---')) dl.setAttribute('data-k', 'del');
+            else if (ln.startsWith('@@')) dl.setAttribute('data-k', 'hunk');
+            pre.appendChild(dl);
+          }
+          card.appendChild(pre);
+        } else if (ev.outputPreview) card.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', ev.outputPreview));
+        if (ev.status === 'pending-approval' && ev.approvalId && typeof onApprove === 'function') {
+          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), okB = mk(doc, 'button', 'ag-cm-btn-ok', copy.approveBtn), noB = mk(doc, 'button', 'ag-cm-btn-no', copy.rejectBtn);
+          okB.type = noB.type = 'button';
+          okB.addEventListener('click', () => { okB.disabled = noB.disabled = true; onApprove(ev, true, ownerMsg); });
+          noB.addEventListener('click', () => { okB.disabled = noB.disabled = true; onApprove(ev, false, ownerMsg); });
+          acts.appendChild(okB); acts.appendChild(noB); card.appendChild(acts);
+        } else if (ev.status === 'applied' && ev.undoId && !ev.undone && typeof onUndo === 'function') {
+          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), ub = mk(doc, 'button', 'ag-cm-icon-btn', copy.undoBtn);
+          ub.type = 'button'; ub.addEventListener('click', () => onUndo(ev, ownerMsg));
+          acts.appendChild(ub); card.appendChild(acts);
+        }
+        wrap.appendChild(card);
+      } else routine.push(ev);
+    }
+    flushRoutine();
+    container.appendChild(wrap);
+  }
+
   function createDraftStore(win) {
     const mem = new Map();
     try {
@@ -527,6 +574,7 @@
     openImageLightbox,
     renderUserCardBody,
     renderFoldableRoutineTools,
+    renderToolEvents,
     createDraftStore,
     attachComposerDragDrop,
     attachScrollBottomFab,

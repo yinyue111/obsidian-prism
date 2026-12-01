@@ -18,7 +18,7 @@ Always call this first if you do not yet know the exact `id`, `displayName`, or 
 - **Arguments**: `{}`
 
 ### 2. `dispatch_coding_task` — Assign a Real Coding / Testing / Refactoring Subtask to One External Model
-Runs a multi-step Agent loop (`<= 12` tool rounds) with Antigravity System Prompt + Skills + Rules + workspace tools (`read_workspace_file`, `edit_workspace_file`, `write_workspace_file`, `search_in_workspace`, `run_terminal_command`).
+Runs a multi-step Agent loop (default `24` tool rounds, configurable `2`–`40`) with Antigravity System Prompt + Skills + Rules + workspace tools (`read_workspace_file`, `edit_workspace_file`, `write_workspace_file`, `search_in_workspace`, `run_terminal_command`).
 - **Arguments**:
   - `workspaceRoot` *(required string)*: Absolute path to the active project workspace (e.g. `"/path/to/my-project"`).
   - `task` *(required string)*: Self-contained engineering specification (goal, target files, interfaces, acceptance criteria). External models do NOT automatically see your full main-session history unless you summarize relevant context in `task`.
@@ -49,7 +49,7 @@ Reverts one or more file edits recorded by `dispatch_coding_task` or `dispatch_p
 
 ### 6. `ask_custom_model` & `compare_custom_models` — Read-Only Consultation & Multi-Model Review
 Use these when no file modification is needed (architecture trade-offs, bug hypothesis generation, security audit, or side-by-side second opinions):
-- `ask_custom_model`: `{ prompt, model?, workspaceRoot?, systemPrompt?, reasoningEffort? }`
+- `ask_custom_model`: `{ prompt, title?, model?, workspaceRoot?, systemPrompt?, reasoningEffort?, maxToolSteps? }` (when `workspaceRoot` is set, enables read-only file/search/skill lookup with default `8` tool steps, up to `40`; once local workspace files are read, outbound `fetch_web_url` is blocked to prevent data exfiltration)
 - `compare_custom_models`: `{ prompt, models?, reasoningEffort? }`
 
 ## Standard Coordinator Workflow

@@ -279,7 +279,7 @@
     flushPara();
   }
 
-  const FENCE_RE = /```([a-zA-Z0-9_+.-]*)(?:[ \t]*\r?\n([\s\S]*?)(```|$)|[ \t]*$)/g;
+  const FENCE_RE = /```([^\s`]*)[^\r\n`]*(?:\r?\n([\s\S]*?)(```|$)|[ \t]*$)/g;
 
   function findStableMarkdownCutoff(text) {
     FENCE_RE.lastIndex = 0;
@@ -399,15 +399,10 @@
     container.replaceChildren();
     container.__stableSrc = '';
     container.__stableNodes = 0;
-    const raw = String(msg.errorText || msg.content || '');
-    const splitIdx = raw.lastIndexOf('\n\n[Error] ');
-    let partial = '', errBody = raw;
-    if (splitIdx >= 0) {
-      partial = raw.slice(0, splitIdx).trim();
-      errBody = raw.slice(splitIdx + 10).trim();
-    } else if (raw.startsWith('[Error] ')) {
-      errBody = raw.slice(8).trim();
-    }
+    const cRaw = String(msg.content || ''), splitIdx = cRaw.lastIndexOf('\n\n[Error] ');
+    const partial = (splitIdx >= 0 ? cRaw.slice(0, splitIdx) : cRaw.startsWith('[Error] ') ? '' : cRaw).trim();
+    let errBody = String(msg.errorText || (splitIdx >= 0 ? cRaw.slice(splitIdx + 10) : cRaw)).trim();
+    if (errBody.startsWith('[Error] ')) errBody = errBody.slice(8).trim();
     if (partial) renderRichMessageContent(doc, container, partial, copy, mk, callbacks.onInsertCode);
 
     const info = classifyErrorText(errBody, isZh);
@@ -569,7 +564,14 @@
       out += Number(u.outputTokens) || 0;
       cached += Number(u.cachedTokens) || 0;
     }
-    return { total: inp + out, inp, out, cached };
+    const pct = inp > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / inp) * 100))}%)` : '';
+    return {
+      total: inp + out,
+      inp,
+      out,
+      cached,
+      tooltip: `Input: ${inp}${cached > 0 ? ` · Cached: ${cached}${pct}` : ''} · Output: ${out}`,
+    };
   }
 
   const proApi = {

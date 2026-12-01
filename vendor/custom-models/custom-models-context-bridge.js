@@ -90,58 +90,9 @@
     container.replaceChildren(); container.appendChild(mk(doc, 'div', 'ag-cm-text', String(rawText || '')));
   }
 
-  function renderToolEvents(doc, container, toolEvents, copy, { onApprove, onUndo } = {}, ownerMsg = null) {
-    if (!Array.isArray(toolEvents) || !toolEvents.length) return;
-    const isZh = Boolean(copy?.secTitle?.includes('第三方'));
-    const wrap = mk(doc, 'div', 'ag-cm-tools'), foldFn = bridgeApi.ui.renderFoldableRoutineTools, proRow = bridgeApi.ui.createToolRowEl, routine = [];
-    const mkRow = (ev, tag) => {
-      if (typeof proRow === 'function') return proRow(doc, ev, isZh);
-      const r = mk(doc, 'div', 'ag-cm-tool-row'); r.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `${ev.name}(${ev.summary || ''})`)); r.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', tag)); return r;
-    };
-    const flushRoutine = () => {
-      if (!routine.length) return;
-      const batch = routine.splice(0, routine.length);
-      if (typeof foldFn === 'function') foldFn(doc, wrap, batch, copy, ownerMsg);
-      else for (const ev of batch) wrap.appendChild(mkRow(ev, ev.status === 'error' ? ev.error || 'err' : ev.status));
-    };
-    for (const ev of toolEvents) {
-      if (ev.diffText || ev.commandPreview || ev.status === 'pending-approval' || ev.status === 'error') {
-        flushRoutine();
-        if (!ev.diffText && !ev.commandPreview) { wrap.appendChild(mkRow(ev, ev.error || ev.status)); continue; }
-        const card = mk(doc, 'div', 'ag-cm-diff-card'), hd = mk(doc, 'div', 'ag-cm-diff-hd');
-        card.setAttribute('data-testid', 'prism-cm-diff-card');
-        hd.appendChild(mk(doc, 'span', 'ag-cm-dd-name', ev.diffText ? `${ev.relPath || ev.summary} (+${ev.addedLines || 0}/-${ev.removedLines || 0})` : `$ ${ev.commandPreview}`));
-        hd.appendChild(mk(doc, 'span', '', ev.undone ? copy.undoneLbl : ev.status === 'applied' ? copy.appliedLbl : ev.status === 'rejected' ? copy.rejectedLbl : ev.name));
-        card.appendChild(hd);
-        if (ev.diffText) {
-          const pre = mk(doc, 'div', 'ag-cm-diff-pre');
-          for (const ln of String(ev.diffText).split('\n')) {
-            const dl = mk(doc, 'div', 'ag-cm-dl', ln);
-            if (ln.startsWith('+') && !ln.startsWith('+++')) dl.setAttribute('data-k', 'add');
-            else if (ln.startsWith('-') && !ln.startsWith('---')) dl.setAttribute('data-k', 'del');
-            else if (ln.startsWith('@@')) dl.setAttribute('data-k', 'hunk');
-            pre.appendChild(dl);
-          }
-          card.appendChild(pre);
-        } else if (ev.outputPreview) card.appendChild(mk(doc, 'pre', 'ag-cm-code-pre', ev.outputPreview));
-        if (ev.status === 'pending-approval' && ev.approvalId && typeof onApprove === 'function') {
-          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), okB = mk(doc, 'button', 'ag-cm-btn-ok', copy.approveBtn), noB = mk(doc, 'button', 'ag-cm-btn-no', copy.rejectBtn);
-          okB.type = noB.type = 'button';
-          okB.addEventListener('click', () => { okB.disabled = noB.disabled = true; onApprove(ev, true, ownerMsg); });
-          noB.addEventListener('click', () => { okB.disabled = noB.disabled = true; onApprove(ev, false, ownerMsg); });
-          acts.appendChild(okB); acts.appendChild(noB); card.appendChild(acts);
-        } else if (ev.status === 'applied' && ev.undoId && !ev.undone && typeof onUndo === 'function') {
-          const acts = mk(doc, 'div', 'ag-cm-diff-acts'), ub = mk(doc, 'button', 'ag-cm-icon-btn', copy.undoBtn);
-          ub.type = 'button'; ub.addEventListener('click', () => onUndo(ev, ownerMsg));
-          acts.appendChild(ub); card.appendChild(acts);
-        }
-        wrap.appendChild(card);
-      } else {
-        routine.push(ev);
-      }
-    }
-    flushRoutine();
-    container.appendChild(wrap);
+  function renderToolEvents(doc, container, toolEvents, copy, cbs, ownerMsg) {
+    const fn = G.__agPrismCustomModelsComposerExtras?.renderToolEvents;
+    if (fn) return fn(doc, container, toolEvents, copy, cbs, ownerMsg);
   }
 
   function isVisible(el) {
@@ -174,7 +125,7 @@
 
   let _cachedFiberKey = '';
   let _cachedFiberWsByCascade = new Map();
-  let _metaCache = { ts: 0, title: '', href: '', value: null };
+  let _metaCache = { ts: 0, title: '', href: '', cid: '', value: null };
 
   function findActiveConversationView(doc) {
     if (!doc?.querySelectorAll) return null;
@@ -183,54 +134,65 @@
     return null;
   }
 
-    function findActiveCascadeIdAndWorkspace(doc, win, activeView) {
-    let cascadeId = '';
-    if (activeView) {
-      const h = activeView.getAttribute?.('data-cascade-id') ? activeView : activeView.closest?.('[data-cascade-id]');
-      if (h) cascadeId = String(h.getAttribute?.('data-cascade-id') || '').trim();
-    }
+  function probeViewCascadeId(activeView) {
+    if (!activeView) return '';
+    const h = activeView.getAttribute?.('data-cascade-id') ? activeView : activeView.closest?.('[data-cascade-id]');
+    const raw = h ? String(h.getAttribute?.('data-cascade-id') || '').trim() : '';
+    return UUID_RE.exec(raw)?.[0] || '';
+  }
+
+  function findActiveCascadeIdAndWorkspace(doc, win, activeView) {
+    let cascadeId = probeViewCascadeId(activeView);
     if (!cascadeId) { const m = UUID_RE.exec(String(win?.location?.href || '')); if (m) cascadeId = m[0]; }
     if (!cascadeId && doc?.querySelectorAll) {
       for (const r of doc.querySelectorAll('[data-testid="conversation-row-sidebar"]')) {
         if (r.getAttribute?.('aria-selected') === 'true' || r.getAttribute?.('data-active') === 'true' || r.getAttribute?.('data-selected') === 'true') {
-          if ((cascadeId = String(r.getAttribute?.('data-cascade-id') || '').trim())) break;
+          const hit = UUID_RE.exec(String(r.getAttribute?.('data-cascade-id') || '').trim())?.[0] || '';
+          if (hit) { cascadeId = hit; break; }
         }
       }
     }
-    const ck = cascadeId || '__default__';
-    if (_cachedFiberWsByCascade.has(ck)) return { cascadeId, candidateWorkspace: _cachedFiberWsByCascade.get(ck) || '' };
-    let ws = '';
+    if (cascadeId && _cachedFiberWsByCascade.has(cascadeId)) {
+      return { cascadeId, candidateWorkspace: _cachedFiberWsByCascade.get(cascadeId) || '' };
+    }
+    let ws = '', matchedById = false;
     const decUri = (u) => decodeURIComponent(u.replace(/^file:\/\//i, '')).replace(/^\/+([A-Za-z]:)/, '$1');
     try {
       const rootEl = doc?.getElementById?.('root');
       if (rootEl && !_cachedFiberKey) _cachedFiberKey = Object.keys(rootEl).find((k) => k.startsWith('__reactFiber$')) || '';
       for (let step = 0, cur = rootEl && _cachedFiberKey ? rootEl[_cachedFiberKey] : null; cur && step < 18 && !ws; step++, cur = cur.sibling || cur.child) {
         const val = cur.memoizedProps?.value, sums = val?.store?.getState?.()?.trajectorySummaries?.summaries;
-        if (sums) {
-          const ts = (cascadeId && sums[cascadeId]) || Object.values(sums)[0], wl = ts?.workspaces || ts?.workspaceUris || [];
+        if (sums && cascadeId && sums[cascadeId]) {
+          const ts = sums[cascadeId], wl = ts?.workspaces || ts?.workspaceUris || [];
           if (Array.isArray(wl) && wl.length) {
             const f = wl[0], u = typeof f === 'string' ? f : f?.workspaceFolderAbsoluteUri || f?.uri || '';
-            if (u.startsWith('file://')) ws = decUri(u);
+            if (u.startsWith('file://')) { ws = decUri(u); matchedById = true; }
           }
         }
         const ps = val?.core?.projectManagementService?.projectsStateProvider?.getState?.();
-        if (!ws && Array.isArray(ps) && ps.length) {
-          const p0 = ps.find((p) => p?.active) || ps[0], u = p0?.uri || p0?.path || p0?.rootUri || '';
+        if (!ws && !cascadeId && Array.isArray(ps) && ps.length === 1) {
+          const u = ps[0]?.uri || ps[0]?.path || ps[0]?.rootUri || '';
           if (typeof u === 'string' && u.trim()) ws = decUri(u);
         }
       }
     } catch {}
-    if (ws) { if (_cachedFiberWsByCascade.size > 24) _cachedFiberWsByCascade.clear(); _cachedFiberWsByCascade.set(ck, ws); }
+    if (ws && cascadeId && matchedById) {
+      if (_cachedFiberWsByCascade.size > 24) _cachedFiberWsByCascade.clear();
+      _cachedFiberWsByCascade.set(cascadeId, ws);
+    }
     return { cascadeId, candidateWorkspace: ws };
   }
 
   function probeHostConversationMeta(doc, win) {
     const windowTitle = String(doc?.title || ''), href = String(win?.location?.href || ''), now = Date.now();
-    if (_metaCache.value && now - _metaCache.ts < 1500 && _metaCache.title === windowTitle && _metaCache.href === href) return _metaCache.value;
-    const v = findActiveConversationView(doc), { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, v);
+    const v = findActiveConversationView(doc), domCid = probeViewCascadeId(v);
+    if (_metaCache.value && now - _metaCache.ts < 1500 && _metaCache.title === windowTitle && _metaCache.href === href && _metaCache.cid === domCid) {
+      return _metaCache.value;
+    }
+    const { cascadeId, candidateWorkspace } = findActiveCascadeIdAndWorkspace(doc, win, v);
     const nodes = v?.querySelectorAll?.('[data-testid="user-message-content"], [data-testid="agent-response"]');
     const res = { cascadeId, candidateWorkspace, windowTitle, turnCount: Math.min(20, nodes ? nodes.length : 0) };
-    _metaCache = { ts: now, title: windowTitle, href, value: res };
+    _metaCache = { ts: now, title: windowTitle, href, cid: domCid || cascadeId, value: res };
     return res;
   }
 
@@ -327,8 +289,18 @@
     }
     if (!card.__slots) {
       const meta = mk(doc, 'div', 'ag-cm-msg-meta'), thinkDet = mk(doc, 'details', 'ag-cm-think');
-      thinkDet.hidden = true; thinkDet.addEventListener('toggle', () => { thinkDet.__userToggled = true; });
       const thinkSum = mk(doc, 'summary', '', copy.thinking), thinkBody = mk(doc, 'div', 'ag-cm-think-body', '');
+      thinkDet.hidden = true;
+      thinkDet.addEventListener('toggle', () => {
+        const cur = Boolean(thinkDet.open);
+        if (thinkDet.__lastSetOpen === cur) thinkDet.__lastSetOpen = null;
+        else thinkDet.__userToggled = true;
+        if (cur && thinkBody.__lazyRaw) {
+          const raw = thinkBody.__lazyRaw;
+          thinkBody.__lazyRaw = '';
+          renderFormattedContent(doc, thinkBody, raw, copy);
+        }
+      });
       thinkDet.appendChild(thinkSum); thinkDet.appendChild(thinkBody);
       const toolsSlot = mk(doc, 'div', ''), contentBox = mk(doc, 'div', 'ag-cm-msg-content'), relaySlot = mk(doc, 'div', '');
       for (const n of [meta, thinkDet, toolsSlot, contentBox, relaySlot]) card.appendChild(n);
@@ -345,29 +317,50 @@
       : '';
     const latStr = msg.latencyMs ? (bridgeApi.ui.formatLatency ? bridgeApi.ui.formatLatency(msg.latencyMs) : `${msg.latencyMs}ms`) : '';
     const rightMeta = [uStr, latStr].filter(Boolean).join(' · ');
-    const metaSig = `${msg.modelLabel || ''}|${effTag}|${stopTag}|${rightMeta}`;
+    const liveTaskId = msg.streaming && msg.dispatchTaskId ? msg.dispatchTaskId : '';
+    const metaSig = `${msg.modelLabel || ''}|${effTag}|${stopTag}|${rightMeta}|${liveTaskId}`;
     if (s.meta.__sig !== metaSig) {
       s.meta.__sig = metaSig; s.meta.replaceChildren();
       s.meta.appendChild(mk(doc, 'span', '', `${msg.modelLabel || 'Assistant'}${effTag}${stopTag}`));
-      if (rightMeta) s.meta.appendChild(mk(doc, 'span', '', ` ${rightMeta}`));
+      if (rightMeta || liveTaskId) {
+        const rWrap = mk(doc, 'span', 'ag-cm-hd-right');
+        if (rightMeta) rWrap.appendChild(mk(doc, 'span', '', rightMeta));
+        if (liveTaskId && typeof callbacks.onCancelDispatch === 'function') {
+          const stpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', isZh ? '■ 停止' : '■ Stop');
+          stpBtn.type = 'button';
+          stpBtn.setAttribute('data-testid', 'prism-cm-cancel-dispatch-btn');
+          stpBtn.addEventListener('click', () => { stpBtn.disabled = true; callbacks.onCancelDispatch(msg); });
+          rWrap.appendChild(stpBtn);
+        }
+        s.meta.appendChild(rWrap);
+      }
     }
 
     if (msg.reasoning) {
       s.thinkDet.hidden = false;
       const rLen = msg.reasoning.length, thinkLive = Boolean(msg.streaming && !msg.content);
+      const wantOpen = Boolean((msg.streaming || msg.stopped) && !msg.content);
       s.thinkSum.textContent = fmt((thinkLive ? copy.thinkingLive : copy.thinkingDone) || copy.thinking, [rLen]);
-      if (!s.thinkDet.__userToggled) s.thinkDet.open = thinkLive;
-      const thinkKey = `${thinkLive ? 'L' : 'D'}:${msg.reasoning}`;
+      if (!s.thinkDet.__userToggled && Boolean(s.thinkDet.open) !== wantOpen) {
+        s.thinkDet.__lastSetOpen = wantOpen;
+        s.thinkDet.open = wantOpen;
+      }
+      const isOpen = Boolean(s.thinkDet.open);
+      const thinkKey = `${thinkLive ? 'L' : isOpen ? 'D' : 'C'}:${msg.reasoning}`;
       if (s.thinkBody.__sig !== thinkKey) {
         if (thinkLive) {
+          s.thinkBody.__lazyRaw = '';
           const prevR = s.thinkBody.__raw || '', tn = s.thinkBody.firstChild;
           if (s.thinkBody.__mode === 'L' && prevR && msg.reasoning.startsWith(prevR) && tn?.appendData) tn.appendData(msg.reasoning.slice(prevR.length));
           else if (doc.createTextNode && s.thinkBody.replaceChildren) s.thinkBody.replaceChildren(doc.createTextNode(msg.reasoning));
           else s.thinkBody.textContent = msg.reasoning;
           s.thinkBody.__mode = 'L'; s.thinkBody.__raw = msg.reasoning;
-        } else {
-          s.thinkBody.__mode = 'D'; s.thinkBody.__raw = '';
+        } else if (isOpen) {
+          s.thinkBody.__mode = 'D'; s.thinkBody.__raw = ''; s.thinkBody.__lazyRaw = '';
           renderFormattedContent(doc, s.thinkBody, msg.reasoning, copy);
+        } else {
+          s.thinkBody.__mode = 'C'; s.thinkBody.__raw = ''; s.thinkBody.__lazyRaw = msg.reasoning;
+          s.thinkBody.replaceChildren();
         }
         s.thinkBody.__sig = thinkKey;
       }
@@ -406,35 +399,39 @@
       renderFormattedContent(doc, s.contentBox, msg.content || '', copy, callbacks.onInsertCode);
     }
 
-    s.relaySlot.replaceChildren();
-    if (!msg.streaming && (msg.content || msg.error || msg.stopped)) {
-      const relayBar = mk(doc, 'div', 'ag-cm-relay-bar');
-      if (msg.error) relayBar.setAttribute('data-vis', '1');
-      if (msg.error && !bridgeApi.ui.renderErrorCard && typeof callbacks.onRetry === 'function') {
-        const retryBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.retryBtn || 'Retry');
-        retryBtn.type = 'button'; retryBtn.addEventListener('click', () => callbacks.onRetry(msg));
-        relayBar.appendChild(retryBtn);
-      } else if (!msg.error && msg.content) {
-        const cpAllBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.copy);
-        cpAllBtn.type = 'button';
-        cpAllBtn.addEventListener('click', () => {
-          try { G.navigator?.clipboard?.writeText?.(msg.content); cpAllBtn.textContent = copy.copied; setTimeout(() => { cpAllBtn.textContent = copy.copy; }, 1400); } catch {}
-        });
-        relayBar.appendChild(cpAllBtn);
-        if (typeof callbacks.onRelay === 'function') {
-          const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert), execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
-          insBtn.type = execBtn.type = 'button';
-          insBtn.addEventListener('click', () => callbacks.onRelay(msg.content, false));
-          execBtn.addEventListener('click', () => callbacks.onRelay(`${copy.relayPrefix}${msg.content}`, true));
-          relayBar.appendChild(insBtn); relayBar.appendChild(execBtn);
+    const relaySig = msg.streaming ? 'S' : `${msg.error ? 'E' : 'O'}:${msg.stopped ? 1 : 0}:${(msg.content || '').length}`;
+    if (s.relaySlot.__sig !== relaySig) {
+      s.relaySlot.__sig = relaySig;
+      s.relaySlot.replaceChildren();
+      if (!msg.streaming && (msg.content || msg.error || msg.stopped)) {
+        const relayBar = mk(doc, 'div', 'ag-cm-relay-bar');
+        if (msg.error) relayBar.setAttribute('data-vis', '1');
+        if (msg.error && !bridgeApi.ui.renderErrorCard && typeof callbacks.onRetry === 'function') {
+          const retryBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.retryBtn || 'Retry');
+          retryBtn.type = 'button'; retryBtn.addEventListener('click', () => callbacks.onRetry(msg));
+          relayBar.appendChild(retryBtn);
+        } else if (!msg.error && msg.content) {
+          const cpAllBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.copy);
+          cpAllBtn.type = 'button';
+          cpAllBtn.addEventListener('click', () => {
+            try { G.navigator?.clipboard?.writeText?.(msg.content); cpAllBtn.textContent = copy.copied; setTimeout(() => { cpAllBtn.textContent = copy.copy; }, 1400); } catch {}
+          });
+          relayBar.appendChild(cpAllBtn);
+          if (typeof callbacks.onRelay === 'function') {
+            const insBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayInsert), execBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.relayExec);
+            insBtn.type = execBtn.type = 'button';
+            insBtn.addEventListener('click', () => callbacks.onRelay(msg.content, false));
+            execBtn.addEventListener('click', () => callbacks.onRelay(`${copy.relayPrefix}${msg.content}`, true));
+            relayBar.appendChild(insBtn); relayBar.appendChild(execBtn);
+          }
         }
+        if (typeof callbacks.onDeleteMsg === 'function') {
+          const delBtn = mk(doc, 'button', 'ag-cm-icon-btn', '×');
+          delBtn.type = 'button'; delBtn.addEventListener('click', () => callbacks.onDeleteMsg(msg));
+          relayBar.appendChild(delBtn);
+        }
+        if (relayBar.children?.length || relayBar.firstChild) s.relaySlot.appendChild(relayBar);
       }
-      if (typeof callbacks.onDeleteMsg === 'function') {
-        const delBtn = mk(doc, 'button', 'ag-cm-icon-btn', '×');
-        delBtn.type = 'button'; delBtn.addEventListener('click', () => callbacks.onDeleteMsg(msg));
-        relayBar.appendChild(delBtn);
-      }
-      if (relayBar.children?.length || relayBar.firstChild) s.relaySlot.appendChild(relayBar);
     }
     return card;
   }
@@ -448,5 +445,8 @@
   };
 
   G.__agPrismCustomModelsContextBridge = bridgeApi;
+  if (typeof require === 'function') {
+    try { Object.assign(bridgeApi.ui, require('./custom-models-ui-kit.js')); } catch {}
+  }
   if (typeof module === 'object' && module.exports) module.exports = bridgeApi;
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);

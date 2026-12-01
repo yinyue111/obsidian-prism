@@ -39,7 +39,7 @@ export function attachDaemonCustomModelsBroadcaster(svc, getSessions, resolveTru
   if (!svc || typeof svc.setLiveUiBroadcaster !== 'function' || svc._hasDaemonUiBroadcaster) return;
   svc._hasDaemonUiBroadcaster = true;
   let dispatchTimer = null;
-  let pendingEv = null;
+  const pendingByTask = new Map();
   const perSessState = new WeakMap();
 
   const buildSessionFrame = (sess, evObj) => {
@@ -98,24 +98,24 @@ export function attachDaemonCustomModelsBroadcaster(svc, getSessions, resolveTru
   };
 
   svc.setLiveUiBroadcaster((ev) => {
-    // Any non-chunk event OR any chunk carrying updated toolEvents must flush immediately so trailing text chunks never clobber toolEvents!
+    const tid = ev?.taskId || '__default__';
     const urgent = ev.type !== 'chunk' || Array.isArray(ev.toolEvents);
     if (urgent) {
-      if (dispatchTimer) { clearTimeout(dispatchTimer); dispatchTimer = null; }
-      if (pendingEv && pendingEv.taskId === ev.taskId) pendingEv = null;
-      else if (pendingEv) { const prev = pendingEv; pendingEv = null; pushEv(prev); }
+      const queued = pendingByTask.get(tid);
+      if (queued) {
+        pendingByTask.delete(tid);
+        if (ev.type === 'done' && (ev.stopped || ev.content === undefined)) pushEv(queued);
+      }
+      if (pendingByTask.size === 0 && dispatchTimer) { clearTimeout(dispatchTimer); dispatchTimer = null; }
       pushEv(ev);
     } else {
-      if (pendingEv && pendingEv.taskId !== ev.taskId) {
-        const prev = pendingEv;
-        pendingEv = null;
-        pushEv(prev);
-      }
-      pendingEv = ev;
+      pendingByTask.set(tid, ev);
       if (!dispatchTimer) {
         dispatchTimer = setTimeout(() => {
           dispatchTimer = null;
-          if (pendingEv) { const snap = pendingEv; pendingEv = null; pushEv(snap); }
+          const batch = [...pendingByTask.values()];
+          pendingByTask.clear();
+          for (const snap of batch) pushEv(snap);
         }, 36);
         if (typeof dispatchTimer.unref === 'function') dispatchTimer.unref();
       }
