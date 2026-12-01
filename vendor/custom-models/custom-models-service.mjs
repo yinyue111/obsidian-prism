@@ -38,6 +38,7 @@ import {
   discoverLocalMcpServers,
 } from './agy-env.mjs';
 import { runCustomModelAgentLoop } from './agent-loop.mjs';
+import { compactConversationHistory, estimateConversationTokens, resolveModelContextWindow } from './context-compactor.mjs';
 import {
   executeServiceDispatchTask,
   executeServiceParallelTasks,
@@ -613,12 +614,7 @@ export class CustomModelsService {
       throw new Error(`API key not set for "${entry.providerName}". Open Provider Manager to enter your key.`);
     }
 
-    const wsResolved = this.resolveWorkspace({
-      explicitWorkspace: input.workspaceRoot || '',
-      candidateWorkspace: input.candidateWorkspace || '',
-      cascadeId: input.cascadeId || '',
-      windowTitle: input.windowTitle || '',
-    });
+    const wsResolved = this.resolveWorkspace({ explicitWorkspace: input.workspaceRoot || '', candidateWorkspace: input.candidateWorkspace || '', cascadeId: input.cascadeId || '', windowTitle: input.windowTitle || '' });
 
     let hostTurns = Array.isArray(input.hostContextTurns) ? input.hostContextTurns : [];
     if (input.syncHostContext && hostTurns.length === 0 && input.cascadeId) {
@@ -664,11 +660,25 @@ export class CustomModelsService {
     this._activeStreams.set(streamKey, ac);
 
     try {
+      let activeMessages = loopMessages;
+      let compactionMeta = null;
+      let scopeKey = String(input.cascadeId || wsResolved.workspaceRoot || 'global');
+      if (input.autoCompact !== false && activeMessages.length >= 4 && estimateConversationTokens(activeMessages, effectiveSys) >= resolveModelContextWindow(entry).autoCompactThreshold) {
+        const comp = await compactConversationHistory({
+          entry, messages: activeMessages, systemPrompt: effectiveSys, mode: 'auto', workspaceRoot: wsResolved.workspaceRoot,
+          signal: ac.signal, fetchImpl: this._fetchImpl, dnsLookup: this._dnsLookup, skipDnsLookup: this._skipDnsLookup,
+        });
+        if (comp.compacted) {
+          activeMessages = comp.messages;
+          scopeKey = `${scopeKey}|c${comp.afterTokens}`;
+          compactionMeta = { mode: 'auto', summary: comp.summary, anchorContent: comp.anchorContent, compactedCount: comp.compactedCount, keptTailCount: comp.keptTailCount, beforeTokens: comp.beforeTokens, afterTokens: comp.afterTokens, windowTokens: comp.windowTokens };
+        }
+      }
       const res = await runCustomModelAgentLoop({
         entry,
-        messages: loopMessages,
+        messages: activeMessages,
         systemPrompt: effectiveSys,
-        sessionScopeKey: String(input.cascadeId || wsResolved.workspaceRoot || 'global'),
+        sessionScopeKey: scopeKey,
         reasoningEffort: effort,
         maxOutputTokens: input.maxOutputTokens !== undefined ? Number(input.maxOutputTokens) : entry.maxOutputTokens,
         workspaceRoot: wsResolved.workspaceRoot,
@@ -689,10 +699,21 @@ export class CustomModelsService {
         dnsLookup: this._dnsLookup,
         skipDnsLookup: this._skipDnsLookup,
       });
-      return { ...res, id: entry.id, displayName: entry.displayName, reasoningEffort: effort, streamId: streamKey };
+      return { ...res, ...(compactionMeta ? { compaction: compactionMeta } : {}), id: entry.id, displayName: entry.displayName, reasoningEffort: effort, streamId: streamKey };
     } finally {
       if (this._activeStreams.get(streamKey) === ac) this._activeStreams.delete(streamKey);
     }
+  }
+
+  async compactChat(input = {}) {
+    if (this._disposed) throw new Error('Service disposed');
+    const store = this._loadStoreSync(), flat = flattenProvidersToRuntimeModels(store.providers);
+    const modelIdKey = String(input.id || store.activeModelId || '').trim();
+    const entry = modelIdKey ? flat.find((m) => m.id === modelIdKey) : flat.find((m) => m.enabled);
+    if (!entry) throw new Error('No enabled custom model configured');
+    const ws = this.resolveWorkspace({ explicitWorkspace: input.workspaceRoot || '', candidateWorkspace: input.candidateWorkspace || '', cascadeId: input.cascadeId || '', windowTitle: input.windowTitle || '' });
+    const comp = await compactConversationHistory({ entry, messages: Array.isArray(input.messages) ? input.messages : [], mode: 'manual', focusHint: input.focusHint || '', workspaceRoot: ws.workspaceRoot, fetchImpl: this._fetchImpl, dnsLookup: this._dnsLookup, skipDnsLookup: this._skipDnsLookup });
+    return { ok: true, ...comp };
   }
 
   cancelStream(input = {}) {
@@ -753,6 +774,7 @@ export class CustomModelsService {
       case 'get-dispatched-task': return await getServiceDispatchedTask(this, payload);
       case 'cancel-dispatched-task': return cancelServiceDispatchedTask(this, payload);
       case 'chat-stream': return await this.streamChat(payload, hooks);
+      case 'compact-chat': return await this.compactChat(payload);
       case 'cancel-chat': return this.cancelStream(payload);
       case 'export-config': return this.exportSanitizedConfig();
       case 'import-config': return this.importSanitizedConfig(payload);

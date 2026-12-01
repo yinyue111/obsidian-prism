@@ -15,7 +15,7 @@
     '.ag-cm-ui-ico{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;line-height:1}.ag-cm-sq-btn{width:24px;height:24px;padding:0;border-radius:7px;border:1px solid rgba(148,163,184,.2);background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 24px}.ag-cm-sq-btn:hover,.ag-cm-sq-btn[data-on="1"]{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.12);color:var(--primary,#669DF6)}',
     '.ag-cm-hd-left{flex:1 1 auto;overflow:hidden}.ag-cm-hd-left>.ag-cm-chip{max-width:142px;overflow:hidden;text-overflow:ellipsis}.ag-cm-hd-right{flex:0 0 auto}.ag-cm-chip-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.ag-cm-resize-grip::after{content:"";position:absolute;left:2px;top:50%;width:2px;height:32px;margin-top:-16px;border-radius:2px;background:rgba(148,163,184,.28);transition:background-color .15s}.ag-cm-resize-grip:hover::after{background:var(--primary,#669DF6)}',
-    '.ag-cm-drawer :is(.ag-cm-dr-body,.ag-cm-think-body,.ag-cm-pop,.ag-cm-code-pre,.ag-cm-diff-pre)::-webkit-scrollbar{width:5px;height:5px}.ag-cm-drawer :is(.ag-cm-dr-body,.ag-cm-think-body,.ag-cm-pop,.ag-cm-code-pre,.ag-cm-diff-pre)::-webkit-scrollbar-track{background:transparent}.ag-cm-drawer :is(.ag-cm-dr-body,.ag-cm-think-body,.ag-cm-pop,.ag-cm-code-pre,.ag-cm-diff-pre)::-webkit-scrollbar-thumb{background:rgba(148,163,184,.26);border-radius:999px}.ag-cm-drawer :is(.ag-cm-dr-body,.ag-cm-think-body,.ag-cm-pop,.ag-cm-code-pre,.ag-cm-diff-pre)::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.46)}',
+    '.ag-cm-drawer ::-webkit-scrollbar{width:5px;height:5px}.ag-cm-drawer ::-webkit-scrollbar-track{background:transparent}.ag-cm-drawer ::-webkit-scrollbar-thumb{background:rgba(148,163,184,.26);border-radius:999px}.ag-cm-drawer ::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.46)}',
     '.ag-cm-code-pre{max-height:320px;overflow:auto}.ag-cm-md-em{font-style:italic}.ag-cm-md-h[data-lv="3"]{font-size:12.8px}.ag-cm-md-h[data-lv="4"],.ag-cm-md-h[data-lv="5"],.ag-cm-md-h[data-lv="6"]{font-size:12.2px;opacity:.92}',
     '.ag-cm-msg[data-dispatched="1"]{align-self:stretch;max-width:100%;border-radius:11px;padding:8px 11px;background:rgba(102,157,246,.09);border:1px solid rgba(102,157,246,.24)}html[data-ag-cs-theme="light"] .ag-cm-msg[data-dispatched="1"]{background:#F0F5FF;border-color:rgba(37,99,235,.2)}.ag-cm-disp-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;font-weight:600}.ag-cm-disp-badge{font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(102,157,246,.18);color:var(--primary,#669DF6)}html[data-ag-cs-theme="light"] .ag-cm-disp-badge{color:#2563EB;background:rgba(37,99,235,.12)}.ag-cm-disp-det{margin-top:4px;font-size:11.5px;color:var(--muted-foreground,#94A3B8)}.ag-cm-disp-det summary{cursor:pointer;user-select:none;font-size:11px}',
     '.ag-cm-tools-fold{border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(148,163,184,.04);padding:4px 8px;font-size:11px;color:var(--muted-foreground,#94A3B8)}.ag-cm-tools-fold summary{cursor:pointer;user-select:none;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ag-cm-tools-fold-list{display:flex;flex-direction:column;gap:4px;margin-top:5px}',
@@ -41,36 +41,21 @@
     sliders: 'M4 6h9v2H4V6Zm13 0h3v2h-3V6Zm-2-2h2v6h-2V4ZM4 16h3v2H4v-2Zm7 0h9v2h-9v-2Zm-2-2h2v6H9v-6Z',
   };
 
-  function getMk(doc) {
-    return G.__agPrismCustomModelsContextBridge?.ui?.mk || ((d, t, c, tx) => {
-      const e = d.createElement(t);
-      if (c) e.className = c;
-      if (tx !== undefined && tx !== null) e.textContent = String(tx);
-      e.setAttribute?.('data-ag-prism-cm-owned', '1');
-      return e;
-    });
+  function getMk() {
+    return G.__agPrismCustomModelsContextBridge?.ui?.mk || ((d, t, c, tx) => { const e = d.createElement(t); if (c) e.className = c; if (tx != null) e.textContent = String(tx); e.setAttribute?.('data-ag-prism-cm-owned', '1'); return e; });
+  }
+
+  function mkSvgSpan(doc, cls, d, size, fb) {
+    const mk = getMk(), w = mk(doc, 'span', cls);
+    if (!d || typeof doc?.createElementNS !== 'function') { w.textContent = fb; return w; }
+    const svg = doc.createElementNS(SVG_NS, 'svg'), p = doc.createElementNS(SVG_NS, 'path');
+    for (const [k, v] of [['width', String(size)], ['height', String(size)], ['viewBox', '0 0 24 24'], ['fill', 'currentColor'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+    p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd'); svg.appendChild(p); w.appendChild(svg);
+    return w;
   }
 
   function createUiIcon(doc, name, size = 13) {
-    const d = UI_ICON_PATHS[name];
-    const mk = getMk(doc);
-    const span = mk(doc, 'span', 'ag-cm-ui-ico');
-    if (!d || typeof doc?.createElementNS !== 'function') {
-      span.textContent = name === 'close' ? '×' : name === 'arrowDown' ? '↓' : '•';
-      return span;
-    }
-    const svg = doc.createElementNS(SVG_NS, 'svg');
-    const path = doc.createElementNS(SVG_NS, 'path');
-    svg.setAttribute('width', String(size));
-    svg.setAttribute('height', String(size));
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'currentColor');
-    svg.setAttribute('aria-hidden', 'true');
-    path.setAttribute('d', d);
-    path.setAttribute('fill-rule', 'evenodd');
-    svg.appendChild(path);
-    span.appendChild(svg);
-    return span;
+    return mkSvgSpan(doc, 'ag-cm-ui-ico', UI_ICON_PATHS[name], size, name === 'close' ? '×' : name === 'arrowDown' ? '↓' : '•');
   }
 
   function setChipIconAndText(doc, btnEl, iconName, text) {
@@ -436,8 +421,16 @@
     const { doc, popoverEl, trigger, availableSkills, getPinnedSkills, setPinnedSkills, drawerTaEl, replaceTrigger, closePopover, syncComposerControls, popKeyNav, lookupQuickFiles, isActiveTrigger } = opts;
     if (trigger.kind === 'skill') {
       const mk = getMk(doc), q = trigger.query.toLowerCase();
+      const showCompact = !q || 'compact'.includes(q);
       const matches = availableSkills.filter((s) => !q || s.name.toLowerCase().includes(q)).slice(0, 12);
-      if (!matches.length) return closePopover();
+      if (!matches.length && !showCompact) return closePopover();
+      if (showCompact) {
+        const ci = mk(doc, 'button', 'ag-cm-pop-item'); ci.type = 'button';
+        ci.appendChild(mk(doc, 'span', 'ag-cm-dd-name', '/compact'));
+        ci.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', 'context'));
+        ci.addEventListener('click', () => { replaceTrigger?.(drawerTaEl, trigger, '/compact '); closePopover(); });
+        popoverEl.appendChild(ci);
+      }
       for (const s of matches) {
         const it = mk(doc, 'button', 'ag-cm-pop-item'); it.type = 'button';
         it.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `/${s.name}`));
@@ -480,12 +473,7 @@
   };
 
   function createBrandSvg(doc, brandKey, size = 14) {
-    const mk = getMk(doc), d = BRAND_SVG_PATHS[brandKey] || BRAND_SVG_PATHS.custom;
-    if (typeof doc?.createElementNS !== 'function') return mk(doc, 'span', 'ag-cm-dd-glyph', '*');
-    const w = mk(doc, 'span', 'ag-cm-dd-glyph'), svg = doc.createElementNS(SVG_NS, 'svg'), p = doc.createElementNS(SVG_NS, 'path');
-    for (const [k, v] of [['width', String(size)], ['height', String(size)], ['viewBox', '0 0 24 24'], ['fill', 'currentColor'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
-    p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd'); svg.appendChild(p); w.appendChild(svg);
-    return w;
+    return mkSvgSpan(doc, 'ag-cm-dd-glyph', BRAND_SVG_PATHS[brandKey] || BRAND_SVG_PATHS.custom, size, '*');
   }
 
   function mountDrawerShell(opts) {

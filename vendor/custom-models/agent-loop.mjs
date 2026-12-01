@@ -7,6 +7,12 @@ import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 import { streamProviderChat } from './protocol-adapters.mjs';
 import { deriveSessionCacheKey } from './protocol-payloads.mjs';
 import {
+  buildFoldedTurnMessages,
+  isContextOverflowError,
+  compactConversationHistory,
+} from './context-compactor.mjs';
+export { buildFoldedTurnMessages };
+import {
   callLocalStdioMcpServer,
   loadAntigravitySkillContent,
 } from './agy-env.mjs';
@@ -56,36 +62,6 @@ export function resolveStepReasoningEffort(baseEffort, step, prevCallsWereReadOn
   if (eff === 'max') return prevCallsWereReadOnly ? 'high' : 'xhigh';
   if (eff === 'xhigh' && prevCallsWereReadOnly) return 'high';
   return baseEffort;
-}
-
-export function buildFoldedTurnMessages(workingMessages, opts = {}) {
-  const keepVerbatimTail = Number(opts?.keepVerbatimTail) || 6;
-  let lastImgIdx = -1;
-  let totalChars = 0;
-  for (let i = workingMessages.length - 1; i >= 0; i -= 1) {
-    totalChars += String(workingMessages[i]?.content || '').length;
-    if (lastImgIdx < 0 && workingMessages[i]?.role === 'user' && Array.isArray(workingMessages[i].images) && workingMessages[i].images.length > 0) {
-      lastImgIdx = i;
-    }
-  }
-  const minChars = Number(opts?.minTotalChars) || 0;
-  const canFoldTools = workingMessages.length > keepVerbatimTail + 1 && (minChars <= 0 || totalChars >= minChars);
-  if (!canFoldTools && lastImgIdx <= 0) return workingMessages;
-  const rawCut = workingMessages.length - keepVerbatimTail;
-  const cutoff = canFoldTools ? (rawCut <= 2 ? rawCut : Math.max(2, Math.floor(rawCut / 4) * 4)) : 0;
-  return workingMessages.map((msg, idx) => {
-    if (msg?.role === 'user' && Array.isArray(msg.images) && msg.images.length > 0 && idx < lastImgIdx) {
-      return { ...msg, images: undefined, content: msg.content || '[Attached image]' };
-    }
-    if (!canFoldTools || idx === 0 || idx >= cutoff || msg?.role !== 'tool') return msg;
-    const raw = String(msg.content || '');
-    if (raw.length <= 3600) return msg;
-    if (!msg.__foldedContent) {
-      const omitted = raw.length - 1800;
-      msg.__foldedContent = `${raw.slice(0, 1200)}\n...[folded ${omitted} chars from earlier step; call read_workspace_file with startLine/endLine if exact middle lines are needed]...\n${raw.slice(-600)}`;
-    }
-    return { ...msg, content: msg.__foldedContent };
-  });
 }
 
 export async function runCustomModelAgentLoop({
@@ -195,6 +171,7 @@ export async function runCustomModelAgentLoop({
   let hasReadWorkspaceFile = false;
   let effectiveSystemPrompt = systemPrompt;
   let strippedMetaSystem = false;
+  let overflowCompactCount = 0;
   let earlySynthesisBudget = false;
   let effectiveCacheKey =
     (typeof sessionCacheKey === 'string' && sessionCacheKey.trim()) ||
@@ -302,6 +279,26 @@ export async function runCustomModelAgentLoop({
         /idle-chunk timed out|disconnected prematurely|incomplete SSE EOF|terminated|ECONNRESET|socket/i.test(String(stepErr?.message || ''))
       ) {
         turnRes = await runThinkingSalvage(stepStreamedReasoning);
+      } else if (!signal?.aborted && isContextOverflowError(stepErr) && overflowCompactCount < 2 && workingMessages.length >= 2) {
+        overflowCompactCount += 1;
+        const ovfComp = await compactConversationHistory({
+          entry,
+          messages: workingMessages,
+          systemPrompt: effectiveSystemPrompt,
+          mode: 'overflow',
+          aggressive: true,
+          workspaceRoot: validWorkspace,
+          signal,
+          fetchImpl,
+          dnsLookup,
+          skipDnsLookup,
+        });
+        if (!ovfComp.compacted) throw stepErr;
+        workingMessages.splice(0, workingMessages.length, ...ovfComp.messages);
+        effectiveCacheKey = deriveSessionCacheKey(effectiveCacheKey, `ovf-${overflowCompactCount}-${step}`);
+        aggregatedContent = stepBaseContent.trimEnd();
+        aggregatedReasoning = stepBaseReasoning.trimEnd();
+        turnRes = await invokeStepStream();
       } else {
         if (signal?.aborted || !isContentPolicyError(stepErr)) throw stepErr;
         let stage1Recovered = false;

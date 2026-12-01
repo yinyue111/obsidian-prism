@@ -1715,3 +1715,222 @@ test('Joint Empirical Round-8: vault identifier safety & stale-approval cleanup,
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Codex & Claude-Code Auto-Compaction Round-9: CJK/code token estimation, pre-bounded handoff compaction + deterministic fallback, streamChat proactive compact, reactive context_length_exceeded recovery, and /compact checkpoint UI', async () => {
+  const {
+    estimateTextTokens,
+    resolveModelContextWindow,
+    compactConversationHistory,
+  } = await import('../vendor/custom-models/context-compactor.mjs');
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r9-')));
+  try {
+    // 1) CJK-aware token estimation & model-family context window resolution
+    const cjkTok = estimateTextTokens('重构鉴权模块并优化上下文压缩'.repeat(100));
+    const ascTok = estimateTextTokens('const authToken = refreshSession(); '.repeat(40));
+    assert.ok(cjkTok > 800 && ascTok > 300);
+    assert.equal(resolveModelContextWindow({ modelId: 'claude-opus-5.5', protocol: 'openai-completions' }).autoCompactThreshold, 140000);
+    assert.equal(resolveModelContextWindow({ modelId: 'gpt-6.2-astra', protocol: 'openai-responses' }).autoCompactThreshold, 175000);
+    assert.equal(resolveModelContextWindow({ modelId: 'llama3.3', protocol: 'ollama', baseUrl: 'http://127.0.0.1:11434' }).autoCompactThreshold, 45000);
+
+    // 2) Pre-bounded summarizer input (prevents Codex CLI compaction context_length_exceeded deadlock) + strict user/assistant alternation
+    let summarizerBodyLen = 0;
+    const hugeTurns = [];
+    for (let i = 1; i <= 16; i++) {
+      hugeTurns.push({ role: 'user', content: `Turn ${i} request on src/auth/token-${i}.ts:42\n${'x'.repeat(24000)}` });
+      hugeTurns.push({ role: 'assistant', content: `Turn ${i} completed changes.\n${'y'.repeat(24000)}` });
+    }
+    const llmComp = await compactConversationHistory({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: hugeTurns,
+      mode: 'auto',
+      workspaceRoot: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        summarizerBodyLen = String(init.body || '').length;
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"### 1. 核心目标与约束\\n- 完成鉴权重构\\n### 3. 涉及文件、函数与行号\\n- src/auth/token-1.ts:42"}}]}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+    assert.equal(llmComp.compacted, true);
+    assert.equal(llmComp.usedFallback, false);
+    assert.ok(summarizerBodyLen < 260000, `Summarizer input must be pre-bounded (<260KB, got ${summarizerBodyLen}) so compaction itself never overflows`);
+    assert.ok(llmComp.afterTokens < llmComp.beforeTokens * 0.35, 'Compacted conversation must cut token load by >65%');
+    assert.equal(llmComp.messages[0].role, 'user');
+    assert.equal(llmComp.messages[1].role, 'assistant', 'Compaction anchor must pair with assistant ack to preserve strict turn alternation');
+    assert.equal(llmComp.messages[2].role, 'user');
+
+    // 3) Zero-deadlock deterministic fallback when upstream summarizer errors (503) + rolling summary preservation
+    const fbComp = await compactConversationHistory({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [
+        ...llmComp.messages,
+        { role: 'user', content: 'Update src/session/guard.mjs:88 next' },
+        { role: 'assistant', content: 'Updated guard.mjs cleanly.' },
+      ],
+      mode: 'manual',
+      focusHint: '保留鉴权与会话守卫路径',
+      skipDnsLookup: true,
+      fetchImpl: async () => new Response('Service Unavailable', { status: 503 }),
+    });
+    assert.equal(fbComp.compacted, true);
+    assert.equal(fbComp.usedFallback, true);
+    assert.match(fbComp.summary, /token-1\.ts:42/);
+    assert.match(fbComp.summary, /src\/session\/guard\.mjs:88/);
+    assert.match(fbComp.summary, /保留鉴权与会话守卫路径/);
+
+    // 4) Reactive `context_length_exceeded` / `prompt is too long` mid-loop self-healing in runCustomModelAgentLoop
+    let ovfCalls = 0;
+    const ovfKeys = [];
+    const healedOvf = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [
+        { role: 'user', content: `Initial goal: refactor src/core.ts\n${'A'.repeat(30000)}` },
+        { role: 'assistant', content: `Step 1 done.\n${'B'.repeat(30000)}` },
+        { role: 'user', content: 'Now finalize the fix.' },
+      ],
+      enableTools: false,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        ovfCalls++;
+        ovfKeys.push(init.headers.session_id);
+        const b = JSON.parse(init.body);
+        if (ovfCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { code: 'context_length_exceeded', message: 'Your input exceeds the context window of this model.' } }),
+            { status: 400 }
+          );
+        }
+        if (ovfCalls === 2) {
+          // Summarizer call during reactive overflow compaction
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"### 1. Goal\\n- Refactor src/core.ts"}}]}', 'data: [DONE]']);
+        }
+        assert.match(b.messages[0].content, /<context_summary>/);
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Recovered seamlessly from context_length_exceeded!"}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(healedOvf.content, 'Recovered seamlessly from context_length_exceeded!');
+    assert.notEqual(ovfKeys[0], ovfKeys[2], 'Sticky session_id must rotate after reactive overflow compaction');
+
+    // 5) Service proactive auto-compact on streamChat + Frontend checkpoint history builder, /compact slash command & active context badge
+    let svcCalls = 0;
+    const compSvc = createCustomModelsService({
+      configPath: path.join(tmpDir, 'comp-svc.json'),
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async () => {
+        svcCalls++;
+        if (svcCalls === 1) {
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"### 1. Summary\\n- Local Ollama session compacted"}}]}', 'data: [DONE]']);
+        }
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Continued after proactive auto-compact!"}}]}', 'data: [DONE]']);
+      },
+    });
+    compSvc.saveProvider({
+      preset: 'lmstudio',
+      name: 'Local LMStudio',
+      protocol: 'openai-completions',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      models: [{ modelId: 'qwen3-coder', enabled: true }],
+    });
+    // Ollama autoCompactThreshold is 45,000 tokens (~160KB ASCII)
+    const ollamaHistory = [];
+    for (let i = 1; i <= 6; i++) {
+      ollamaHistory.push({ role: 'user', content: `Turn ${i} prompt\n${'z'.repeat(18000)}` });
+      ollamaHistory.push({ role: 'assistant', content: `Turn ${i} answer\n${'w'.repeat(18000)}` });
+    }
+    ollamaHistory.push({ role: 'user', content: 'Turn 7 final question' });
+    const streamCompRes = await compSvc.streamChat({ messages: ollamaHistory, enableTools: false, useAgyPrompt: false });
+    assert.equal(streamCompRes.ok, true);
+    assert.equal(streamCompRes.compaction?.mode, 'auto');
+    assert.match(streamCompRes.content, /Continued after proactive auto-compact!/);
+
+    require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-ui-kit.js'));
+    const cb = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-context-bridge.js'));
+    const extras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+
+    // Verify drawer checkpoint preserves scrollback while buildHistoryPayload sends only [anchor, ack, ...tail]
+    const uiMsgs = [
+      { role: 'user', content: 'Old 1' },
+      { role: 'assistant', content: 'Old reply 1', usage: { inputTokens: 135000, outputTokens: 2000 } },
+      { role: 'user', content: 'Recent 2' },
+      { role: 'assistant', content: 'Recent reply 2' },
+    ];
+    let doneCalled = false;
+    const handledSlash = await extras.handleSlashCompact({
+      text: '/compact 保留核心接口',
+      active: { id: 'm1' },
+      messages: uiMsgs,
+      isZh: true,
+      workspaceRoot: tmpDir,
+      bridge: {
+        call: async (act, pl) => {
+          assert.equal(act, 'compact-chat');
+          assert.equal(pl.focusHint, '保留核心接口');
+          return {
+            ok: true,
+            compacted: true,
+            mode: 'manual',
+            compactedCount: 2,
+            keptTailCount: 2,
+            beforeTokens: 137000,
+            afterTokens: 9200,
+            summary: '### 1. 核心接口摘要',
+            anchorContent: '[Conversation Context Summary]\n<context_summary>\n### 1. 核心接口摘要\n</context_summary>',
+          };
+        },
+      },
+      onDone: () => { doneCalled = true; },
+    });
+    assert.equal(handledSlash, true);
+    assert.equal(doneCalled, true);
+    assert.equal(uiMsgs.length, 5, 'Old scrollback messages must remain in drawer array alongside inserted checkpoint');
+    assert.ok(uiMsgs[2].compaction, 'Checkpoint must be inserted right before keptTailCount (index 2)');
+
+    const nextPayload = extras.buildHistoryPayload([...uiMsgs, { role: 'user', content: 'New turn 3' }]);
+    assert.equal(nextPayload.length, 5, 'Next payload must only include [anchor, ack, Recent 2, Recent reply 2, New turn 3] and omit Old 1');
+    assert.match(nextPayload[0].content, /<context_summary>/);
+    assert.equal(nextPayload[1].role, 'assistant');
+    assert.equal(nextPayload[2].content, 'Recent 2');
+
+    // Active context badge immediately reflects post-compaction 9200 tokens instead of 137000
+    const postTok = extras.computeSessionTokens(uiMsgs);
+    assert.equal(postTok.total, 9200);
+    assert.equal(postTok.warn, false);
+
+    // Compaction card & `/` autocomplete `/compact` entry render cleanly with 0 innerHTML
+    const mkEl = (tag) => ({
+      tagName: String(tag || 'DIV').toUpperCase(), className: '', textContent: '', style: {}, attributes: {}, children: [], open: false,
+      get childNodes() { return this.children; },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      removeAttribute(k) { delete this.attributes[k]; },
+      appendChild(ch) { if (ch) this.children.push(ch); return ch; },
+      replaceChildren(...cs) { this.children = [...cs]; },
+      addEventListener(ev, fn) { if (ev === 'toggle') this.__onToggle = fn; },
+    });
+    const doc = { documentElement: { lang: 'zh-CN', getAttribute: () => null }, createElement: mkEl, createTextNode: (t) => ({ nodeType: 3, textContent: t }) };
+    const cpCard = cb.ui.upsertMessageCard(doc, null, uiMsgs[2], cb.ui.getCopy(doc), {});
+    assert.equal(cpCard.children[0].getAttribute('data-testid'), 'prism-cm-compact-card');
+
+    const popBox = mkEl('div');
+    extras.renderTriggerAutocomplete({
+      doc,
+      popoverEl: popBox,
+      trigger: { kind: 'skill', query: 'comp', start: 0, end: 5 },
+      availableSkills: [],
+      getPinnedSkills: () => [],
+      setPinnedSkills: () => {},
+      drawerTaEl: { value: '/comp' },
+      replaceTrigger: () => {},
+      closePopover: () => {},
+      syncComposerControls: () => {},
+    });
+    assert.equal(popBox.children.length, 1);
+    assert.equal(popBox.children[0].children[0].textContent, '/compact');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

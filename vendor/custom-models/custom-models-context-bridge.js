@@ -278,6 +278,8 @@
   function upsertMessageCard(doc, existingCard, msg, copy, callbacks = {}) {
     const card = existingCard || mk(doc, 'div', 'ag-cm-msg');
     card.setAttribute('data-role', msg.role);
+    const renderComp = bridgeApi.ui.renderCompactionCard || G.__agPrismCustomModelsComposerExtras?.renderCompactionCard;
+    if (msg.compaction && typeof renderComp === 'function') return renderComp(doc, card, msg, copy);
     if (msg.role === 'user') {
       card.replaceChildren();
       if (typeof bridgeApi.ui.renderUserCardBody === 'function') {

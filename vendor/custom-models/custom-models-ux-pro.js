@@ -15,6 +15,7 @@
     '.ag-cm-empty-box{margin:auto;padding:22px 14px;max-width:380px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}.ag-cm-starter-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;width:100%}.ag-cm-starter-btn{padding:8px 10px;border-radius:9px;border:1px solid rgba(148,163,184,.2);background:rgba(148,163,184,.05);color:inherit;font-size:11.8px;font-weight:500;cursor:pointer;text-align:left;transition:border-color .13s,background-color .13s}html[data-ag-cs-theme="light"] .ag-cm-starter-btn{background:#FFF;border-color:rgba(15,23,42,.11)}.ag-cm-starter-btn:hover{border-color:var(--primary,#669DF6);background:rgba(102,157,246,.1)}.ag-cm-kbd-row{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;font-size:10.5px;color:var(--muted-foreground,#94A3B8)}.ag-cm-kbd{padding:1px 5px;border-radius:4px;border:1px solid rgba(148,163,184,.24);background:rgba(148,163,184,.08);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px}',
     '.ag-cm-code-pre[data-wrap="1"]{white-space:pre-wrap;word-break:break-word;overflow-x:hidden}.ag-cm-dd-mgr-btn[data-on="1"]{border-color:var(--primary,#669DF6);color:var(--primary,#669DF6);background:rgba(102,157,246,.12)}.ag-cm-md-del{text-decoration:line-through;opacity:.76}.ag-cm-md-chk{display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;margin-right:5px;border-radius:3px;border:1px solid rgba(148,163,184,.38);font-size:9.5px;vertical-align:-1px}.ag-cm-md-chk[data-on="1"]{background:rgba(34,197,94,.18);border-color:rgba(34,197,94,.5);color:#4ADE80}html[data-ag-cs-theme="light"] .ag-cm-md-chk[data-on="1"]{color:#15803D}.ag-cm-md-sublist{margin:2px 0;padding-left:16px}',
     '.ag-cm-relay-bar{opacity:.54;transition:opacity .14s ease}.ag-cm-msg:hover .ag-cm-relay-bar,.ag-cm-msg:focus-within .ag-cm-relay-bar,.ag-cm-relay-bar[data-vis="1"]{opacity:1}',
+    '.ag-cm-compact-card{padding:7px 11px;border-radius:9px;border:1px dashed rgba(102,157,246,.4);background:rgba(102,157,246,.07);font-size:11.5px;color:var(--muted-foreground,#94A3B8)}.ag-cm-compact-card>summary{cursor:pointer;font-weight:600;color:var(--primary,#669DF6);user-select:none}.ag-cm-compact-body{margin-top:7px;padding-top:7px;border-top:1px solid rgba(148,163,184,.16);color:var(--foreground,#F2F2F5)}html[data-ag-cs-theme="light"] .ag-cm-compact-body{color:#0F172A}.ag-cm-tok-badge[data-warn="1"]{color:#F59E0B;background:rgba(245,158,11,.14)}',
   ].join('');
 
   function getMk(doc) {
@@ -366,31 +367,15 @@
   function classifyErrorText(rawErr, isZh) {
     const s = String(rawErr || '').trim();
     if (/timed?\s*out|exceeded max wall|deadline|etimedout/i.test(s)) {
-      return {
-        kind: 'timeout',
-        title: isZh ? '请求响应超时' : 'Request Timed Out',
-        hint: isZh ? '模型高档思考耗时过长或网关连接中断，可尝试降一档思考重试。' : 'High reasoning effort took too long or gateway stalled. Try lowering effort.',
-      };
+      return { kind: 'timeout', title: isZh ? '请求响应超时' : 'Request Timed Out', hint: isZh ? '高档思考耗时过长或连接中断，可降一档思考重试。' : 'High reasoning effort took too long. Try lowering effort.' };
     }
     if (/\b429\b|rate.?limit|quota|too many requests|overload|529/i.test(s)) {
-      return {
-        kind: 'rate',
-        title: isZh ? '触发限流或配额上限' : 'Rate Limited / Overloaded',
-        hint: isZh ? '当前模型并发或额度受限，建议切换其他模型或稍后重试。' : 'Provider rate limit or capacity reached. Switch model or retry shortly.',
-      };
+      return { kind: 'rate', title: isZh ? '触发限流或配额上限' : 'Rate Limited / Overloaded', hint: isZh ? '当前模型并发或额度受限，建议切换模型或稍后重试。' : 'Rate limit or capacity reached. Switch model or retry shortly.' };
     }
     if (/\b(?:401|403)\b|api.?key|unauthorized|forbidden|authentication/i.test(s)) {
-      return {
-        kind: 'auth',
-        title: isZh ? '接口密钥或权限校验失败' : 'Authentication Failed',
-        hint: isZh ? '请检查该服务商分组下的 Base URL 与 API Key 配置。' : 'Check Base URL and API Key in Provider Settings.',
-      };
+      return { kind: 'auth', title: isZh ? '接口密钥校验失败' : 'Authentication Failed', hint: isZh ? '请检查该分组下的 Base URL 与 API Key。' : 'Check Base URL and API Key in Provider Settings.' };
     }
-    return {
-      kind: 'upstream',
-      title: isZh ? '上游服务请求异常' : 'Upstream Service Error',
-      hint: isZh ? '上游中转网关返回异常状态，可直接重试或切换备用模型。' : 'The upstream gateway returned an error. Retry or switch to another model.',
-    };
+    return { kind: 'upstream', title: isZh ? '上游服务请求异常' : 'Upstream Service Error', hint: isZh ? '中转网关返回异常，可直接重试或切换模型。' : 'Gateway returned an error. Retry or switch model.' };
   }
 
   function renderErrorCard(doc, container, msg, copy, callbacks = {}) {
@@ -497,57 +482,34 @@
   }
 
   function renderEmptyState(doc, container, copy, onPickStarter) {
-    const mk = getMk(doc);
-    const isZh = Boolean(copy?.secTitle?.includes('第三方'));
-    const box = mk(doc, 'div', 'ag-cm-empty-box');
+    const mk = getMk(doc), isZh = Boolean(copy?.secTitle?.includes('第三方')), box = mk(doc, 'div', 'ag-cm-empty-box');
     box.appendChild(mk(doc, 'div', 'ag-cm-set-desc', copy.emptyHint));
     const grid = mk(doc, 'div', 'ag-cm-starter-grid');
     const starters = isZh
-      ? [
-          ['评审当前改动', '请重点审查当前工作区最近修改的文件，指出潜在边界 Bug、性能与安全隐患。', false],
-          ['解释选中代码', '请帮我深入解析这段核心逻辑的数据流、设计意图与潜在坑点。', true],
-          ['排查报错根因', '请帮我定位当前报错的根因链路，并给出最小化无副作用修复方案。', false],
-          ['补充单元测试', '请针对最近改动的核心分支与异常边界编写高覆盖率单元测试。', false],
-        ]
-      : [
-          ['Review Changes', 'Review the recently modified files in this workspace for edge-case bugs, security, and performance.', false],
-          ['Explain Selection', 'Explain the control flow, invariants, and edge cases of the selected code.', true],
-          ['Diagnose Root Cause', 'Trace the root cause of the current error and propose a minimal, safe fix.', false],
-          ['Write Unit Tests', 'Generate targeted unit tests covering happy paths and edge cases for recent changes.', false],
-        ];
+      ? [['评审当前改动', '请审查当前工作区最近修改的文件，指出边界 Bug 与安全隐患。', 0], ['解释选中代码', '请深入解析这段核心逻辑的数据流与潜在坑点。', 1], ['排查报错根因', '请定位当前报错的根因链路并给出最小化修复方案。', 0], ['补充单元测试', '请针对最近改动的核心分支与异常边界编写单元测试。', 0]]
+      : [['Review Changes', 'Review modified workspace files for edge-case bugs and security.', 0], ['Explain Selection', 'Explain control flow, invariants, and edge cases of selected code.', 1], ['Diagnose Error', 'Trace the root cause of the error and propose a minimal fix.', 0], ['Write Tests', 'Generate unit tests covering happy paths and edge cases.', 0]];
     for (const [label, promptTxt, useSel] of starters) {
-      const b = mk(doc, 'button', 'ag-cm-starter-btn', label);
-      b.type = 'button';
-      b.addEventListener('click', () => onPickStarter?.(promptTxt, useSel));
+      const b = mk(doc, 'button', 'ag-cm-starter-btn', label); b.type = 'button';
+      b.addEventListener('click', () => onPickStarter?.(promptTxt, Boolean(useSel)));
       grid.appendChild(b);
     }
     box.appendChild(grid);
     const kbdRow = mk(doc, 'div', 'ag-cm-kbd-row');
-    for (const [k, d] of isZh ? [['⌥⌘L', '呼出'], ['/', '调技能'], ['@', '引文件'], ['拖拽/⌘V', '传截图']] : [['⌥⌘L', 'Toggle'], ['/', 'Skill'], ['@', 'File'], ['Drop/⌘V', 'Image']]) {
-      const sp = mk(doc, 'span', '');
-      sp.appendChild(mk(doc, 'kbd', 'ag-cm-kbd', k));
-      sp.appendChild(mk(doc, 'span', '', ` ${d}`));
-      kbdRow.appendChild(sp);
+    for (const [k, d] of isZh ? [['⌥⌘L', '呼出'], ['/compact', '压缩'], ['@', '引文件'], ['⌘V', '贴图']] : [['⌥⌘L', 'Toggle'], ['/compact', 'Compact'], ['@', 'File'], ['⌘V', 'Paste']]) {
+      const sp = mk(doc, 'span', ''); sp.appendChild(mk(doc, 'kbd', 'ag-cm-kbd', k)); sp.appendChild(mk(doc, 'span', '', ` ${d}`)); kbdRow.appendChild(sp);
     }
-    box.appendChild(kbdRow);
-    container.appendChild(box);
+    box.appendChild(kbdRow); container.appendChild(box);
   }
 
   function mountCtxSyncPopover(doc, popoverEl, opts, mk) {
-    const { steps = [0, 4, 8, 16], currentLimit = 8, availableTurns = 0, copy, onSelectLimit } = opts;
-    const isZh = Boolean(copy?.secTitle?.includes('第三方'));
-    const hdr = isZh
-      ? `同步主会话最近对话作为上下文（当前可用 ${availableTurns} 轮）`
-      : `Sync recent main chat turns (${availableTurns} available)`;
-    popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', hdr));
+    const { steps = [0, 4, 8, 16], currentLimit = 8, availableTurns = 0, copy, onSelectLimit } = opts, isZh = Boolean(copy?.secTitle?.includes('第三方'));
+    popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', isZh ? `同步主会话上下文（可用 ${availableTurns} 轮）` : `Sync main chat turns (${availableTurns} avail)`));
     const labels = isZh
-      ? { 0: ['关闭不同步', '完全独立会话，0 额外 Token'], 4: ['最近 4 轮', '轻量上下文（省 Token）'], 8: ['最近 8 轮', '均衡上下文（推荐）'], 16: ['最近 16 轮', '长链路完整上下文'] }
-      : { 0: ['Off', 'Isolated chat, 0 extra tokens'], 4: ['Last 4 turns', 'Lightweight'], 8: ['Last 8 turns', 'Recommended'], 16: ['Last 16 turns', 'Deep context'] };
+      ? { 0: ['不同步', '独立会话'], 4: ['最近 4 轮', '省 Token'], 8: ['最近 8 轮', '推荐'], 16: ['最近 16 轮', '完整'] }
+      : { 0: ['Off', 'Isolated'], 4: ['Last 4', 'Light'], 8: ['Last 8', 'Default'], 16: ['Last 16', 'Deep'] };
     for (const lim of steps) {
-      const it = mk(doc, 'button', 'ag-cm-pop-item');
-      it.type = 'button';
-      if (lim === currentLimit) it.setAttribute('data-active', '1');
-      const [l, desc] = labels[lim] || [`${lim}`, ''];
+      const it = mk(doc, 'button', 'ag-cm-pop-item'), [l, desc] = labels[lim] || [`${lim}`, ''];
+      it.type = 'button'; if (lim === currentLimit) it.setAttribute('data-active', '1');
       it.appendChild(mk(doc, 'span', '', `${lim === currentLimit ? '✓ ' : ''}${l}`));
       it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', desc));
       it.addEventListener('click', () => onSelectLimit?.(lim));
@@ -556,22 +518,96 @@
   }
 
   function computeSessionTokens(messages) {
-    let inp = 0, out = 0, cached = 0;
+    let inp = 0, out = 0, cached = 0, activeCtx = 0;
     for (const m of messages || []) {
+      if (m?.compaction?.afterTokens) activeCtx = Number(m.compaction.afterTokens) || activeCtx;
       const u = m?.usage;
       if (!u) continue;
-      inp += Number(u.inputTokens) || 0;
-      out += Number(u.outputTokens) || 0;
-      cached += Number(u.cachedTokens) || 0;
+      const mi = Number(u.inputTokens) || 0, mo = Number(u.outputTokens) || 0;
+      inp += mi; out += mo; cached += Number(u.cachedTokens) || 0;
+      if (mi + mo > 0) activeCtx = mi + mo;
     }
     const pct = inp > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / inp) * 100))}%)` : '';
+    const shown = activeCtx || inp + out;
     return {
-      total: inp + out,
+      total: shown,
+      activeCtx: shown,
+      warn: shown >= 120000,
       inp,
       out,
       cached,
-      tooltip: `Input: ${inp}${cached > 0 ? ` · Cached: ${cached}${pct}` : ''} · Output: ${out}`,
+      tooltip: `Context: ${shown} · Input: ${inp}${cached > 0 ? ` · Cached: ${cached}${pct}` : ''} · Output: ${out}`,
     };
+  }
+
+  function buildHistoryPayload(rawMsgs) {
+    const list = Array.isArray(rawMsgs) ? rawMsgs : [];
+    let cpIdx = -1;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.compaction?.anchorContent) { cpIdx = i; break; }
+    }
+    const out = [];
+    if (cpIdx >= 0) {
+      const anch = list[cpIdx].compaction.anchorContent;
+      out.push({ role: 'user', content: anch });
+      const restFirst = list.slice(cpIdx + 1).find((m) => (m?.content || m?.images?.length) && !m.error && !m.compaction);
+      if (!restFirst || restFirst.role === 'user') {
+        out.push({ role: 'assistant', content: /[\u3400-\u9FFF]/.test(anch) ? '已载入前序上下文摘要，继续处理。' : 'Context summary loaded.' });
+      }
+    }
+    for (let i = cpIdx >= 0 ? cpIdx + 1 : 0; i < list.length; i++) {
+      const m = list[i];
+      if (!m || m.error || m.compaction || (!m.content && !m.images?.length)) continue;
+      out.push({ role: m.role, content: m.content, images: m.images?.map((im) => ({ mimeType: im.mimeType, data: im.data })) });
+    }
+    return out;
+  }
+
+  function insertCompactionCheckpoint(threadMsgs, compMeta, beforeTrailing = 0) {
+    if (!compMeta?.anchorContent || !Array.isArray(threadMsgs)) return null;
+    const cpMsg = { role: 'system', compaction: compMeta };
+    const keepTail = Math.max(0, (Number(compMeta.keptTailCount) || 0) + beforeTrailing);
+    const idx = Math.max(0, threadMsgs.length - keepTail);
+    threadMsgs.splice(idx, 0, cpMsg);
+    return cpMsg;
+  }
+
+  function renderCompactionCard(doc, card, msg, copy) {
+    const mk = getMk(doc), c = msg.compaction || {}, isZh = Boolean(copy?.secTitle?.includes('第三方'));
+    const fk = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
+    card.replaceChildren();
+    const det = mk(doc, 'details', 'ag-cm-compact-card');
+    det.setAttribute('data-testid', 'prism-cm-compact-card');
+    const modeLbl = c.mode === 'manual' ? (isZh ? '手动压缩' : 'Compacted') : (isZh ? '自动压缩' : 'Auto-compacted');
+    const sumTxt = isZh
+      ? `✦ 已${modeLbl}前 ${c.compactedCount || 0} 条上下文 (~${fk(c.beforeTokens)} → ~${fk(c.afterTokens)} tokens)`
+      : `✦ ${modeLbl} ${c.compactedCount || 0} earlier messages (~${fk(c.beforeTokens)} → ~${fk(c.afterTokens)} tokens)`;
+    const sumEl = mk(doc, 'summary', '', sumTxt), body = mk(doc, 'div', 'ag-cm-compact-body');
+    let rendered = false;
+    det.addEventListener('toggle', () => {
+      if (det.open && !rendered) { rendered = true; renderRichMessageContent(doc, body, c.summary || '', copy, mk); }
+    });
+    det.appendChild(sumEl); det.appendChild(body); card.appendChild(det);
+    return card;
+  }
+
+  async function handleSlashCompact(opts) {
+    const cm = /^\/compact(?:\s+([\s\S]*))?$/i.exec(String(opts?.text || '').trim());
+    if (!cm) return false;
+    const { active, messages, bridge, toastCtl, isZh, workspaceRoot, onDone } = opts;
+    const payloadMsgs = buildHistoryPayload(messages);
+    if (payloadMsgs.length < 3) {
+      toastCtl?.show(isZh ? '当前对话较短，无需压缩' : 'Conversation too short to compact', true);
+      return true;
+    }
+    toastCtl?.show(isZh ? '正在压缩上下文摘要…' : 'Compacting context…', false);
+    const r = await bridge.call('compact-chat', { id: active.id, messages: payloadMsgs, focusHint: (cm[1] || '').trim(), workspaceRoot });
+    if (r?.ok && r.compacted) {
+      insertCompactionCheckpoint(messages, r, 0);
+      onDone?.();
+      toastCtl?.show(isZh ? `已压缩前 ${r.compactedCount} 条上下文` : `Compacted ${r.compactedCount} messages`, false);
+    } else toastCtl?.show(r?.error || (isZh ? '压缩未生效' : 'Compaction skipped'), true);
+    return true;
   }
 
   const proApi = {
@@ -589,6 +625,10 @@
     renderEmptyState,
     mountCtxSyncPopover,
     computeSessionTokens,
+    buildHistoryPayload,
+    insertCompactionCheckpoint,
+    renderCompactionCard,
+    handleSlashCompact,
   };
 
   if (G.__agPrismCustomModelsComposerExtras && typeof G.__agPrismCustomModelsComposerExtras === 'object') {

@@ -22,6 +22,14 @@
       reasoning: redactVaultTxt(String(m.reasoning || '').slice(0, Math.floor(maxChars / 2))),
       latencyMs: m.latencyMs, usage: m.usage, error: m.error, stopped: m.stopped,
       errorText: m.errorText ? redactVaultTxt(String(m.errorText).slice(0, 1200)) : undefined,
+      compaction: m.compaction && typeof m.compaction === 'object'
+        ? {
+            mode: m.compaction.mode, compactedCount: m.compaction.compactedCount, keptTailCount: m.compaction.keptTailCount,
+            beforeTokens: m.compaction.beforeTokens, afterTokens: m.compaction.afterTokens,
+            summary: redactVaultTxt(String(m.compaction.summary || '').slice(0, 8000)),
+            anchorContent: redactVaultTxt(String(m.compaction.anchorContent || '').slice(0, 9000)),
+          }
+        : undefined,
       toolEvents: Array.isArray(m.toolEvents)
         ? m.toolEvents.slice(-10).map((e) => ({
             name: e.name, summary: redactVaultTxt(String(e.summary || '').slice(0, 240)), relPath: e.relPath, status: e.status === 'pending-approval' ? 'rejected' : e.status,
@@ -493,18 +501,7 @@
     } else if (kind === 'ctx') {
       extrasApi.mountCtxSyncPopover?.(doc, popoverEl, opts, mk);
     } else if (kind === 'history') {
-      if (extrasApi.mountHistoryPopover) return extrasApi.mountHistoryPopover(doc, popoverEl, opts, mk);
-      const { historyList = [], onLoadHistory, onDeleteHistory } = opts;
-      popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', copy.histBtn || 'History'));
-      if (!historyList.length) popoverEl.appendChild(mk(doc, 'div', 'ag-cm-empty', copy.histEmpty || 'No archived chats yet'));
-      for (const h of historyList) {
-        const row = mk(doc, 'div', 'ag-cm-pop-item');
-        row.addEventListener('click', () => onLoadHistory?.(h.id));
-        row.appendChild(mk(doc, 'span', 'ag-cm-dd-name', h.title));
-        const delBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', '×');
-        delBtn.type = 'button'; delBtn.addEventListener('click', (ev) => { ev.stopPropagation?.(); onDeleteHistory?.(h.id); });
-        row.appendChild(delBtn); popoverEl.appendChild(row);
-      }
+      extrasApi.mountHistoryPopover?.(doc, popoverEl, opts, mk);
     }
   }
 

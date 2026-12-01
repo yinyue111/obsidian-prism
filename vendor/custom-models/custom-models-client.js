@@ -231,6 +231,7 @@
         if (ts.total > 0) {
           tokBadgeEl.textContent = `Σ ${ts.total >= 1000 ? `${(ts.total / 1000).toFixed(1)}k` : ts.total}`;
           tokBadgeEl.title = ts.tooltip || '';
+          ts.warn ? tokBadgeEl.setAttribute('data-warn', '1') : tokBadgeEl.removeAttribute('data-warn');
         }
       }
       syncActiveModelPillsOnly();
@@ -421,6 +422,7 @@
       if (!text && pendingImages.length === 0) return;
       drawerTaEl.value = ''; draftStore?.set(activeThreadKey, ''); drawerTaEl.placeholder = getCopy(doc).placeholder;
       ex?.autoResizeTextarea?.(drawerTaEl);
+      if (!pendingImages.length && await ex?.handleSlashCompact?.({ text, active, messages, bridge, toastCtl, isZh: isZhDoc(), workspaceRoot: getExplicitWs() || resolvedWorkspace, onDone: () => { sessionVault?.save(activeThreadKey, messages); renderAllMessages(); syncComposerControls(); } })) return;
 
       const limit = CTX_LIMIT_STEPS[hostSyncLimitIdx], hostSnap = getHostSnapshotForSend();
       const quoteSnap = attachedQuote, skillsSnap = [...pinnedSkills], imgsSnap = pendingImages.splice(0, pendingImages.length);
@@ -437,10 +439,7 @@
       activeStreamId = streamId;
       setSendBtnStop(true); syncPillUI();
 
-      const historyPayload = threadMsgs
-        .slice(0, -1)
-        .filter((m) => (m.content || m.images?.length) && !m.error)
-        .map((m) => ({ role: m.role, content: m.content, images: m.images?.map((im) => ({ mimeType: im.mimeType, data: im.data })) }));
+      const historyPayload = ex.buildHistoryPayload ? ex.buildHistoryPayload(threadMsgs.slice(0, -1)) : threadMsgs.slice(0, -1);
 
       const res = await bridge.call(
         'chat-stream',
@@ -470,6 +469,7 @@
         if (Array.isArray(res.toolEvents)) { assistantMsg.toolEvents = res.toolEvents; assistantMsg.__toolsVer = (assistantMsg.__toolsVer || 0) + 1; }
         assistantMsg.latencyMs = res.latencyMs;
         if (res.usage) assistantMsg.usage = res.usage;
+        if (res.compaction) ex.insertCompactionCheckpoint?.(threadMsgs, res.compaction, 1);
         if (res.workspaceRoot && threadKey === activeThreadKey && !getExplicitWs()) resolvedWorkspace = res.workspaceRoot;
         if (!drawerEl || drawerEl.hidden) hasUnreadBg = true;
       } else if (wasStopped) {
@@ -481,7 +481,7 @@
         if (!drawerEl || drawerEl.hidden) hasUnreadBg = true;
       }
       if (!activeStreamId) setSendBtnStop(false);
-      if (messages === threadMsgs) patchMessageInPlace(assistantMsg);
+      if (messages === threadMsgs) res?.compaction ? renderAllMessages() : patchMessageInPlace(assistantMsg);
       if (epochSnap === threadEpoch || threadKey !== activeThreadKey) sessionVault?.save(threadKey, threadMsgs);
       if (deferredCascadeId !== null && !activeStreamId) syncThreadForCascade(deferredCascadeId);
       syncComposerControls();

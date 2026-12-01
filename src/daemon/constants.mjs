@@ -74,6 +74,7 @@ export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
   'approve-tool',
   'undo-edit',
   'chat-stream',
+  'compact-chat',
   'cancel-chat',
   'cancel-dispatched-task',
   'export-config',
