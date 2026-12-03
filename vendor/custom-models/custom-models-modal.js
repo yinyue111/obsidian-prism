@@ -261,8 +261,10 @@
       }
     }
 
+    let formGen = 0;
+    const splitIds = (s) => s.split(/[\r\n,]+/).map((x) => x.trim()).filter(Boolean);
     function loadProviderIntoForm(prov) {
-      clearApiKeyFlag = false; fetchedModelIds = []; fetchDrawer.hidden = true; setNotice('');
+      formGen++; clearApiKeyFlag = false; fetchedModelIds = []; fetchDrawer.hidden = true; setNotice('');
       if (!prov) {
         const def = presets[0];
         presetSel.value = def.id; provNameInp.value = ''; protoSel.value = def.protocol; urlInp.value = def.defaultBaseUrl;
@@ -306,7 +308,7 @@
       const raw = modInput.value.trim();
       if (!raw) return;
       modInput.value = '';
-      const ids = raw.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+      const ids = splitIds(raw);
       if (ids.length > 0) void addModelIdsToCurrentProvider(ids);
     });
     modInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); addModBtn.click(); } });
@@ -314,9 +316,11 @@
     fetchBtn.addEventListener('click', async () => {
       const bridge = getBridge();
       if (!bridge || fetchBtn.disabled) return;
+      const reqGen = formGen;
       fetchBtn.disabled = true; setNotice(t.fetching, false);
       try {
         const res = await bridge.call('fetch-models', { ...collectProviderDraft(), providerId: selectedProvId });
+        if (reqGen !== formGen) return;
         if (res?.ok && Array.isArray(res.models)) {
           fetchedModelIds = res.models; filterInp.value = ''; renderFetchedGrid();
           setNotice(fmt(t.fetchOk, [res.models.length, res.latencyMs]), false);
@@ -329,8 +333,7 @@
       if (!bridge) return;
       const draft = collectProviderDraft(), pendingTyped = modInput.value.trim();
       if (pendingTyped) {
-        const extra = pendingTyped.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
-        draft.models = [...(draft.models || []), ...extra.map((id) => ({ modelId: id, enabled: true }))];
+        draft.models = [...(draft.models || []), ...splitIds(pendingTyped).map((id) => ({ modelId: id, enabled: true }))];
         modInput.value = '';
       }
       const res = await bridge.call('save-provider', draft);

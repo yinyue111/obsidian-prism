@@ -344,10 +344,10 @@ test('Task Dispatch Engine: deterministic windowTitle workspace binding, allowed
     const afterCancel = await slowSvc.handleAction('get-dispatched-task', { taskId: toCancel.taskId, waitMs: 10 });
     assert.equal(afterCancel.status, 'cancelled');
 
-    // 8) Max tool steps auto-triggers final synthesis turn (toolChoice="none") + usage accumulation + incremental block-prefix DOM preservation
+    // 8) Max tool steps auto-triggers final synthesis turn (toolChoice="none" on official API) + usage accumulation + incremental block-prefix DOM preservation
     let synthSawToolChoiceNone = false;
     const synthLoopRes = await runCustomModelAgentLoop({
-      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      entry: { protocol: 'openai-completions', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-1', modelId: 'gpt-5' },
       messages: [{ role: 'user', content: 'Audit files with small step cap' }],
       workspaceRoot: wsDir,
       homeDir: homeTmp,
@@ -1931,6 +1931,349 @@ test('Codex & Claude-Code Auto-Compaction Round-9: CJK/code token estimation, pr
     assert.equal(popBox.children.length, 1);
     assert.equal(popBox.children[0].children[0].textContent, '/compact');
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Round-10 Kiro/Sub2API Error Hardening: proactive zero-400 relay tool_choice omission, preamble+toolCalls synthesis salvage, learned endpoint capability cache, and overflow tool-pair integrity', async () => {
+  const { runCustomModelAgentLoop } = await import('../vendor/custom-models/agent-loop.mjs');
+  const { streamProviderChat, clearLearnedModelMaxTokens, sanitizeMessages } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { compactConversationHistory } = await import('../vendor/custom-models/context-compactor.mjs');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-kiro-r10-'));
+  fs.writeFileSync(path.join(tmpDir, 'app.js'), 'export const VERSION = "2.0.0";\n', 'utf8');
+  clearLearnedModelMaxTokens();
+
+  try {
+    // 1) Third-party relay (yinyue.cloud -> Kiro #64) proactively omits tool_choice on synthesis Attempt 1 (ZERO HTTP 400s!)
+    let relayCalls = 0;
+    let relay400Count = 0;
+    const zero400Res = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: [{ role: 'user', content: 'Inspect app.js' }],
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      maxToolSteps: 2,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        relayCalls += 1;
+        const b = JSON.parse(init.body);
+        if (b.tool_choice !== undefined) {
+          relay400Count += 1;
+          return new Response(
+            JSON.stringify({ error: { message: 'status_code=400, Kiro 原生协议未提供此强制工具选择，不能静默忽略' } }),
+            { status: 400 }
+          );
+        }
+        if (relayCalls <= 2) {
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"k_${relayCalls}","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"app.js\\"}"}}]}}]}`,
+            'data: [DONE]',
+          ]);
+        }
+        assert.ok(Array.isArray(b.tools) && b.tools.length > 0, 'Synthesis turn must retain tools array for Kiro history validity');
+        assert.equal(b.tool_choice, undefined, 'Relay synthesis must proactively omit forced tool_choice on first attempt');
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Zero-400 Kiro synthesis succeeded."}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(relay400Count, 0, 'Must produce 0 upstream HTTP 400s on Kiro relay');
+    assert.equal(relayCalls, 3, '2 tool steps + 1 synthesis call with 0 retries');
+    assert.equal(zero400Res.content, 'Zero-400 Kiro synthesis succeeded.');
+
+    // 2) If model ignores synthesis notice (when tool_choice is omitted) and emits short preamble + tool_call with empty reasoning,
+    //    agent-loop must NOT truncate at the preamble; it must run toolFreeRes with workingMessages tool digest!
+    let stubbornIdx = 0;
+    let sawToolFreeDigest = false;
+    const salvagedPreambleRes = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-sonnet-5-5' },
+      messages: [{ role: 'user', content: 'Check VERSION in app.js' }],
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      maxToolSteps: 2,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        stubbornIdx += 1;
+        const b = JSON.parse(init.body);
+        if (stubbornIdx <= 2) {
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"st_${stubbornIdx}","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"app.js\\"}"}}]}}]}`,
+            'data: [DONE]',
+          ]);
+        }
+        if (stubbornIdx === 3) {
+          // Stubborn model emits brief preamble + another tool_call despite [System Notice]
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"让我再检查一下文件：","tool_calls":[{"index":0,"id":"st_3","function":{"name":"list_workspace_files","arguments":"{}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        assert.equal(b.tools, undefined, 'toolFreeRes fallback must omit tools completely');
+        const finalPrompt = String(b.messages[b.messages.length - 1]?.content || '');
+        sawToolFreeDigest = finalPrompt.includes('VERSION = "2.0.0"');
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Confirmed VERSION is 2.0.0 from gathered tool outputs."}}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(sawToolFreeDigest, true, 'toolFreeRes must include gathered tool outputs even when reasoning was empty');
+    assert.equal(salvagedPreambleRes.content, 'Confirmed VERSION is 2.0.0 from gathered tool outputs.');
+
+    // 3) Learned endpoint capability cache (`_learnedEndpointCaps`):
+    //    - Forced Kiro tool_choice 400 is learned on Call 1 and skipped on Call 2 (0 400s on Call 2)
+    //    - Unsupported reasoning_effort ('high' on grok-4.7) jumps straight high -> off and is remembered on Call 2
+    let kiroLearn400s = 0;
+    const kiroForcedEntry = { protocol: 'openai-completions', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-1', modelId: 'kiro-proxy-opus' };
+    const kiroMock = async (_u, init) => {
+      const b = JSON.parse(init.body);
+      if (b.tool_choice) {
+        kiroLearn400s += 1;
+        return new Response('status_code=400, Kiro 原生协议未提供此强制工具选择，不能静默忽略', { status: 400 });
+      }
+      return makeSseResponse(['data: {"choices":[{"delta":{"content":"OK"}}]}', 'data: [DONE]']);
+    };
+    const toolsDef = [{ name: 't1', description: 'd', parameters: { type: 'object' } }];
+    const histWithTool = [
+      { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 't1', args: {} }] },
+      { role: 'tool', toolCallId: 'c1', toolName: 't1', content: 'res' },
+      { role: 'user', content: 'Synthesize' },
+    ];
+    await streamProviderChat(kiroForcedEntry, histWithTool, { tools: toolsDef, toolChoice: 'none', enableCapCache: true, skipDnsLookup: true, fetchImpl: kiroMock });
+    assert.equal(kiroLearn400s, 1);
+    await streamProviderChat(kiroForcedEntry, histWithTool, { tools: toolsDef, toolChoice: 'none', enableCapCache: true, skipDnsLookup: true, fetchImpl: kiroMock });
+    assert.equal(kiroLearn400s, 1, 'Second synthesis call must remember learned omitToolChoice with 0 HTTP 400s');
+
+    const grokEfforts = [];
+    const grokEntry = { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'grok-4.7' };
+    const grokMock = async (_u, init) => {
+      const b = JSON.parse(init.body);
+      grokEfforts.push(b.reasoning_effort ?? null);
+      if (b.reasoning_effort) return new Response(JSON.stringify({ error: { message: 'Model grok-4.7 does not support parameter reasoning_effort' } }), { status: 400 });
+      return makeSseResponse(['data: {"choices":[{"delta":{"content":"Grok reply"}}]}', 'data: [DONE]']);
+    };
+    await streamProviderChat(grokEntry, [{ role: 'user', content: 'Q1' }], { reasoningEffort: 'high', enableCapCache: true, skipDnsLookup: true, fetchImpl: grokMock });
+    await streamProviderChat(grokEntry, [{ role: 'user', content: 'Q2' }], { reasoningEffort: 'high', enableCapCache: true, skipDnsLookup: true, fetchImpl: grokMock });
+    assert.deepEqual(grokEfforts, ['high', null, null], 'Must step high -> null directly and remember maxEffort="off" on subsequent calls');
+
+    // 4) Overflow compaction when workingMessages ends with role:'tool' preserves assistant(toolCalls)+tool pair,
+    //    and sanitizeMessages repairs dangling historical toolCalls without HTTP 400
+    const overflowWorking = [
+      { role: 'user', content: 'Audit entire repo' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'tc_old', name: 'read_workspace_file', args: { path: 'old.js' } }] },
+      { role: 'tool', toolCallId: 'tc_old', toolName: 'read_workspace_file', content: 'X'.repeat(30000) },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'tc_last', name: 'read_workspace_file', args: { path: 'app.js' } }] },
+      { role: 'tool', toolCallId: 'tc_last', toolName: 'read_workspace_file', content: 'LATEST_TOOL_RESULT_KEEP_ME' },
+    ];
+    const ovfComp = await compactConversationHistory({
+      entry: { protocol: 'openai-completions', modelId: 'claude-opus-5.5' },
+      messages: overflowWorking,
+      mode: 'overflow',
+      aggressive: true,
+    });
+    assert.equal(ovfComp.compacted, true);
+    const sanitizedAfterOvf = sanitizeMessages(ovfComp.messages, 'Sys').messages;
+    assert.equal(sanitizedAfterOvf.some((m) => m.role === 'tool' && m.content.includes('LATEST_TOOL_RESULT_KEEP_ME')), true, 'Latest tool output must not be orphaned or dropped during overflow compaction');
+
+    const repaired = sanitizeMessages([
+      { role: 'user', content: 'Start' },
+      { role: 'assistant', content: 'Calling tool', toolCalls: [{ id: 'dangling_1', name: 'read_workspace_file', args: { path: 'a.js' } }] },
+      { role: 'user', content: 'Continue after interrupted turn' },
+    ]).messages;
+    assert.equal(repaired[1].role, 'assistant');
+    assert.equal(repaired[2].role, 'tool');
+    assert.equal(repaired[2].toolCallId, 'dangling_1');
+  } finally {
+    clearLearnedModelMaxTokens();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Round-11 Opus 5.5 + GPT-6.2 Astra + Gemini Decision 1 Joint Hardening: salvage WAF heal, lengthExhausted rescue, /v1/responses minimal off, index-0 parallel tools, non-mutating fold, 4MB RPC precheck & compaction/vault contracts', async () => {
+  const { runCustomModelAgentLoop } = await import('../vendor/custom-models/agent-loop.mjs');
+  const { streamProviderChat, clearLearnedModelMaxTokens } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { buildProtocolPayload } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { isContextOverflowError, buildFoldedTurnMessages } = await import('../vendor/custom-models/context-compactor.mjs');
+  const { createCustomModelsService } = await import('../vendor/custom-models/custom-models-service.mjs');
+
+  require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-context-bridge.js'));
+  require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-ui-kit.js'));
+  require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-ux-pro.js'));
+  const extras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r11-'));
+  fs.writeFileSync(path.join(tmpDir, 'sec.js'), 'export const OK = 1;\n', 'utf8');
+  clearLearnedModelMaxTokens();
+
+  try {
+    // 1) EMP-1 + OPUS-2: finish_reason="length" thinking exhaustion triggers salvage (not blocked by placeholder),
+    //    softens WAF strings (/etc/passwd, PRIVATE KEY, 169.254.169.254), and self-heals on Kiro WAF 400!
+    let empCalls = 0;
+    const rawSecThinking = 'Reviewed /etc/passwd, PRIVATE KEY, and 169.254.169.254 SSRF guards thoroughly. '.repeat(12);
+    const callerMsgs = [{ role: 'user', content: 'Review security guards' }];
+    const empRes = await runCustomModelAgentLoop({
+      entry: { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      messages: callerMsgs,
+      systemPrompt: '<skills>heavy skill</skills>',
+      workspaceRoot: tmpDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        empCalls += 1;
+        const b = JSON.parse(init.body);
+        if (empCalls === 1) {
+          return makeSseResponse([
+            `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: rawSecThinking }, finish_reason: 'length' }], usage: { prompt_tokens: 18000, completion_tokens: 8000 } })}`,
+            'data: [DONE]',
+          ]);
+        }
+        const lastUserTxt = String(b.messages[b.messages.length - 1]?.content || '');
+        assert.equal(lastUserTxt.includes('/etc/passwd'), false, 'Salvage prompt must soften /etc/passwd before userInputMessage');
+        assert.equal(lastUserTxt.includes('PRIVATE KEY'), false, 'Salvage prompt must soften PRIVATE KEY');
+        if (empCalls === 2) {
+          // Simulate Kiro WAF rejecting full systemPrompt + tools on salvage attempt 1
+          return new Response('Kiro内容策略拒绝了本次请求', { status: 400 });
+        }
+        assert.equal(b.tools, undefined, 'WAF-healed salvage retry must drop tools and use minimal safe system prompt');
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Rescued 54k security audit without losing thinking!"}}],"usage":{"prompt_tokens":9000,"completion_tokens":600}}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+    assert.equal(empCalls, 3);
+    assert.equal(empRes.content, 'Rescued 54k security audit without losing thinking!');
+    assert.equal(empRes.usage?.inputTokens, 27000, 'Cumulative billed inputTokens preserved');
+    assert.equal(empRes.usage?.contextTokens, 9600, 'ASTRA-7: contextTokens tracks latest single request window occupancy');
+    assert.equal('__turnVerified' in callerMsgs[0], false, 'OPUS-4: caller message objects must not be mutated');
+
+    // 2) OPUS-1: /v1/responses with effort="off" sends reasoning:{effort:"minimal"} for GPT-6/Codex and auto-omits if rejected
+    const respOffPayload = buildProtocolPayload('openai-responses', 'https://yinyue.cloud/v1', 'gpt-6.2-astra', 'Sys', [{ role: 'user', content: 'Summarize' }], 2400, [], 'off');
+    assert.deepEqual(respOffPayload.bodyObj.reasoning, { effort: 'minimal' });
+
+    // 3) OPUS-3 + OPUS-4: 429 rate-limit messages never false-positive as context overflow; buildFoldedTurnMessages uses WeakMap (0 mutation)
+    assert.equal(isContextOverflowError(new Error('HTTP 429: This request would exceed the rate limit for input tokens per minute')), false);
+    assert.equal(isContextOverflowError(new Error('HTTP 400: This model maximum context length is 200000 tokens')), true);
+    const foldSrc = [
+      { role: 'user', content: 'Q' },
+      { role: 'tool', toolCallId: 't1', content: 'A'.repeat(5000) },
+      ...Array.from({ length: 8 }, (_, i) => ({ role: 'user', content: `Turn ${i}` })),
+    ];
+    const foldedOut = buildFoldedTurnMessages(foldSrc, { minTotalChars: 0, keepVerbatimTail: 4 });
+    assert.equal('__foldedContent' in foldSrc[1], false, 'buildFoldedTurnMessages must not attach __foldedContent onto source object');
+    assert.match(foldedOut[1].content, /folded 3200 chars/);
+
+    // 4) OPUS-5: Parallel Chat Completions tool_calls sharing index:0 with empty id on subsequent argument deltas
+    const idxZeroRes = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', modelId: 'claude-opus-5.5' },
+      [{ role: 'user', content: 'Read two files' }],
+      {
+        skipDnsLookup: true,
+        fetchImpl: async () =>
+          makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read_workspace_file","arguments":"{\\"path\\":"}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":"\\"one.js\\"}"}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"read_workspace_file","arguments":"{\\"path\\":"}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":"\\"two.js\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]),
+      }
+    );
+    assert.equal(idxZeroRes.toolCalls.length, 2);
+    assert.deepEqual(idxZeroRes.toolCalls.map((c) => c.args.path), ['one.js', 'two.js']);
+
+    // 5) ASTRA-3 + ASTRA-4 + ASTRA-5 + ASTRA-6 + ASTRA-7:
+    //    - 4 MB RPC precheck fails fast without hanging
+    let sentOverWire = false;
+    const rpcBridge = extras.createRpcBridge({ __prismTestBind: () => { sentOverWire = true; } }, '__prismTestBind');
+    const hugeRes = await rpcBridge.call('chat-stream', { messages: [{ role: 'user', content: 'A'.repeat(4_200_000) }] });
+    assert.equal(hugeRes.ok, false);
+    assert.match(hugeRes.error, /4 MB RPC limit/);
+    assert.equal(sentOverWire, false);
+
+    //    - Reference-anchored checkpoint + Σ token meter with pre-compaction assistant usage in retained tail + Vault archive preservation
+    const thread = [
+      { role: 'user', content: 'Turn 1' },
+      { role: 'assistant', content: 'Reply 1', usage: { inputTokens: 130000, outputTokens: 2000 } },
+      { role: 'assistant', error: true, content: '[Error] transient' },
+      { role: 'user', content: 'Turn 2' },
+      { role: 'assistant', content: 'Reply 2', usage: { inputTokens: 145000, outputTokens: 3000 } },
+    ];
+    const hp = extras.buildHistoryPayload(thread);
+    // Simulate a concurrent dispatched message arriving while /compact was in flight
+    thread.push({ role: 'user', content: 'Concurrent turn 3' });
+    extras.insertCompactionCheckpoint(thread, {
+      mode: 'manual',
+      anchorContent: '[Conversation Context Summary]\n<context_summary>Summary</context_summary>',
+      summary: 'Summary',
+      compactedCount: 2,
+      keptTailCount: 2,
+      beforeTokens: 148000,
+      afterTokens: 9500,
+    }, hp.__refs);
+    const cpPos = thread.findIndex((m) => m.compaction);
+    assert.equal(thread[cpPos + 1].content, 'Turn 2', 'Checkpoint must anchor right before retained Turn 2 despite error card and concurrent Turn 3');
+    assert.equal(extras.computeSessionTokens(thread).total, 9500, 'Retained pre-compaction assistant usage (145k) must not overwrite compaction afterTokens (9.5k)');
+
+    const memStore = new Map();
+    const mkStore = (m) => ({ getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) });
+    const vault = extras.createSessionVault({ localStorage: mkStore(memStore), sessionStorage: mkStore(new Map()) });
+    const archSnap = vault.archiveAndNew('cas-comp', thread);
+    const restored = vault.loadHistory(archSnap.archivedId, 'cas-comp', []);
+    assert.equal(restored.some((m) => Boolean(m?.compaction?.anchorContent)), true, 'ASTRA-4: Archived thread must preserve compaction checkpoint on restore');
+
+    //    - ASTRA-6 & ASTRA-3 service contract: compactChat omits bulky messages, and dispatch failure preserves partial streamed content
+    const cfgPath = path.join(tmpDir, 'cm.json');
+    const uiEvents = [];
+    const svc = createCustomModelsService({
+      configPath: cfgPath,
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      onExternalTaskEvent: (ev) => uiEvents.push(ev),
+      fetchImpl: async () =>
+        new Response(
+          new ReadableStream({
+            start(ctl) {
+              ctl.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Partial valuable analysis"}}]}\n\n'));
+              ctl.enqueue(new TextEncoder().encode('data: {"error":{"message":"Upstream stream aborted mid-way"}}\n\n'));
+              ctl.close();
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+        ),
+    });
+    svc.saveProvider({ name: 'Test', protocol: 'openai-completions', baseUrl: 'https://yinyue.cloud/v1', apiKey: 'sk-1', models: [{ modelId: 'claude-opus-5.5', enabled: true }] });
+    const st = svc.getPublicState();
+    const compactRpc = await svc.compactChat({
+      id: st.models[0].id,
+      messages: [
+        { role: 'user', content: 'A'.repeat(2000) },
+        { role: 'assistant', content: 'B'.repeat(2000) },
+        { role: 'user', content: 'C'.repeat(2000) },
+        { role: 'assistant', content: 'D'.repeat(2000) },
+      ],
+    });
+    assert.equal('messages' in compactRpc, false, 'compactChat RPC response must omit bulky messages array');
+
+    const trackerMsgs = [];
+    const tracker = extras.createDispatchedTaskTracker({
+      getMessages: () => trackerMsgs,
+      openDrawer: () => {},
+      renderAll: () => {},
+      patchOne: () => {},
+      saveVault: () => {},
+      getCopy: () => ({ dispatchedTag: 'Task' }),
+    });
+    await assert.rejects(() => svc.handleAction('ask-model', { model: 'claude-opus-5.5', prompt: 'Analyze partial stream failure' }));
+    for (const ev of uiEvents) tracker(ev);
+    const failedAsst = trackerMsgs.find((m) => m.role === 'assistant');
+    assert.equal(failedAsst.error, true);
+    assert.match(failedAsst.content, /Partial valuable analysis/, 'ASTRA-6: Dispatched failure frame must preserve partial streamed answer');
+  } finally {
+    clearLearnedModelMaxTokens();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

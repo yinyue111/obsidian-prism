@@ -618,3 +618,50 @@ export function mergeImportedProviders(targetProviders, incomingProviders) {
   }
   return importedCount;
 }
+
+export function buildAuthHeaders(protocol, apiKey, baseUrl = '') {
+  const headers = { Accept: 'application/json' };
+  const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (protocol === 'anthropic-messages') {
+    headers['anthropic-version'] = '2023-06-01';
+    if (key) {
+      headers['x-api-key'] = key;
+      if (baseUrl && !/api\.anthropic\.com/i.test(baseUrl)) headers.Authorization = `Bearer ${key}`;
+    }
+  } else if (protocol === 'google-gemini') {
+    if (key) headers['x-goog-api-key'] = key;
+  } else if (key) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+export function computeRetryDelayMs(resHeaders, errMsg, attemptIdx, isMockFetch, preferQuickStickySwitch = false) {
+  if (isMockFetch) return 40 * (attemptIdx + 1);
+  if (preferQuickStickySwitch && attemptIdx === 0) return 1200 + Math.floor(Math.random() * 250);
+  let headerMs = 0;
+  const raMs = resHeaders?.get?.('retry-after-ms');
+  const ra = resHeaders?.get?.('retry-after');
+  if (raMs && Number.isFinite(Number(raMs)) && Number(raMs) > 0) {
+    headerMs = Math.min(30000, Math.ceil(Number(raMs)));
+  } else if (ra) {
+    const sec = Number(ra);
+    if (Number.isFinite(sec) && sec > 0) headerMs = Math.min(30000, Math.ceil(sec * 1000));
+    else {
+      const parsedTs = Date.parse(ra);
+      if (Number.isFinite(parsedTs) && parsedTs > Date.now()) headerMs = Math.min(30000, parsedTs - Date.now() + 250);
+    }
+  }
+  let cooldownMs = 0;
+  const txt = String(errMsg || '');
+  const tsMatch = /最早\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2}\s+\d{1,2}:\d{2}:\d{2})\s*恢复/.exec(txt);
+  if (tsMatch) {
+    const targetMs = new Date(tsMatch[1].replace(/-/g, '/')).getTime();
+    if (Number.isFinite(targetMs) && targetMs > Date.now() && targetMs - Date.now() <= 35000) cooldownMs = targetMs - Date.now() + 450;
+  } else {
+    const secMatch = /retry (?:after|in)\s+(\d+(?:\.\d+)?)\s*s/i.exec(txt);
+    if (secMatch && Number(secMatch[1]) > 0) cooldownMs = Math.min(30000, Math.ceil(Number(secMatch[1]) * 1000) + 250);
+  }
+  const base = [1500, 3500, 7500][Math.min(attemptIdx, 2)] + Math.floor(Math.random() * 350);
+  return Math.max(800, cooldownMs || headerMs || base);
+}

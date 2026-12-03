@@ -523,30 +523,23 @@
       if (m?.compaction?.afterTokens) activeCtx = Number(m.compaction.afterTokens) || activeCtx;
       const u = m?.usage;
       if (!u) continue;
-      const mi = Number(u.inputTokens) || 0, mo = Number(u.outputTokens) || 0;
+      const mi = Number(u.inputTokens) || 0, mo = Number(u.outputTokens) || 0, ctx = Number(u.contextTokens) || mi + mo;
       inp += mi; out += mo; cached += Number(u.cachedTokens) || 0;
-      if (mi + mo > 0) activeCtx = mi + mo;
+      if (!m.__preCompact && ctx > 0) activeCtx = ctx;
     }
-    const pct = inp > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / inp) * 100))}%)` : '';
-    const shown = activeCtx || inp + out;
+    const pct = inp > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / inp) * 100))}%)` : '', shown = activeCtx || inp + out;
     return {
-      total: shown,
-      activeCtx: shown,
-      warn: shown >= 120000,
-      inp,
-      out,
-      cached,
+      total: shown, warn: shown >= 120000, inp, out, cached,
       tooltip: `Context: ${shown} · Input: ${inp}${cached > 0 ? ` · Cached: ${cached}${pct}` : ''} · Output: ${out}`,
     };
   }
 
   function buildHistoryPayload(rawMsgs) {
-    const list = Array.isArray(rawMsgs) ? rawMsgs : [];
+    const list = Array.isArray(rawMsgs) ? rawMsgs : [], out = [], refs = [];
     let cpIdx = -1;
     for (let i = list.length - 1; i >= 0; i--) {
       if (list[i]?.compaction?.anchorContent) { cpIdx = i; break; }
     }
-    const out = [];
     if (cpIdx >= 0) {
       const anch = list[cpIdx].compaction.anchorContent;
       out.push({ role: 'user', content: anch });
@@ -558,16 +551,27 @@
     for (let i = cpIdx >= 0 ? cpIdx + 1 : 0; i < list.length; i++) {
       const m = list[i];
       if (!m || m.error || m.compaction || (!m.content && !m.images?.length)) continue;
+      refs.push(m);
       out.push({ role: m.role, content: m.content, images: m.images?.map((im) => ({ mimeType: im.mimeType, data: im.data })) });
     }
+    Object.defineProperty(out, '__refs', { value: refs });
     return out;
   }
 
-  function insertCompactionCheckpoint(threadMsgs, compMeta, beforeTrailing = 0) {
+  function insertCompactionCheckpoint(threadMsgs, compMeta, sentRefs = 0) {
     if (!compMeta?.anchorContent || !Array.isArray(threadMsgs)) return null;
-    const cpMsg = { role: 'system', compaction: compMeta };
-    const keepTail = Math.max(0, (Number(compMeta.keptTailCount) || 0) + beforeTrailing);
-    const idx = Math.max(0, threadMsgs.length - keepTail);
+    const cpMsg = { role: 'system', compaction: compMeta }, keep = Math.max(0, Number(compMeta.keptTailCount) || 0);
+    let idx = -1;
+    if (Array.isArray(sentRefs) && sentRefs.length) {
+      if (keep > 0 && keep <= sentRefs.length) {
+        idx = threadMsgs.indexOf(sentRefs[sentRefs.length - keep]);
+        for (let k = sentRefs.length - keep; k < sentRefs.length; k++) if (sentRefs[k]) sentRefs[k].__preCompact = 1;
+      } else if (!keep) {
+        const li = threadMsgs.indexOf(sentRefs[sentRefs.length - 1]);
+        if (li >= 0) idx = li + 1;
+      }
+    }
+    if (idx < 0) idx = Math.max(0, threadMsgs.length - keep - (typeof sentRefs === 'number' ? sentRefs : 0));
     threadMsgs.splice(idx, 0, cpMsg);
     return cpMsg;
   }
@@ -603,7 +607,7 @@
     toastCtl?.show(isZh ? '正在压缩上下文摘要…' : 'Compacting context…', false);
     const r = await bridge.call('compact-chat', { id: active.id, messages: payloadMsgs, focusHint: (cm[1] || '').trim(), workspaceRoot });
     if (r?.ok && r.compacted) {
-      insertCompactionCheckpoint(messages, r, 0);
+      insertCompactionCheckpoint(messages, r, payloadMsgs.__refs);
       onDone?.();
       toastCtl?.show(isZh ? `已压缩前 ${r.compactedCount} 条上下文` : `Compacted ${r.compactedCount} messages`, false);
     } else toastCtl?.show(r?.error || (isZh ? '压缩未生效' : 'Compaction skipped'), true);

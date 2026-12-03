@@ -331,7 +331,7 @@
           const stpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', isZh ? '■ 停止' : '■ Stop');
           stpBtn.type = 'button';
           stpBtn.setAttribute('data-testid', 'prism-cm-cancel-dispatch-btn');
-          stpBtn.addEventListener('click', () => { stpBtn.disabled = true; callbacks.onCancelDispatch(msg); });
+          stpBtn.addEventListener('click', () => { stpBtn.disabled = true; callbacks.onCancelDispatch(msg, stpBtn); });
           rWrap.appendChild(stpBtn);
         }
         s.meta.appendChild(rWrap);

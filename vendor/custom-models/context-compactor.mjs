@@ -62,12 +62,15 @@ export function resolveModelContextWindow(entry = {}) {
 
 export function isContextOverflowError(err) {
   const msg = String(err?.message || err || '');
+  if (/rate.?limit|per\s+(?:minute|second|hour|day)|\b[TR]PM\b|quota|\b429\b|too many requests/i.test(msg)) return false;
   return /context_length_exceeded|prompt is too long|(?:input|prompt|messages?|request|context).*(?:exceed|too long|over.*limit|maximum.*length)|maximum context length|上下文.*(?:超限|过长)|内容过长/i.test(
     msg
   );
 }
 
-// Tier 1: Cache-aligned folding of older bulky tool outputs & historical images
+const _foldCache = new WeakMap();
+
+// Tier 1: Cache-aligned folding of older bulky tool outputs & historical images (0 mutation of caller objects)
 export function buildFoldedTurnMessages(workingMessages, opts = {}) {
   const keepVerbatimTail = Number(opts?.keepVerbatimTail) || 6;
   let lastImgIdx = -1;
@@ -90,11 +93,16 @@ export function buildFoldedTurnMessages(workingMessages, opts = {}) {
     if (!canFoldTools || idx === 0 || idx >= cutoff || msg?.role !== 'tool') return msg;
     const raw = String(msg.content || '');
     if (raw.length <= 3600) return msg;
-    if (!msg.__foldedContent) {
+    let foldedTxt = _foldCache.get(msg);
+    if (!foldedTxt || foldedTxt.rawLen !== raw.length) {
       const omitted = raw.length - 1800;
-      msg.__foldedContent = `${raw.slice(0, 1200)}\n...[folded ${omitted} chars from earlier step; call read_workspace_file with startLine/endLine if exact middle lines are needed]...\n${raw.slice(-600)}`;
+      foldedTxt = {
+        rawLen: raw.length,
+        text: `${raw.slice(0, 1200)}\n...[folded ${omitted} chars from earlier step; call read_workspace_file with startLine/endLine if exact middle lines are needed]...\n${raw.slice(-600)}`,
+      };
+      _foldCache.set(msg, foldedTxt);
     }
-    return { ...msg, content: msg.__foldedContent };
+    return { ...msg, content: foldedTxt.text };
   });
 }
 
@@ -109,13 +117,18 @@ function findSafeTailSplitIndex(messages, targetTailTokens, minHeadMessages = 2)
     splitIdx = i;
     if (messages.length - splitIdx >= 8) break;
   }
-  // Never split in the middle of tool results or start tail with an assistant turn without its user prompt
-  while (splitIdx < messages.length - 1) {
-    const r = String(messages[splitIdx]?.role || '').toLowerCase();
-    if (r === 'tool' || r === 'assistant') splitIdx += 1;
-    else break;
-  }
   if (splitIdx < minHeadMessages) splitIdx = minHeadMessages;
+  // Never orphan tool outputs from their parent assistant(toolCalls) turn; skip plain assistant turn if user follows
+  if (String(messages[splitIdx]?.role || '').toLowerCase() === 'tool') {
+    while (splitIdx > 1 && String(messages[splitIdx]?.role || '').toLowerCase() === 'tool') splitIdx -= 1;
+  } else {
+    while (splitIdx < messages.length - 1) {
+      const m = messages[splitIdx];
+      const r = String(m?.role || '').toLowerCase();
+      if (r === 'assistant' && !m?.toolCalls?.length) splitIdx += 1;
+      else break;
+    }
+  }
   return splitIdx;
 }
 
@@ -234,6 +247,15 @@ export function formatCompactionAnchorContent({ summary, compactedCount, beforeT
   return `[Conversation Context Summary — Earlier ${compactedCount} messages compacted (~${fmtK(beforeTokens)} → ~${fmtK(afterTokens)} tokens)]${wsLine}\n${COMPACT_SUMMARY_TAG}\n${String(summary || '').trim()}\n</context_summary>\n[Recent turns follow verbatim below. Do not repeat completed work unless asked.]`;
 }
 
+export function buildSynthesisEvidenceDigest(workingMessages = [], aggregatedReasoning = '') {
+  const parts = [];
+  const toolDigest = serializeHeadForSummarizer(workingMessages.slice(1)).slice(-28000).trim();
+  if (toolDigest) parts.push(toolDigest);
+  const notes = String(aggregatedReasoning || '').trim().slice(-32000);
+  if (notes) parts.push(`[Completed Internal Reasoning]\n${notes}`);
+  return parts.join('\n\n') || 'Synthesize based on the task prompt above.';
+}
+
 export async function compactConversationHistory({
   entry,
   messages = [],
@@ -314,7 +336,10 @@ export async function compactConversationHistory({
           skipDnsLookup,
         }
       );
-      summaryText = String(sumRes?.content || '').replace(/<\/?context_summary>/gi, '').trim();
+      summaryText = sumRes?.lengthExhausted
+        ? ''
+        : String(sumRes?.content || '').replace(/<\/?context_summary>/gi, '').trim();
+      if (summaryText.startsWith('[思考预算耗尽')) summaryText = '';
     } catch {
       usedFallback = true;
     }

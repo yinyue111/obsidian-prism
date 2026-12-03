@@ -101,11 +101,19 @@
         try { store.setItem(SESSION_STORAGE_KEY, serializeVault(4, 10, 5000)); } catch {}
       }
       try {
+        const sliceArch = (arr, msgCap, charCap) => {
+          const s = (arr || []).slice(-msgCap);
+          if (arr?.length > msgCap && !s.some((m) => m?.compaction)) {
+            const cp = [...arr.slice(0, -msgCap)].reverse().find((m) => m?.compaction);
+            if (cp && s.length) s[0] = cp;
+          }
+          return s.map((m) => sanitizeMsgForStore(m, charCap));
+        };
         const buildArchJson = (cap, msgCap, charCap) =>
           JSON.stringify(
             archives.slice(0, cap).map((a) => ({
               id: a.id, title: a.title, model: a.model || '', updatedAt: a.updatedAt,
-              messages: (a.messages || []).slice(-msgCap).map((m) => sanitizeMsgForStore(m, charCap)),
+              messages: sliceArch(a.messages, msgCap, charCap),
             }))
           );
         let archJson = buildArchJson(MAX_HISTORY_ARCHIVES, 22, 14000);
@@ -116,18 +124,11 @@
 
     const pushArchiveSnapshot = (msgs) => {
       if (!Array.isArray(msgs) || msgs.length === 0) return '';
-      const cleanMsgs = msgs.filter((m) => m && (m.content || m.reasoning || m.toolEvents?.length));
+      const cleanMsgs = msgs.filter((m) => m && (m.content || m.reasoning || m.toolEvents?.length || m.compaction));
       if (cleanMsgs.length === 0) return '';
       const title = deriveThreadTitle(cleanMsgs);
       const lastAsst = [...cleanMsgs].reverse().find((m) => m.role === 'assistant' && m.modelLabel);
       const model = lastAsst ? String(lastAsst.modelLabel).split(' · ')[0].trim() : '';
-      const top = archives[0];
-      if (top && top.title === title && top.messages.length === cleanMsgs.length) {
-        top.messages = cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000));
-        top.model = model || top.model || '';
-        top.updatedAt = Date.now();
-        return top.id;
-      }
       const id = `hist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       archives.unshift({ id, title, model, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000)) });
       if (archives.length > MAX_HISTORY_ARCHIVES) archives.length = MAX_HISTORY_ARCHIVES;
@@ -519,10 +520,15 @@
         const fn = win[bindingName] || G[bindingName];
         if (typeof fn !== 'function') return resolvePromise({ ok: false, error: 'Custom Models daemon binding offline' });
         const id = seq++, timeoutMs = opts.timeoutMs || (action === 'chat-stream' ? 1500000 : 30000), item = { resolve: resolvePromise, timer: 0, arm: null };
+        let raw;
+        try { raw = JSON.stringify({ id, action, payload }); } catch (err) { return resolvePromise({ ok: false, error: String(err?.message || err) }); }
+        if (raw.length > 1350000 && new TextEncoder().encode(raw).length > 4150000) {
+          return resolvePromise({ ok: false, error: 'Payload exceeds 4 MB RPC limit (reduce images or run /compact)' });
+        }
         item.arm = () => { if (item.timer) clearTimeout(item.timer); item.timer = setTimeout(() => { pending.delete(id); streamHandlers.delete(id); resolvePromise({ ok: false, error: 'RPC request timed out' }); }, timeoutMs); };
         if (typeof opts.onChunk === 'function') streamHandlers.set(id, opts.onChunk);
         item.arm(); pending.set(id, item);
-        try { fn(JSON.stringify({ id, action, payload })); }
+        try { fn(raw); }
         catch (err) { clearTimeout(item.timer); pending.delete(id); streamHandlers.delete(id); resolvePromise({ ok: false, error: String(err?.message || err) }); }
       });
     const dispose = () => {
@@ -537,13 +543,9 @@
   function applyWireChunkToMsg(msg, chunk) {
     if (!msg || !chunk || typeof chunk !== 'object') return;
     if (typeof chunk.content === 'string') msg.content = chunk.content;
-    else if (typeof chunk.cDelta === 'string') {
-      msg.content = (typeof chunk.cOff === 'number' && (msg.content || '').length === chunk.cOff ? msg.content || '' : (msg.content || '').slice(0, chunk.cOff || 0)) + chunk.cDelta;
-    }
+    else if (typeof chunk.cDelta === 'string') msg.content = (msg.content || '').slice(0, chunk.cOff || 0) + chunk.cDelta;
     if (typeof chunk.reasoning === 'string') msg.reasoning = chunk.reasoning;
-    else if (typeof chunk.rDelta === 'string') {
-      msg.reasoning = (typeof chunk.rOff === 'number' && (msg.reasoning || '').length === chunk.rOff ? msg.reasoning || '' : (msg.reasoning || '').slice(0, chunk.rOff || 0)) + chunk.rDelta;
-    }
+    else if (typeof chunk.rDelta === 'string') msg.reasoning = (msg.reasoning || '').slice(0, chunk.rOff || 0) + chunk.rDelta;
     if (Array.isArray(chunk.toolEvents)) { msg.toolEvents = chunk.toolEvents; msg.__toolsVer = (msg.__toolsVer || 0) + 1; }
     if (chunk.usage) msg.usage = chunk.usage;
   }

@@ -1,20 +1,12 @@
-// Obsidian Prism — Multi-Provider Protocol Adapters (OpenAI, Anthropic, Google Gemini, Ollama)
-// Supports 5-level Thinking Effort, Anthropic/Gemini thinking signatures, OpenAI max_completion_tokens,
-// multimodal vision attachments (images), and multi-turn tool calling with SSRF protection.
+// Obsidian Prism — Multi-Provider Protocol Adapters (OpenAI, Anthropic, Gemini, Ollama)
 
 import crypto from 'node:crypto';
 import { verifyOutboundUrlSafety } from '../../src/security/net-guard.mjs';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
-import { normalizeBaseUrl } from './providers-catalog.mjs';
+import { normalizeBaseUrl, buildAuthHeaders, computeRetryDelayMs } from './providers-catalog.mjs';
 import {
-  sanitizeMessages,
-  createThinkTagStreamSplitter,
-  deriveSessionCacheKey,
-  buildProtocolPayload,
-  extractChunkUsage,
-  mergeStreamUsage,
-  handleResponsesSseEvent,
-  applyNonStreamJsonPayload,
+  sanitizeMessages, createThinkTagStreamSplitter, deriveSessionCacheKey, buildProtocolPayload,
+  extractChunkUsage, mergeStreamUsage, handleResponsesSseEvent, applyNonStreamJsonPayload,
 } from './protocol-payloads.mjs';
 
 export { sanitizeMessages, createThinkTagStreamSplitter };
@@ -24,13 +16,17 @@ const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 120000;
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90000;
 const DEFAULT_MAX_TOTAL_TIMEOUT_MS = 1200000;
 const RETRYABLE_HTTP_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529]);
-const _learnedModelMaxTokens = new Map();
-const _noResponsesApiBaseUrls = new Set();
-const _confirmedResponsesApiBaseUrls = new Set();
+const _learnedModelMaxTokens = new Map(), _learnedEndpointCaps = new Map();
+const _noResponsesApiBaseUrls = new Set(), _confirmedResponsesApiBaseUrls = new Set();
+const EFFORT_RANK = { off: 0, low: 1, medium: 2, high: 3, xhigh: 4, max: 5 };
 export function clearLearnedModelMaxTokens() {
-  _learnedModelMaxTokens.clear();
-  _noResponsesApiBaseUrls.clear();
-  _confirmedResponsesApiBaseUrls.clear();
+  _learnedModelMaxTokens.clear(); _learnedEndpointCaps.clear();
+  _noResponsesApiBaseUrls.clear(); _confirmedResponsesApiBaseUrls.clear();
+}
+function saveCap(key, patch) {
+  if (!key) return;
+  if (_learnedEndpointCaps.size > 128) _learnedEndpointCaps.clear();
+  _learnedEndpointCaps.set(key, { ...(_learnedEndpointCaps.get(key) || {}), ...patch });
 }
 
 function hasOutboundProxyEnv() {
@@ -106,23 +102,6 @@ export function createStreamWatchdog({
   };
 }
 
-function buildAuthHeaders(protocol, apiKey, baseUrl = '') {
-  const headers = { Accept: 'application/json' };
-  const key = typeof apiKey === 'string' ? apiKey.trim() : '';
-  if (protocol === 'anthropic-messages') {
-    headers['anthropic-version'] = '2023-06-01';
-    if (key) {
-      headers['x-api-key'] = key;
-      if (baseUrl && !/api\.anthropic\.com/i.test(baseUrl)) headers.Authorization = `Bearer ${key}`;
-    }
-  } else if (protocol === 'google-gemini') {
-    if (key) headers['x-goog-api-key'] = key;
-  } else if (key) {
-    headers.Authorization = `Bearer ${key}`;
-  }
-  return headers;
-}
-
 function sleepWithSignal(ms, signal) {
   if (!ms || ms <= 0 || signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
@@ -139,38 +118,6 @@ function isTransientStreamError(msg = '') {
   return /without emitting any response|冷却期|rate.?limit|too many requests|overloaded|server_error|bad.?gateway|gateway.?time|service.?unavailable|temporarily|upstream.*(?:error|unavailable|reset|closed)|channel.*(?:unavailable|cooldown|busy)|ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_SOCKET|socket hang up|terminated|繁忙|限流|负载|稍后重试/i.test(
     String(msg || '')
   );
-}
-
-function computeRetryDelayMs(resHeaders, errMsg, attemptIdx, isMockFetch, preferQuickStickySwitch = false) {
-  if (isMockFetch) return 40 * (attemptIdx + 1);
-  if (preferQuickStickySwitch && attemptIdx === 0) return 1200 + Math.floor(Math.random() * 250);
-  let headerMs = 0;
-  const raMs = resHeaders?.get?.('retry-after-ms');
-  const ra = resHeaders?.get?.('retry-after');
-  if (raMs && Number.isFinite(Number(raMs)) && Number(raMs) > 0) {
-    headerMs = Math.min(30000, Math.ceil(Number(raMs)));
-  } else if (ra) {
-    const sec = Number(ra);
-    if (Number.isFinite(sec) && sec > 0) headerMs = Math.min(30000, Math.ceil(sec * 1000));
-    else {
-      const parsedTs = Date.parse(ra);
-      if (Number.isFinite(parsedTs) && parsedTs > Date.now()) headerMs = Math.min(30000, parsedTs - Date.now() + 250);
-    }
-  }
-  let cooldownMs = 0;
-  const txt = String(errMsg || '');
-  const tsMatch = /最早\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2}\s+\d{1,2}:\d{2}:\d{2})\s*恢复/.exec(txt);
-  if (tsMatch) {
-    const targetMs = new Date(tsMatch[1].replace(/-/g, '/')).getTime();
-    if (Number.isFinite(targetMs) && targetMs > Date.now() && targetMs - Date.now() <= 35000) {
-      cooldownMs = targetMs - Date.now() + 450;
-    }
-  } else {
-    const secMatch = /retry (?:after|in)\s+(\d+(?:\.\d+)?)\s*s/i.exec(txt);
-    if (secMatch && Number(secMatch[1]) > 0) cooldownMs = Math.min(30000, Math.ceil(Number(secMatch[1]) * 1000) + 250);
-  }
-  const base = [1500, 3500, 7500][Math.min(attemptIdx, 2)] + Math.floor(Math.random() * 350);
-  return Math.max(800, cooldownMs || headerMs || base);
 }
 
 async function readErrorSnippet(res) {
@@ -292,15 +239,26 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
 
   const { system, messages } = sanitizeMessages(rawMessages, opts.systemPrompt ?? entry.systemPrompt ?? '');
   const rawMaxTokens = Number(opts.maxOutputTokens ?? entry.maxOutputTokens ?? 32000) || 32000;
-  const capCacheKey = !opts.fetchImpl ? `${configuredProtocol}|${baseUrl}|${modelId}` : '';
+  const useCapCache = !opts.fetchImpl || opts.enableCapCache === true;
+  let capCacheKey = useCapCache ? `${protocol}|${baseUrl}|${modelId}` : '';
   const learnedCap = capCacheKey ? _learnedModelMaxTokens.get(capCacheKey) : 0;
+  const learnedFlags = (capCacheKey && _learnedEndpointCaps.get(capCacheKey)) || {};
   const maxTokens = learnedCap && learnedCap < rawMaxTokens ? learnedCap : rawMaxTokens;
-  const requestedEffort = opts.reasoningEffort !== undefined ? opts.reasoningEffort : entry.reasoningEffort;
+  let requestedEffort = opts.reasoningEffort !== undefined ? opts.reasoningEffort : entry.reasoningEffort;
+  if (requestedEffort && requestedEffort !== 'off' && learnedFlags.maxEffort !== undefined) {
+    const reqR = EFFORT_RANK[String(requestedEffort).toLowerCase()] ?? 0;
+    const capR = EFFORT_RANK[learnedFlags.maxEffort] ?? 5;
+    if (reqR > capR) requestedEffort = learnedFlags.maxEffort === 'off' ? null : learnedFlags.maxEffort;
+  }
 
   const baseSessionKey = typeof opts.sessionCacheKey === 'string' && opts.sessionCacheKey.trim() ? opts.sessionCacheKey.trim() : '';
   const firstBuild = buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, opts.tools, requestedEffort, {
-    toolChoice: opts.toolChoice,
-    sessionCacheKey: baseSessionKey,
+    toolChoice: opts.toolChoice, forceToolChoice: opts.forceToolChoice,
+    omitToolChoice: Boolean(opts.omitToolChoice || learnedFlags.omitToolChoice),
+    omitStreamOptions: Boolean(learnedFlags.omitStreamOptions), omitCacheControl: Boolean(learnedFlags.omitCacheControl),
+    omitPromptCacheKey: Boolean(learnedFlags.omitPromptCacheKey), forceSystemRole: Boolean(learnedFlags.forceSystemRole),
+    omitEncryptedReasoning: Boolean(learnedFlags.omitEncryptedReasoning), omitReasoningSummary: Boolean(learnedFlags.omitReasoningSummary),
+    omitOffReasoning: Boolean(learnedFlags.omitOffReasoning), sessionCacheKey: baseSessionKey,
     respectExplicitMaxTokens: Boolean(learnedCap && learnedCap < rawMaxTokens),
   });
   await verifyOutboundUrlSafety(firstBuild.endpoint, {
@@ -394,24 +352,20 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     let curEffort = requestedEffort, curMaxTokens = maxTokens;
     let maxTokensClamped = Boolean(learnedCap && learnedCap < rawMaxTokens);
     let useMaxComp = firstBuild.bodyObj.max_completion_tokens !== undefined, swappedMaxComp = false;
-    let omitToolChoice = false, omitStreamOptions = false, omitCacheControl = false, omitPromptCacheKey = false;
-    let forceSystemRole = false, omitEncryptedReasoning = false, omitReasoningSummary = false, rotatedKiroSession = false, stickySaltIdx = 0;
+    let omitToolChoice = Boolean(opts.omitToolChoice || learnedFlags.omitToolChoice);
+    let omitStreamOptions = Boolean(learnedFlags.omitStreamOptions), omitCacheControl = Boolean(learnedFlags.omitCacheControl), omitPromptCacheKey = Boolean(learnedFlags.omitPromptCacheKey);
+    let forceSystemRole = Boolean(learnedFlags.forceSystemRole), omitEncryptedReasoning = Boolean(learnedFlags.omitEncryptedReasoning), omitReasoningSummary = Boolean(learnedFlags.omitReasoningSummary);
+    let omitOffReasoning = Boolean(learnedFlags.omitOffReasoning), rotatedKiroSession = false, stickySaltIdx = 0;
     const currentSessionKey = () =>
       !baseSessionKey ? '' : stickySaltIdx === 0 ? baseSessionKey : deriveSessionCacheKey(baseSessionKey, `r${stickySaltIdx}`);
+    const markNoResp = () => { if (_noResponsesApiBaseUrls.size > 128) _noResponsesApiBaseUrls.clear(); _noResponsesApiBaseUrls.add(baseUrl); };
 
     const rebuildCurrent = () =>
       buildProtocolPayload(protocol, baseUrl, modelId, system, messages, curMaxTokens, opts.tools, curEffort, {
-        useMaxCompletionTokens: useMaxComp,
-        respectExplicitMaxTokens: maxTokensClamped,
-        toolChoice: opts.toolChoice,
-        omitToolChoice,
-        omitStreamOptions,
-        omitCacheControl,
-        omitPromptCacheKey,
-        forceSystemRole,
-        omitEncryptedReasoning,
-        omitReasoningSummary,
-        sessionCacheKey: currentSessionKey(),
+        useMaxCompletionTokens: useMaxComp, respectExplicitMaxTokens: maxTokensClamped,
+        toolChoice: opts.toolChoice, forceToolChoice: opts.forceToolChoice, omitToolChoice,
+        omitStreamOptions, omitCacheControl, omitPromptCacheKey, forceSystemRole,
+        omitEncryptedReasoning, omitReasoningSummary, omitOffReasoning, sessionCacheKey: currentSessionKey(),
       });
 
     const postOnce = async (initialBuild) => {
@@ -457,41 +411,37 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         let activeBody = curBuild.bodyObj;
 
         if (autoUpgradedToResponses && !res.ok && (res.status === 404 || res.status === 405 || res.status === 501)) {
-          _noResponsesApiBaseUrls.add(baseUrl);
-          protocol = 'openai-completions';
-          autoUpgradedToResponses = false;
-          ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
-          activeBody = curBuild.bodyObj;
+          markNoResp(); protocol = 'openai-completions'; autoUpgradedToResponses = false;
+          capCacheKey = useCapCache ? `${protocol}|${baseUrl}|${modelId}` : '';
+          ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
         }
 
         for (let retry = 0; !res.ok && (res.status === 400 || res.status === 422) && retry < 7; retry++) {
           const errTxt = await readErrorSnippet(res);
           if (autoUpgradedToResponses && !_confirmedResponsesApiBaseUrls.has(baseUrl) && /not found|unsupported.*endpoint|unknown.*url|messages.*required|field required.*messages/i.test(errTxt)) {
-            _noResponsesApiBaseUrls.add(baseUrl);
-            protocol = 'openai-completions';
-            autoUpgradedToResponses = false;
-            ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
-            activeBody = curBuild.bodyObj;
+            markNoResp(); protocol = 'openai-completions'; autoUpgradedToResponses = false;
+            capCacheKey = useCapCache ? `${protocol}|${baseUrl}|${modelId}` : '';
+            ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
             continue;
           }
           let changed = false, handledSpecificParam = false;
           if (protocol === 'openai-completions' && !omitStreamOptions && /stream_options|include_usage/i.test(errTxt)) {
-            omitStreamOptions = changed = handledSpecificParam = true;
+            omitStreamOptions = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitStreamOptions: true });
           }
           if (protocol === 'openai-responses' && !omitEncryptedReasoning && /encrypted_content|\binclude\b/i.test(errTxt)) {
-            omitEncryptedReasoning = changed = handledSpecificParam = true;
+            omitEncryptedReasoning = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitEncryptedReasoning: true });
           }
           if (protocol === 'openai-responses' && !omitReasoningSummary && /\bsummary\b/i.test(errTxt)) {
-            omitReasoningSummary = changed = handledSpecificParam = true;
+            omitReasoningSummary = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitReasoningSummary: true });
           }
           if (!omitPromptCacheKey && activeBody.prompt_cache_key && /prompt_cache_key|\buser\b.*(?:unrecognized|unsupported|extra_forbidden|unknown|invalid)|(?:unrecognized|unsupported|extra_forbidden|unknown|invalid).*\buser\b/i.test(errTxt)) {
-            omitPromptCacheKey = changed = handledSpecificParam = true;
+            omitPromptCacheKey = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitPromptCacheKey: true });
           }
           if (!omitCacheControl && /cache_control|ephemeral|content.*(?:string|text)|invalid.*content/i.test(errTxt)) {
-            omitCacheControl = changed = handledSpecificParam = true;
+            omitCacheControl = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitCacheControl: true });
           }
           if ((protocol === 'openai-completions' || protocol === 'openai-responses') && !forceSystemRole && /\bdeveloper\b|invalid.*role|role.*(?:system|user|assistant)/i.test(errTxt)) {
-            forceSystemRole = changed = handledSpecificParam = true;
+            forceSystemRole = changed = handledSpecificParam = true; saveCap(capCacheKey, { forceSystemRole: true });
           }
           const isTokenOrCtxErr =
             /max_tokens|max_completion_tokens|max_output_tokens|(?:maximum|exceed).*context.*length|context.*(?:length|window|limit).*exceed|prompt is too long|requested\s+\d+\s+tokens/i.test(errTxt);
@@ -516,8 +466,11 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
               swappedMaxComp = changed = handledSpecificParam = true;
             }
           }
-          if (!omitToolChoice && opts.toolChoice === 'none' && /tool_choice|toolConfig|functionCallingConfig|tools|工具选择/i.test(errTxt)) {
-            omitToolChoice = changed = handledSpecificParam = true;
+          if (!omitToolChoice && (opts.toolChoice || activeBody.tool_choice || activeBody.toolConfig) && /tool_choice|toolConfig|functionCallingConfig|tools|强制工具选择|工具选择/i.test(errTxt)) {
+            omitToolChoice = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitToolChoice: true });
+          }
+          if (protocol === 'openai-responses' && !omitOffReasoning && curEffort === 'off' && /minimal|reasoning|\beffort\b/i.test(errTxt)) {
+            omitOffReasoning = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitOffReasoning: true });
           }
           if (
             (!handledSpecificParam || /reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b/i.test(errTxt)) &&
@@ -526,23 +479,21 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
             curEffort &&
             curEffort !== 'off'
           ) {
-            curEffort = curEffort === 'max' ? 'xhigh' : curEffort === 'xhigh' ? 'high' : curEffort === 'high' ? 'medium' : null;
+            const paramUnsupported = /(?:does not support|not supported|unrecognized|unknown|extra_forbidden).*(?:reasoning_effort|thinking)|(?:reasoning_effort|thinking).*(?:not supported|unrecognized|unknown|extra_forbidden)/i.test(errTxt);
+            curEffort = paramUnsupported ? null : curEffort === 'max' ? 'xhigh' : curEffort === 'xhigh' ? 'high' : curEffort === 'high' ? 'medium' : curEffort === 'medium' ? 'low' : null;
             changed = true;
+            if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b/i.test(errTxt)) saveCap(capCacheKey, { maxEffort: curEffort || 'off' });
           }
           if (!changed) {
             if (!isMockFetch && baseSessionKey && !rotatedKiroSession && /内容策略|Kiro.*拒绝|content.?policy|content.?filter/i.test(errTxt)) {
-              rotatedKiroSession = true;
-              stickySaltIdx += 1;
-              ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
-              activeBody = curBuild.bodyObj;
+              rotatedKiroSession = true; stickySaltIdx += 1;
+              ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
               continue;
             }
             if (autoUpgradedToResponses && !_confirmedResponsesApiBaseUrls.has(baseUrl)) {
-              _noResponsesApiBaseUrls.add(baseUrl);
-              protocol = 'openai-completions';
-              autoUpgradedToResponses = false;
-              ({ res, build: curBuild } = await postOnce(rebuildCurrent()));
-              activeBody = curBuild.bodyObj;
+              protocol = 'openai-completions'; autoUpgradedToResponses = false;
+              capCacheKey = useCapCache ? `${protocol}|${baseUrl}|${modelId}` : '';
+              ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
               continue;
             }
             throw new Error(`HTTP ${res.status}: ${errTxt}`);
@@ -595,6 +546,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           splitter.end();
         } else {
           let gemCallCounter = 0;
+          const activeSlotByIdx = new Map();
           await consumeLineStream(res.body, (line) => {
             const trimmed = line.trim();
             if (!trimmed || !trimmed.startsWith('data:')) return;
@@ -653,11 +605,12 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
               if (Array.isArray(delta.tool_calls)) {
                 for (const tcItem of delta.tool_calls) {
                   const rawIdx = tcItem.index ?? 0, rawId = String(tcItem.call_id || tcItem.id || ''), fnName = tcItem.function?.name || '';
-                  let slotKey = `oai-${rawIdx}`;
-                  const existing = toolCallAccum.get(slotKey);
-                  if (existing && existing.name && fnName && existing.id && rawId && existing.id !== rawId && !(existing.id.startsWith('fc_') && rawId.startsWith('call_')) && !(existing.id.startsWith('call_') && rawId.startsWith('fc_'))) {
+                  let slotKey = rawId ? `oai-${rawIdx}` : activeSlotByIdx.get(rawIdx) || `oai-${rawIdx}`;
+                  const existing = rawId ? toolCallAccum.get(slotKey) : null;
+                  if (existing && existing.name && fnName && existing.id && existing.id !== rawId && !(existing.id.startsWith('fc_') && rawId.startsWith('call_')) && !(existing.id.startsWith('call_') && rawId.startsWith('fc_'))) {
                     slotKey = `oai-${rawIdx}-${rawId}`;
                   }
+                  if (rawId) activeSlotByIdx.set(rawIdx, slotKey);
                   pushToolCallPart(slotKey, { id: rawId, name: fnName, argsChunk: tcItem.function?.arguments || '' });
                 }
               }
@@ -743,17 +696,10 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     }
 
     return {
-      ok: true,
-      content: fullContent,
-      reasoning: fullReasoning,
-      toolCalls,
-      thinkingBlocks,
-      finishReason,
+      ok: true, content: fullContent, reasoning: fullReasoning, toolCalls, thinkingBlocks, finishReason,
       truncated: Boolean((!isJsonNonStream && !sawTerminal) || truncatedByLength),
-      latencyMs: Math.max(1, Date.now() - t0),
-      usage: streamUsage || undefined,
-      modelId,
-      protocol,
+      ...(truncatedByLength ? { lengthExhausted: true } : {}),
+      latencyMs: Math.max(1, Date.now() - t0), usage: streamUsage || undefined, modelId, protocol,
     };
   } finally {
     tc.cleanup();

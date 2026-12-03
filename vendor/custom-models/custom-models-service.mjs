@@ -712,8 +712,8 @@ export class CustomModelsService {
     const entry = modelIdKey ? flat.find((m) => m.id === modelIdKey) : flat.find((m) => m.enabled);
     if (!entry) throw new Error('No enabled custom model configured');
     const ws = this.resolveWorkspace({ explicitWorkspace: input.workspaceRoot || '', candidateWorkspace: input.candidateWorkspace || '', cascadeId: input.cascadeId || '', windowTitle: input.windowTitle || '' });
-    const comp = await compactConversationHistory({ entry, messages: Array.isArray(input.messages) ? input.messages : [], mode: 'manual', focusHint: input.focusHint || '', workspaceRoot: ws.workspaceRoot, fetchImpl: this._fetchImpl, dnsLookup: this._dnsLookup, skipDnsLookup: this._skipDnsLookup });
-    return { ok: true, ...comp };
+    const { messages: _omitted, ...compMeta } = await compactConversationHistory({ entry, messages: Array.isArray(input.messages) ? input.messages : [], mode: 'manual', focusHint: input.focusHint || '', workspaceRoot: ws.workspaceRoot, fetchImpl: this._fetchImpl, dnsLookup: this._dnsLookup, skipDnsLookup: this._skipDnsLookup });
+    return { ok: true, ...compMeta };
   }
 
   cancelStream(input = {}) {

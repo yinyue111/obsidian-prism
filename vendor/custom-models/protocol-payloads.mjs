@@ -89,19 +89,42 @@ export function sanitizeMessages(messages, systemPrompt = '') {
     if (images) entry.images = images;
     normalized.push(entry);
   }
-  while (normalized.length > 0 && normalized[0].role !== 'user' && normalized[0].role !== 'system') {
-    if (normalized[0].role === 'assistant' && normalized[0].toolCalls) {
-      const dropIds = new Set(normalized[0].toolCalls.map((tc) => String(tc?.id || '')).filter(Boolean));
-      normalized.shift();
-      while (normalized.length > 0 && normalized[0].role === 'tool' && dropIds.has(normalized[0].toolCallId)) {
-        normalized.shift();
+  const paired = [];
+  for (let i = 0; i < normalized.length; i += 1) {
+    const m = normalized[i];
+    if (m.role === 'tool') continue;
+    paired.push(m);
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      const answered = new Set();
+      let j = i + 1;
+      while (j < normalized.length && normalized[j].role === 'tool') {
+        const tm = normalized[j];
+        if (m.toolCalls.some((tc) => String(tc?.id || '') === tm.toolCallId) && !answered.has(tm.toolCallId)) {
+          paired.push(tm);
+          answered.add(tm.toolCallId);
+        }
+        j += 1;
       }
+      for (const tc of m.toolCalls) {
+        const id = String(tc?.id || '');
+        if (id && !answered.has(id)) {
+          paired.push({ role: 'tool', toolCallId: id, toolName: String(tc?.name || 'tool'), content: '[Tool result unavailable]' });
+        }
+      }
+      i = j - 1;
+    }
+  }
+  while (paired.length > 0 && paired[0].role !== 'user' && paired[0].role !== 'system') {
+    if (paired[0].role === 'assistant' && paired[0].toolCalls) {
+      const dropIds = new Set(paired[0].toolCalls.map((tc) => String(tc?.id || '')).filter(Boolean));
+      paired.shift();
+      while (paired.length > 0 && paired[0].role === 'tool' && dropIds.has(paired[0].toolCallId)) paired.shift();
       continue;
     }
-    normalized.shift();
+    paired.shift();
   }
-  if (normalized.length === 0) throw new Error('At least one non-empty message is required');
-  return { system: sys, messages: normalized };
+  if (paired.length === 0) throw new Error('At least one non-empty message is required');
+  return { system: sys, messages: paired };
 }
 
 export function createThinkTagStreamSplitter(onDelta) {
@@ -148,6 +171,14 @@ export function deriveSessionCacheKey(modelKey = '', scopeKey = '') {
 export function buildProtocolPayload(protocol, baseUrl, modelId, system, messages, maxTokens, tools, effort, opts = {}) {
   const hasTools = Array.isArray(tools) && tools.length > 0;
   const disableToolUse = opts.toolChoice === 'none';
+  const isOfficialEndpoint =
+    protocol === 'anthropic-messages'
+      ? /api\.anthropic\.com/i.test(baseUrl)
+      : protocol === 'google-gemini'
+      ? /generativelanguage\.googleapis\.com/i.test(baseUrl)
+      : /api\.openai\.com/i.test(baseUrl);
+  // Third-party relays (Kiro, Sub2API, NewAPI, Codex OAuth, DeepSeek) reject forced tool_choice='none' with HTTP 400; omit proactively unless forced.
+  const allowForcedToolChoiceNone = !opts.omitToolChoice && (opts.forceToolChoice === true || isOfficialEndpoint);
   const normEffort = effort ? normalizeReasoningEffort(effort, 'off') : null;
 
   if (protocol === 'anthropic-messages') {
@@ -212,7 +243,7 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
     if (chatMsgs.length === 0) chatMsgs.push({ role: 'user', content: sysParts.join('\n') || 'Hello' });
     // Anthropic rejects enabling thinking on a tool continuation if an earlier assistant tool_use lacked a signed thinking block or when tool_choice is none
     const rawThinkBudget =
-      !disableToolUse && !hasUnsignedToolTurn && normEffort && normEffort !== 'off'
+      !(disableToolUse && allowForcedToolChoiceNone) && !hasUnsignedToolTurn && normEffort && normEffort !== 'off'
         ? ANTHROPIC_THINK_BUDGETS[normEffort]
         : 0;
     const thinkBudget =
@@ -243,7 +274,7 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
         if (enableToolCache && idx === tools.length - 1) item.cache_control = { type: 'ephemeral' };
         return item;
       });
-      if (disableToolUse && !opts.omitToolChoice) {
+      if (disableToolUse && allowForcedToolChoiceNone) {
         bodyObj.tool_choice = { type: 'none' };
       }
     }
@@ -328,9 +359,7 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
         return o;
       };
       bodyObj.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: stripMeta(t.parameters) })) }];
-      if (disableToolUse && !opts.omitToolChoice) {
-        bodyObj.toolConfig = { functionCallingConfig: { mode: 'NONE' } };
-      }
+      if (disableToolUse && allowForcedToolChoiceNone) bodyObj.toolConfig = { functionCallingConfig: { mode: 'NONE' } };
     }
     return { endpoint: `${baseUrl}/models/${cleanModel}:streamGenerateContent?alt=sse`, bodyObj };
   }
@@ -423,32 +452,17 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
       if (normEffort === 'max') effRespMaxTokens = Math.max(maxTokens, 32000);
       else if (normEffort === 'xhigh') effRespMaxTokens = Math.max(maxTokens, 28672);
     }
-    const bodyObj = {
-      model: modelId,
-      input: respInput,
-      stream: true,
-      store: false,
-      max_output_tokens: effRespMaxTokens,
-    };
-    if (opts.sessionCacheKey && !opts.omitPromptCacheKey) {
-      bodyObj.prompt_cache_key = opts.sessionCacheKey;
-    }
+    const bodyObj = { model: modelId, input: respInput, stream: true, store: false, max_output_tokens: effRespMaxTokens };
+    if (opts.sessionCacheKey && !opts.omitPromptCacheKey) bodyObj.prompt_cache_key = opts.sessionCacheKey;
     if (normEffort && normEffort !== 'off') {
       bodyObj.reasoning = opts.omitReasoningSummary ? { effort: normEffort } : { effort: normEffort, summary: 'auto' };
-      if (!opts.omitEncryptedReasoning) {
-        bodyObj.include = ['reasoning.encrypted_content'];
-      }
+      if (!opts.omitEncryptedReasoning) bodyObj.include = ['reasoning.encrypted_content'];
+    } else if (normEffort === 'off' && !opts.omitOffReasoning && /^(?:o[134](?:$|[-_])|gpt-[56]|codex)/i.test(modelId)) {
+      bodyObj.reasoning = { effort: 'minimal' };
     }
     if (hasTools && (!disableToolUse || hasHistoryToolCalls)) {
-      bodyObj.tools = tools.map((t) => ({
-        type: 'function',
-        name: t.name,
-        description: t.description,
-        parameters: t.parameters,
-      }));
-      if (disableToolUse && !opts.omitToolChoice) {
-        bodyObj.tool_choice = 'none';
-      }
+      bodyObj.tools = tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
+      if (disableToolUse && allowForcedToolChoiceNone) bodyObj.tool_choice = 'none';
     }
     return { endpoint: `${baseUrl}/responses`, bodyObj };
   }
@@ -524,14 +538,10 @@ export function buildProtocolPayload(protocol, baseUrl, modelId, system, message
     if (!isOfficialOpenAiReasoning) bodyObj.user = opts.sessionCacheKey;
   }
 
-  if (normEffort && normEffort !== 'off') {
-    bodyObj.reasoning_effort = normEffort;
-  }
+  if (normEffort && normEffort !== 'off') bodyObj.reasoning_effort = normEffort;
   if (hasTools && (!disableToolUse || hasHistoryToolCalls)) {
     bodyObj.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
-    if (disableToolUse && !opts.omitToolChoice) {
-      bodyObj.tool_choice = 'none';
-    }
+    if (disableToolUse && allowForcedToolChoiceNone) bodyObj.tool_choice = 'none';
   }
   return { endpoint: `${baseUrl}/chat/completions`, bodyObj };
 }

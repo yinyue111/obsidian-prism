@@ -471,7 +471,7 @@ export async function executeServiceDispatchTask(svc, input = {}) {
       rec.done = true;
       rec.status = taskAc.signal.aborted ? 'cancelled' : 'failed';
       rec.error = msg;
-      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: true, content: `[Error] ${msg}` });
+      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: msg });
       notifyTaskWaiters(rec);
       throw err;
     }
@@ -662,7 +662,7 @@ export async function executeServiceAskModel(svc, input = {}) {
       rec.done = true;
       rec.status = taskAc.signal.aborted ? 'cancelled' : 'failed';
       rec.error = msg;
-      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: true, content: `[Error] ${msg}` });
+      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: msg });
       notifyTaskWaiters(rec);
       throw err;
     } finally {
