@@ -1488,3 +1488,232 @@ test('Copilot UX Pro (P0 + P1 + P2 #17/#18 + Lazy Modal): loose/nested lists, st
   const modalExpr = cdp.buildCustomModelsModalExpression();
   assert.ok(modalExpr.length > 2000 && modalExpr.includes('_registerModalImpl'), 'Lazy modal expression must compile non-empty and register onto settings-ui');
 });
+
+test('Kiro native /v1/messages hardening: max budget <= 50000 and fast-fail without duplicate content-policy 400 retry', async () => {
+  const { ANTHROPIC_THINK_BUDGETS, buildProtocolPayload } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { streamProviderChat, clearLearnedModelMaxTokens } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  clearLearnedModelMaxTokens();
+
+  assert.ok(ANTHROPIC_THINK_BUDGETS.max >= 32000 && ANTHROPIC_THINK_BUDGETS.max <= 50000, 'Anthropic max thinking budget must fit Kiro 50000 ceiling');
+  const built = buildProtocolPayload(
+    'anthropic-messages',
+    'https://yinyue.cloud/v1',
+    'claude-opus-5.5',
+    '',
+    [{ role: 'user', content: 'ping' }],
+    64000,
+    undefined,
+    'max'
+  );
+  assert.equal(built.endpoint, 'https://yinyue.cloud/v1/messages');
+  assert.equal(built.bodyObj.thinking?.budget_tokens, 48000);
+  assert.equal(built.bodyObj.max_tokens, 64000);
+
+  let postCount = 0;
+  await assert.rejects(
+    () =>
+      streamProviderChat(
+        {
+          protocol: 'anthropic-messages',
+          baseUrl: 'https://yinyue.cloud/v1',
+          apiKey: 'sk-test-unit',
+          modelId: 'claude-opus-5.5',
+          reasoningEffort: 'high',
+          maxOutputTokens: 64000,
+        },
+        [{ role: 'user', content: 'trigger policy check' }],
+        {
+          sessionCacheKey: 'sess-kiro-fast-fail',
+          realBackoff: true,
+          skipDnsLookup: true,
+          fetchImpl: async () => {
+            postCount += 1;
+            return { ok: false, status: 400, headers: new Headers(), text: async () => JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }) };
+          },
+        }
+      ),
+    /Kiro内容策略拒绝了本次请求/
+  );
+  assert.equal(postCount, 1, 'Content-policy HTTP 400 must fail fast without firing a duplicate identical payload');
+});
+
+test('Stream watchdog effort preservation & undici fetch failed cause unwrapping / transient retry', async () => {
+  const {
+    resolveEffortStreamTimeouts,
+    formatNetworkError,
+    isTransientStreamError,
+    streamProviderChat,
+    clearLearnedModelMaxTokens,
+  } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { runCustomModelAgentLoop } = await import('../vendor/custom-models/agent-loop.mjs');
+  clearLearnedModelMaxTokens();
+
+  // 1) Updated effort watchdog ceilings
+  assert.deepEqual(resolveEffortStreamTimeouts('max'), { firstByteMs: 360000, idleMs: 270000, maxTotalMs: 1500000 });
+  assert.deepEqual(resolveEffortStreamTimeouts('xhigh'), { firstByteMs: 360000, idleMs: 270000, maxTotalMs: 1500000 });
+  assert.deepEqual(resolveEffortStreamTimeouts('high'), { firstByteMs: 270000, idleMs: 210000, maxTotalMs: 1200000 });
+  assert.deepEqual(resolveEffortStreamTimeouts('medium'), { firstByteMs: 120000, idleMs: 90000, maxTotalMs: 1200000 });
+
+  // 2) formatNetworkError unwraps cause cleanly and redacts secrets; isTransientStreamError matches cause codes/messages
+  const undiciSocketErr = new TypeError('fetch failed', {
+    cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' },
+  });
+  assert.equal(formatNetworkError(undiciSocketErr), 'fetch failed (UND_ERR_SOCKET: other side closed)');
+  assert.equal(
+    formatNetworkError(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })),
+    'fetch failed (ECONNRESET)'
+  );
+  const redactedErrTxt = formatNetworkError(
+    new TypeError('fetch failed', { cause: new Error('proxy auth Bearer sk-live-secret-999999 failed') })
+  );
+  assert.equal(redactedErrTxt.includes('sk-live-secret-999999'), false, 'formatNetworkError must sanitize secrets in cause');
+  for (const sample of [
+    undiciSocketErr,
+    new Error('opaque drop', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }),
+    new Error('opaque drop', { cause: { code: 'UND_ERR_HEADERS_TIMEOUT' } }),
+    new Error('opaque drop', { cause: { code: 'UND_ERR_BODY_TIMEOUT' } }),
+    new Error('opaque drop', { cause: { message: 'other side closed' } }),
+    new Error('opaque drop', { cause: { code: 'ECONNRESET' } }),
+    new Error('opaque drop', { cause: { code: 'ETIMEDOUT' } }),
+    new Error('opaque drop', { cause: { code: 'EPIPE' } }),
+    new Error('opaque drop', { cause: { message: 'socket hang up' } }),
+  ]) {
+    assert.equal(isTransientStreamError(sample), true, `Expected transient match for: ${formatNetworkError(sample)}`);
+  }
+  assert.equal(isTransientStreamError(new Error('HTTP 401: Unauthorized')), false);
+
+  // 3) agent-loop read-only step downgrade (max/xhigh -> high) preserves full 360s/270s/1500s watchdog timeouts
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-watchdog-'));
+  fs.writeFileSync(path.join(tmpWs, 'demo.js'), 'export const ok = true;\n', 'utf8');
+  const origSetTimeout = globalThis.setTimeout;
+  try {
+    for (const [modelId, effort] of [
+      ['gpt-6.2-astra', 'max'],
+      ['grok-4.7-build-fast', 'xhigh'],
+    ]) {
+      let activeStep = 0;
+      let fetchCalls = 0;
+      const sentEfforts = [];
+      const delaysByStep = [[], []];
+      globalThis.setTimeout = (fn, ms, ...args) => {
+        if (typeof ms === 'number' && ms >= 60000) {
+          delaysByStep[activeStep].push(ms);
+        }
+        return origSetTimeout(fn, ms, ...args);
+      };
+      const res = await runCustomModelAgentLoop({
+        entry: {
+          protocol: 'openai-completions',
+          baseUrl: 'https://new.aiwuq.cn/v1',
+          apiKey: 'sk-test-watchdog',
+          modelId,
+          reasoningEffort: effort,
+        },
+        messages: [{ role: 'user', content: 'Read demo.js and reply' }],
+        workspaceRoot: tmpWs,
+        homeDir: tmpWs,
+        reasoningEffort: effort,
+        enableTools: true,
+        readOnlyToolsOnly: true,
+        skipDnsLookup: true,
+        onChunk: (chunk) => {
+          if ((chunk.toolEvents || []).some((e) => e.status === 'done')) activeStep = 1;
+        },
+        fetchImpl: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          sentEfforts.push(body.reasoning_effort);
+          const curCall = fetchCalls++;
+          if (curCall === 0) {
+            return makeSseResponse([
+              'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ro_1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"demo.js\\"}"}}]}}]}',
+              'data: [DONE]',
+            ]);
+          }
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"Read demo.js ok"}}]}',
+            'data: [DONE]',
+          ]);
+        },
+      });
+      globalThis.setTimeout = origSetTimeout;
+      assert.equal(res.content, 'Read demo.js ok');
+      assert.deepEqual(sentEfforts, [effort, 'high'], `${modelId} (${effort}) step 1 must still downgrade effort to high`);
+      assert.equal(delaysByStep[1][0], 360000, `${modelId} (${effort}) step 1 must keep 360s first-byte watchdog`);
+      assert.equal(delaysByStep[1][1], 1500000, `${modelId} (${effort}) step 1 must keep 1500s max-total watchdog`);
+      assert.equal(delaysByStep[1][2], 270000, `${modelId} (${effort}) step 1 must keep 270s idle-chunk watchdog`);
+      assert.equal(delaysByStep[1].includes(210000), false, `${modelId} (${effort}) step 1 must not shrink idle watchdog to 210s`);
+    }
+
+    // 4) streamProviderChat recovers from mid-stream undici fetch failed (UND_ERR_SOCKET) before content output
+    let midStreamTries = 0;
+    const recovered = await streamProviderChat(
+      { protocol: 'openai-completions', baseUrl: 'https://new.aiwuq.cn/v1', apiKey: 'sk-test-retry', modelId: 'grok-4.7-build-fast' },
+      [{ role: 'user', content: 'Say OK' }],
+      {
+        reasoningEffort: 'xhigh',
+        skipDnsLookup: true,
+        fetchImpl: async () => {
+          midStreamTries += 1;
+          if (midStreamTries === 1) {
+            const body = new ReadableStream({
+              pull(ctl) {
+                ctl.error(new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' } }));
+              },
+            });
+            return { ok: true, status: 200, headers: { get: () => 'text/event-stream' }, body };
+          }
+          return makeSseResponse(['data: {"choices":[{"delta":{"content":"Recovered OK"}}]}', 'data: [DONE]']);
+        },
+      }
+    );
+    assert.equal(midStreamTries, 2, 'Mid-stream undici fetch failed before content must retry and recover');
+    assert.equal(recovered.content, 'Recovered OK');
+
+    // 5) Exhausted mid-stream retries surface sanitized unwrapped cause instead of bare "fetch failed"
+    let exhaustedStreamTries = 0;
+    await assert.rejects(
+      () =>
+        streamProviderChat(
+          { protocol: 'openai-completions', baseUrl: 'https://new.aiwuq.cn/v1', apiKey: 'sk-test-retry', modelId: 'grok-4.7-build-fast' },
+          [{ role: 'user', content: 'Say OK' }],
+          {
+            skipDnsLookup: true,
+            fetchImpl: async () => {
+              exhaustedStreamTries += 1;
+              const body = new ReadableStream({
+                pull(ctl) {
+                  ctl.error(new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' } }));
+                },
+              });
+              return { ok: true, status: 200, headers: { get: () => 'text/event-stream' }, body };
+            },
+          }
+        ),
+      /fetch failed \(UND_ERR_SOCKET: other side closed\)/
+    );
+    assert.equal(exhaustedStreamTries, 3, 'Mid-stream fetch failed must exhaust exactly 3 stream attempts');
+
+    // 6) Exhausted POST network errors surface unwrapped cause without 4x3 retry amplification
+    let exhaustedPostTries = 0;
+    await assert.rejects(
+      () =>
+        streamProviderChat(
+          { protocol: 'openai-completions', baseUrl: 'https://new.aiwuq.cn/v1', apiKey: 'sk-test-retry', modelId: 'gpt-6.2-astra' },
+          [{ role: 'user', content: 'Say OK' }],
+          {
+            skipDnsLookup: true,
+            fetchImpl: async () => {
+              exhaustedPostTries += 1;
+              throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+            },
+          }
+        ),
+      /fetch failed \(ECONNRESET\)/
+    );
+    assert.equal(exhaustedPostTries, 4, 'POST fetch failed must exhaust exactly 4 postOnce attempts without outer stream multiplication');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    clearLearnedModelMaxTokens();
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});

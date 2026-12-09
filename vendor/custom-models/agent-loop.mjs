@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
-import { streamProviderChat } from './protocol-adapters.mjs';
+import { streamProviderChat, resolveEffortStreamTimeouts } from './protocol-adapters.mjs';
 import { deriveSessionCacheKey } from './protocol-payloads.mjs';
 import {
   buildFoldedTurnMessages,
@@ -187,6 +187,7 @@ export async function runCustomModelAgentLoop({
     deriveSessionCacheKey(entry?.id || entry?.modelId || 'model', sessionScopeKey || validWorkspace || 'default');
   const keepConstantEffort =
     entry?.protocol === 'anthropic-messages' || /(?:claude|anthropic|sonnet|opus|haiku)/i.test(String(entry?.modelId || ''));
+  const baseTimeoutEffort = reasoningEffort !== undefined ? reasoningEffort : entry?.reasoningEffort;
   const hasLargeWallBudget = Number(maxTotalTimeoutMs) >= 120000;
   const loopDeadline = Number(maxTotalTimeoutMs) > 0 ? Date.now() + Number(maxTotalTimeoutMs) : 0;
   const remainingLoopMs = () => (loopDeadline > 0 ? Math.max(1000, loopDeadline - Date.now()) : maxTotalTimeoutMs);
@@ -223,6 +224,7 @@ export async function runCustomModelAgentLoop({
         systemPrompt: effectiveSystemPrompt,
         sessionCacheKey: effectiveCacheKey,
         reasoningEffort: stepEffort,
+        timeoutEffort: baseTimeoutEffort,
         maxOutputTokens,
         maxTotalTimeoutMs: stepMaxWallMs,
         tools: activeTools.length > 0 ? activeTools : undefined,
@@ -254,7 +256,7 @@ export async function runCustomModelAgentLoop({
       const callSalvage = (msgs, sys, toolsOpt, tag) =>
         streamProviderChat(entry, msgs, {
           systemPrompt: sys, sessionCacheKey: deriveSessionCacheKey(effectiveCacheKey, tag),
-          reasoningEffort: 'off', maxOutputTokens, maxTotalTimeoutMs: stepMaxWallMs, tools: toolsOpt,
+          reasoningEffort: 'off', timeoutEffort: baseTimeoutEffort, maxOutputTokens, maxTotalTimeoutMs: stepMaxWallMs, tools: toolsOpt,
           signal, fetchImpl, dnsLookup, skipDnsLookup,
           onChunk: (partial) => {
             aggregatedContent = stepBaseContent + (partial.content || '');
@@ -284,7 +286,7 @@ export async function runCustomModelAgentLoop({
         !signal?.aborted &&
         !stepStreamedContent.trim() &&
         stepStreamedReasoning.trim().length >= 800 &&
-        /idle-chunk timed out|disconnected prematurely|incomplete SSE EOF|terminated|ECONNRESET|socket/i.test(String(stepErr?.message || ''))
+        /idle-chunk timed out|disconnected prematurely|incomplete SSE EOF|terminated|fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR_|socket/i.test(String(stepErr?.message || ''))
       ) {
         turnRes = await runThinkingSalvage(stepStreamedReasoning);
       } else if (!signal?.aborted && isContextOverflowError(stepErr) && overflowCompactCount < 2 && workingMessages.length >= 2) {
@@ -669,13 +671,17 @@ export async function runCustomModelAgentLoop({
           : rawSynthEffort;
       const synthMaxWallMs =
         loopDeadline > 0 ? (hasLargeWallBudget ? Math.max(180000, remainingLoopMs()) : remainingLoopMs()) : maxTotalTimeoutMs;
+      const synthFloor = resolveEffortStreamTimeouts(baseTimeoutEffort);
       const runSynthOnce = (effOverride) =>
         streamProviderChat(entry, synthMessages, {
           systemPrompt: effectiveSystemPrompt,
           sessionCacheKey: effectiveCacheKey,
           reasoningEffort: effOverride,
+          timeoutEffort: baseTimeoutEffort,
           maxOutputTokens,
-          ...(hasLargeWallBudget || !loopDeadline ? { firstByteTimeoutMs: 300000, idleTimeoutMs: 180000 } : {}),
+          ...(hasLargeWallBudget || !loopDeadline
+            ? { firstByteTimeoutMs: Math.max(300000, synthFloor.firstByteMs), idleTimeoutMs: Math.max(180000, synthFloor.idleMs) }
+            : {}),
           maxTotalTimeoutMs: synthMaxWallMs,
           tools: activeTools.length > 0 ? activeTools : undefined,
           toolChoice: 'none',
@@ -730,7 +736,7 @@ export async function runCustomModelAgentLoop({
             [{ role: 'user', content: `${origTask}\n\n[System Final Synthesis: Tool step cap (${toolEvents.length} calls) reached. Using your completed findings below, write the complete final response now:]\n<completed_analysis>\n${savedNotes}\n</completed_analysis>` }],
             {
               systemPrompt: sys, sessionCacheKey: deriveSessionCacheKey(effectiveCacheKey, tag),
-              reasoningEffort: 'low', maxOutputTokens, maxTotalTimeoutMs: synthMaxWallMs,
+              reasoningEffort: 'low', timeoutEffort: baseTimeoutEffort, maxOutputTokens, maxTotalTimeoutMs: synthMaxWallMs,
               signal, fetchImpl, dnsLookup, skipDnsLookup,
               onChunk: (partial) => { aggregatedContent = synthBaseContent + (partial.content || ''); notifyProgress(false); },
             }

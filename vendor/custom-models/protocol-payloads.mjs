@@ -8,7 +8,7 @@ import {
   MAX_CHAT_CONTENT_LEN,
 } from './providers-catalog.mjs';
 
-export const ANTHROPIC_THINK_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 31999, max: 56000 };
+export const ANTHROPIC_THINK_BUDGETS = { low: 2048, medium: 8192, high: 16384, xhigh: 31999, max: 48000 };
 export const GEMINI_THINK_BUDGETS = { off: 0, low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 };
 const MAX_IMAGES_PER_MESSAGE = 4;
 const MAX_IMAGE_BASE64_LEN = 3600000;

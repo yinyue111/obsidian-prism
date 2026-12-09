@@ -28,24 +28,24 @@ function saveCap(key, patch) {
   if (_learnedEndpointCaps.size > 128) _learnedEndpointCaps.clear();
   _learnedEndpointCaps.set(key, { ...(_learnedEndpointCaps.get(key) || {}), ...patch });
 }
-
-function hasOutboundProxyEnv() {
-  return Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy);
-}
+const saveMaxTok = (key, val) => {
+  if (!key) return;
+  if (_learnedModelMaxTokens.size > 128) _learnedModelMaxTokens.clear();
+  _learnedModelMaxTokens.set(key, val);
+};
+const rankEffort = (e) => EFFORT_RANK[String(e || '').trim().toLowerCase()] ?? -1;
+const guardUrl = (u, opts) =>
+  verifyOutboundUrlSafety(u, {
+    dnsLookup: opts.dnsLookup,
+    skipDnsLookup: Boolean(opts.skipDnsLookup),
+    allowUnresolvedForProxy: Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy),
+  });
 
 export function resolveEffortStreamTimeouts(effort) {
   const eff = String(effort || '').trim().toLowerCase();
-  if (eff === 'max' || eff === 'xhigh') {
-    return { firstByteMs: 300000, idleMs: 240000, maxTotalMs: 1500000 };
-  }
-  if (eff === 'high') {
-    return { firstByteMs: 210000, idleMs: 150000, maxTotalMs: DEFAULT_MAX_TOTAL_TIMEOUT_MS };
-  }
-  return {
-    firstByteMs: DEFAULT_FIRST_BYTE_TIMEOUT_MS,
-    idleMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-    maxTotalMs: DEFAULT_MAX_TOTAL_TIMEOUT_MS,
-  };
+  if (eff === 'max' || eff === 'xhigh') return { firstByteMs: 360000, idleMs: 270000, maxTotalMs: 1500000 };
+  if (eff === 'high') return { firstByteMs: 270000, idleMs: 210000, maxTotalMs: DEFAULT_MAX_TOTAL_TIMEOUT_MS };
+  return { firstByteMs: DEFAULT_FIRST_BYTE_TIMEOUT_MS, idleMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS, maxTotalMs: DEFAULT_MAX_TOTAL_TIMEOUT_MS };
 }
 
 function createTimeoutController(timeoutMs, externalSignal = null) {
@@ -92,6 +92,7 @@ export function createStreamWatchdog({
   return {
     signal: ac.signal,
     touchData: () => { phase = 'streaming'; if (!ac.signal.aborted) armIdle(idleTimeoutMs, 'idle-chunk'); },
+    resetFirstByte: () => { phase = 'ttft'; if (!ac.signal.aborted) armIdle(firstByteTimeoutMs, 'first-byte'); },
     isTimedOut: () => timedOut,
     getPhase: () => phase,
     cleanup: () => {
@@ -114,10 +115,31 @@ function sleepWithSignal(ms, signal) {
   });
 }
 
-function isTransientStreamError(msg = '') {
-  return /without emitting any response|冷却期|rate.?limit|too many requests|overloaded|server_error|bad.?gateway|gateway.?time|service.?unavailable|temporarily|upstream.*(?:error|unavailable|reset|closed)|channel.*(?:unavailable|cooldown|busy)|ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_SOCKET|socket hang up|terminated|繁忙|限流|负载|稍后重试/i.test(
-    String(msg || '')
-  );
+const cleanErrTxt = (v) => sanitizeSecretText(String(v || '')).trim();
+export function formatNetworkError(err) {
+  const base = cleanErrTxt(err?.message || err) || 'Network error';
+  const parts = [];
+  const ownCode = cleanErrTxt(err?.code);
+  if (ownCode && !base.includes(ownCode)) parts.push(ownCode);
+  for (let cur = err?.cause, d = 0; cur && d < 3; d++) {
+    const t = !cur.message && Array.isArray(cur.errors) && cur.errors[0] ? cur.errors[0] : cur;
+    const code = cleanErrTxt(t?.code || cur?.code), msg = cleanErrTxt(t?.message || (typeof t === 'string' ? t : ''));
+    const detail = code && msg && msg !== code ? `${code}: ${msg}` : code || msg;
+    if (detail && !base.includes(detail) && !parts.includes(detail)) parts.push(detail);
+    cur = t?.cause;
+  }
+  return parts.length ? `${base} (${parts.join(' <- ')})` : base;
+}
+
+function wrapNetworkError(err) {
+  if (!(err instanceof Error)) return new Error(formatNetworkError(err));
+  const formatted = formatNetworkError(err);
+  return formatted === err.message ? err : new Error(formatted, { cause: err });
+}
+
+export function isTransientStreamError(errOrMsg = '') {
+  const txt = !errOrMsg ? '' : typeof errOrMsg === 'string' ? errOrMsg : formatNetworkError(errOrMsg);
+  return /without emitting any response|冷却期|rate.?limit|too many requests|overloaded|server_error|bad.?gateway|gateway.?time|service.?unavailable|temporarily|upstream.*(?:error|unavailable|reset|closed)|channel.*(?:unavailable|cooldown|busy)|fetch failed|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)|other side closed|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|terminated|繁忙|限流|负载|稍后重试/i.test(txt);
 }
 
 async function readErrorSnippet(res) {
@@ -180,11 +202,7 @@ export async function fetchProviderModels(entry, opts = {}) {
   const baseUrl = normalizeBaseUrl(entry.baseUrl, protocol);
   const endpoint = protocol === 'ollama' ? `${baseUrl}/api/tags` : `${baseUrl}/models`;
 
-  await verifyOutboundUrlSafety(endpoint, {
-    dnsLookup: opts.dnsLookup,
-    skipDnsLookup: Boolean(opts.skipDnsLookup),
-    allowUnresolvedForProxy: hasOutboundProxyEnv(),
-  });
+  await guardUrl(endpoint, opts);
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const tc = createTimeoutController(opts.timeoutMs || DEFAULT_FETCH_TIMEOUT_MS, opts.signal);
   const t0 = Date.now();
@@ -216,6 +234,8 @@ export async function fetchProviderModels(entry, opts = {}) {
     }
     const models = [...new Set(rawIds)].sort((a, b) => a.localeCompare(b));
     return { ok: true, models, count: models.length, latencyMs: Math.max(1, Date.now() - t0) };
+  } catch (err) {
+    throw tc.signal.aborted ? (tc.signal.reason || wrapNetworkError(err)) : wrapNetworkError(err);
   } finally {
     tc.cleanup();
   }
@@ -244,10 +264,10 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   const learnedCap = capCacheKey ? _learnedModelMaxTokens.get(capCacheKey) : 0;
   const learnedFlags = (capCacheKey && _learnedEndpointCaps.get(capCacheKey)) || {};
   const maxTokens = learnedCap && learnedCap < rawMaxTokens ? learnedCap : rawMaxTokens;
-  let requestedEffort = opts.reasoningEffort !== undefined ? opts.reasoningEffort : entry.reasoningEffort;
+  const rawRequestedEffort = opts.reasoningEffort !== undefined ? opts.reasoningEffort : entry.reasoningEffort;
+  let requestedEffort = rawRequestedEffort;
   if (requestedEffort && requestedEffort !== 'off' && learnedFlags.maxEffort !== undefined) {
-    const reqR = EFFORT_RANK[String(requestedEffort).toLowerCase()] ?? 0;
-    const capR = EFFORT_RANK[learnedFlags.maxEffort] ?? 5;
+    const reqR = Math.max(0, rankEffort(requestedEffort)), capR = EFFORT_RANK[learnedFlags.maxEffort] ?? 5;
     if (reqR > capR) requestedEffort = learnedFlags.maxEffort === 'off' ? null : learnedFlags.maxEffort;
   }
 
@@ -261,11 +281,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     omitOffReasoning: Boolean(learnedFlags.omitOffReasoning), sessionCacheKey: baseSessionKey,
     respectExplicitMaxTokens: Boolean(learnedCap && learnedCap < rawMaxTokens),
   });
-  await verifyOutboundUrlSafety(firstBuild.endpoint, {
-    dnsLookup: opts.dnsLookup,
-    skipDnsLookup: Boolean(opts.skipDnsLookup),
-    allowUnresolvedForProxy: hasOutboundProxyEnv(),
-  });
+  await guardUrl(firstBuild.endpoint, opts);
 
   const makeReqHeaders = (proto, sessKey) => ({
     ...buildAuthHeaders(proto, entry.apiKey, baseUrl),
@@ -278,7 +294,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
 
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const isMockFetch = Boolean(opts.fetchImpl) && !opts.realBackoff;
-  const effTimeouts = resolveEffortStreamTimeouts(requestedEffort);
+  const effTimeouts = resolveEffortStreamTimeouts(rankEffort(opts.timeoutEffort) > rankEffort(rawRequestedEffort) ? opts.timeoutEffort : rawRequestedEffort);
   const explicitTimeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
   const tc = createStreamWatchdog({
     firstByteTimeoutMs: explicitTimeoutMs || Number(opts.firstByteTimeoutMs) || effTimeouts.firstByteMs,
@@ -355,7 +371,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     let omitToolChoice = Boolean(opts.omitToolChoice || learnedFlags.omitToolChoice);
     let omitStreamOptions = Boolean(learnedFlags.omitStreamOptions), omitCacheControl = Boolean(learnedFlags.omitCacheControl), omitPromptCacheKey = Boolean(learnedFlags.omitPromptCacheKey);
     let forceSystemRole = Boolean(learnedFlags.forceSystemRole), omitEncryptedReasoning = Boolean(learnedFlags.omitEncryptedReasoning), omitReasoningSummary = Boolean(learnedFlags.omitReasoningSummary);
-    let omitOffReasoning = Boolean(learnedFlags.omitOffReasoning), rotatedKiroSession = false, stickySaltIdx = 0;
+    let omitOffReasoning = Boolean(learnedFlags.omitOffReasoning), stickySaltIdx = 0;
     const currentSessionKey = () =>
       !baseSessionKey ? '' : stickySaltIdx === 0 ? baseSessionKey : deriveSessionCacheKey(baseSessionKey, `r${stickySaltIdx}`);
     const markNoResp = () => { if (_noResponsesApiBaseUrls.size > 128) _noResponsesApiBaseUrls.clear(); _noResponsesApiBaseUrls.add(baseUrl); };
@@ -368,6 +384,8 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         omitEncryptedReasoning, omitReasoningSummary, omitOffReasoning, sessionCacheKey: currentSessionKey(),
       });
 
+    const abortOrWrap = (e) => (tc.signal.aborted ? tc.signal.reason || wrapNetworkError(e) : wrapNetworkError(e));
+    let exhaustedPostErr = null;
     const postOnce = async (initialBuild) => {
       let curBuild = initialBuild;
       for (let attempt = 0; attempt < 4; attempt++) {
@@ -389,10 +407,11 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
           if (tc.signal.aborted) throw tc.signal.reason || new Error('Request aborted');
           if (hadSticky) curBuild = rebuildCurrent();
         } catch (netErr) {
-          if (tc.signal.aborted || attempt >= 3) throw netErr;
+          if (tc.signal.aborted) throw abortOrWrap(netErr);
+          if (attempt >= 3) { exhaustedPostErr = wrapNetworkError(netErr); throw exhaustedPostErr; }
           if (baseSessionKey) stickySaltIdx += 1;
-          await sleepWithSignal(computeRetryDelayMs(null, netErr?.message, attempt, isMockFetch, Boolean(baseSessionKey)), tc.signal);
-          if (tc.signal.aborted) throw tc.signal.reason || netErr;
+          await sleepWithSignal(computeRetryDelayMs(null, formatNetworkError(netErr), attempt, isMockFetch, Boolean(baseSessionKey)), tc.signal);
+          if (tc.signal.aborted) throw abortOrWrap(netErr);
           if (baseSessionKey) curBuild = rebuildCurrent();
         }
       }
@@ -402,6 +421,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
     let isJsonNonStream = false;
     for (let streamAttempt = 0; streamAttempt < 3; streamAttempt++) {
       if (streamAttempt > 0) {
+        tc.resetFirstByte();
         fullContent = ''; fullReasoning = ''; sawTerminal = false; finishReason = ''; streamUsage = null;
         toolCallAccum.clear(); thinkingBlockAccum.clear();
         splitter = createThinkTagStreamSplitter(emitDelta);
@@ -409,40 +429,31 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       try {
         let { res, build: curBuild } = await postOnce(streamAttempt === 0 ? firstBuild : rebuildCurrent());
         let activeBody = curBuild.bodyObj;
-
-        if (autoUpgradedToResponses && !res.ok && (res.status === 404 || res.status === 405 || res.status === 501)) {
-          markNoResp(); protocol = 'openai-completions'; autoUpgradedToResponses = false;
+        const fallbackToChat = async (rememberNoResp = false) => {
+          if (rememberNoResp) markNoResp();
+          protocol = 'openai-completions'; autoUpgradedToResponses = false;
           capCacheKey = useCapCache ? `${protocol}|${baseUrl}|${modelId}` : '';
           ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
+        };
+
+        if (autoUpgradedToResponses && !res.ok && (res.status === 404 || res.status === 405 || res.status === 501)) {
+          await fallbackToChat(true);
         }
 
         for (let retry = 0; !res.ok && (res.status === 400 || res.status === 422) && retry < 7; retry++) {
           const errTxt = await readErrorSnippet(res);
           if (autoUpgradedToResponses && !_confirmedResponsesApiBaseUrls.has(baseUrl) && /not found|unsupported.*endpoint|unknown.*url|messages.*required|field required.*messages/i.test(errTxt)) {
-            markNoResp(); protocol = 'openai-completions'; autoUpgradedToResponses = false;
-            capCacheKey = useCapCache ? `${protocol}|${baseUrl}|${modelId}` : '';
-            ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
+            await fallbackToChat(true);
             continue;
           }
           let changed = false, handledSpecificParam = false;
-          if (protocol === 'openai-completions' && !omitStreamOptions && /stream_options|include_usage/i.test(errTxt)) {
-            omitStreamOptions = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitStreamOptions: true });
-          }
-          if (protocol === 'openai-responses' && !omitEncryptedReasoning && /encrypted_content|\binclude\b/i.test(errTxt)) {
-            omitEncryptedReasoning = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitEncryptedReasoning: true });
-          }
-          if (protocol === 'openai-responses' && !omitReasoningSummary && /\bsummary\b/i.test(errTxt)) {
-            omitReasoningSummary = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitReasoningSummary: true });
-          }
-          if (!omitPromptCacheKey && activeBody.prompt_cache_key && /prompt_cache_key|\buser\b.*(?:unrecognized|unsupported|extra_forbidden|unknown|invalid)|(?:unrecognized|unsupported|extra_forbidden|unknown|invalid).*\buser\b/i.test(errTxt)) {
-            omitPromptCacheKey = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitPromptCacheKey: true });
-          }
-          if (!omitCacheControl && /cache_control|ephemeral|content.*(?:string|text)|invalid.*content/i.test(errTxt)) {
-            omitCacheControl = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitCacheControl: true });
-          }
-          if ((protocol === 'openai-completions' || protocol === 'openai-responses') && !forceSystemRole && /\bdeveloper\b|invalid.*role|role.*(?:system|user|assistant)/i.test(errTxt)) {
-            forceSystemRole = changed = handledSpecificParam = true; saveCap(capCacheKey, { forceSystemRole: true });
-          }
+          const setCap = (k) => { changed = handledSpecificParam = true; saveCap(capCacheKey, { [k]: true }); return true; };
+          if (protocol === 'openai-completions' && !omitStreamOptions && /stream_options|include_usage/i.test(errTxt)) omitStreamOptions = setCap('omitStreamOptions');
+          if (protocol === 'openai-responses' && !omitEncryptedReasoning && /encrypted_content|\binclude\b/i.test(errTxt)) omitEncryptedReasoning = setCap('omitEncryptedReasoning');
+          if (protocol === 'openai-responses' && !omitReasoningSummary && /\bsummary\b/i.test(errTxt)) omitReasoningSummary = setCap('omitReasoningSummary');
+          if (!omitPromptCacheKey && activeBody.prompt_cache_key && /prompt_cache_key|\buser\b.*(?:unrecognized|unsupported|extra_forbidden|unknown|invalid)|(?:unrecognized|unsupported|extra_forbidden|unknown|invalid).*\buser\b/i.test(errTxt)) omitPromptCacheKey = setCap('omitPromptCacheKey');
+          if (!omitCacheControl && /cache_control|ephemeral|content.*(?:string|text)|invalid.*content/i.test(errTxt)) omitCacheControl = setCap('omitCacheControl');
+          if ((protocol === 'openai-completions' || protocol === 'openai-responses') && !forceSystemRole && /\bdeveloper\b|invalid.*role|role.*(?:system|user|assistant)/i.test(errTxt)) forceSystemRole = setCap('forceSystemRole');
           const isTokenOrCtxErr =
             /max_tokens|max_completion_tokens|max_output_tokens|(?:maximum|exceed).*context.*length|context.*(?:length|window|limit).*exceed|prompt is too long|requested\s+\d+\s+tokens/i.test(errTxt);
           if (isTokenOrCtxErr && (protocol === 'openai-completions' || protocol === 'openai-responses' || protocol === 'anthropic-messages')) {
@@ -456,22 +467,18 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
             } else if (!isContextWindowOverflow && rangeMatch && Number(rangeMatch[1]) >= 1024 && Number(rangeMatch[1]) < sentMax) {
               curMaxTokens = Number(rangeMatch[1]);
               maxTokensClamped = changed = handledSpecificParam = true;
-              if (capCacheKey) { if (_learnedModelMaxTokens.size > 128) _learnedModelMaxTokens.clear(); _learnedModelMaxTokens.set(capCacheKey, curMaxTokens); }
+              saveMaxTok(capCacheKey, curMaxTokens);
             } else if ((isContextWindowOverflow || /range|exceed|maximum|too large|less than|<=/i.test(errTxt)) && sentMax > 4096) {
               curMaxTokens = sentMax > 32000 ? 24576 : sentMax > 16384 ? 12288 : sentMax > 8192 ? 6144 : 4096;
               maxTokensClamped = changed = handledSpecificParam = true;
-              if (capCacheKey && !isContextWindowOverflow) { if (_learnedModelMaxTokens.size > 128) _learnedModelMaxTokens.clear(); _learnedModelMaxTokens.set(capCacheKey, curMaxTokens); }
+              if (!isContextWindowOverflow) saveMaxTok(capCacheKey, curMaxTokens);
             } else if (protocol === 'openai-completions' && !swappedMaxComp) {
               useMaxComp = !useMaxComp;
               swappedMaxComp = changed = handledSpecificParam = true;
             }
           }
-          if (!omitToolChoice && (opts.toolChoice || activeBody.tool_choice || activeBody.toolConfig) && /tool_choice|toolConfig|functionCallingConfig|tools|强制工具选择|工具选择/i.test(errTxt)) {
-            omitToolChoice = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitToolChoice: true });
-          }
-          if (protocol === 'openai-responses' && !omitOffReasoning && curEffort === 'off' && /minimal|reasoning|\beffort\b/i.test(errTxt)) {
-            omitOffReasoning = changed = handledSpecificParam = true; saveCap(capCacheKey, { omitOffReasoning: true });
-          }
+          if (!omitToolChoice && (opts.toolChoice || activeBody.tool_choice || activeBody.toolConfig) && /tool_choice|toolConfig|functionCallingConfig|tools|强制工具选择|工具选择/i.test(errTxt)) omitToolChoice = setCap('omitToolChoice');
+          if (protocol === 'openai-responses' && !omitOffReasoning && curEffort === 'off' && /minimal|reasoning|\beffort\b/i.test(errTxt)) omitOffReasoning = setCap('omitOffReasoning');
           if (
             (!handledSpecificParam || /reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b/i.test(errTxt)) &&
             !/function_declarations|additionalProperties/i.test(errTxt) &&
@@ -485,15 +492,8 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
             if (/reasoning_effort|thinking|budget_tokens|thinkingConfig|\beffort\b/i.test(errTxt)) saveCap(capCacheKey, { maxEffort: curEffort || 'off' });
           }
           if (!changed) {
-            if (!isMockFetch && baseSessionKey && !rotatedKiroSession && /内容策略|Kiro.*拒绝|content.?policy|content.?filter/i.test(errTxt)) {
-              rotatedKiroSession = true; stickySaltIdx += 1;
-              ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
-              continue;
-            }
             if (autoUpgradedToResponses && !_confirmedResponsesApiBaseUrls.has(baseUrl)) {
-              protocol = 'openai-completions'; autoUpgradedToResponses = false;
-              capCacheKey = useCapCache ? `${protocol}|${baseUrl}|${modelId}` : '';
-              ({ res, build: curBuild } = await postOnce(rebuildCurrent())); activeBody = curBuild.bodyObj;
+              await fallbackToChat(false);
               continue;
             }
             throw new Error(`HTTP ${res.status}: ${errTxt}`);
@@ -630,18 +630,19 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
       } catch (streamErr) {
         const canRetryStream =
           streamAttempt < 2 &&
+          streamErr !== exhaustedPostErr &&
           !tc.signal.aborted &&
           !tc.isTimedOut() &&
           !opts.signal?.aborted &&
           !fullContent.trim() &&
           toolCallAccum.size === 0 &&
           (!fullReasoning.trim() || (!/incomplete SSE EOF/i.test(String(streamErr?.message || '')) && fullReasoning.trim().length < 800)) &&
-          isTransientStreamError(streamErr?.message);
-        if (!canRetryStream) throw streamErr;
+          isTransientStreamError(streamErr);
+        if (!canRetryStream) throw abortOrWrap(streamErr);
         const hadSticky = Boolean(baseSessionKey);
         if (hadSticky) stickySaltIdx += 1;
-        await sleepWithSignal(computeRetryDelayMs(null, streamErr?.message, streamAttempt, isMockFetch, hadSticky && streamAttempt === 0), tc.signal);
-        if (tc.signal.aborted) throw streamErr;
+        await sleepWithSignal(computeRetryDelayMs(null, formatNetworkError(streamErr), streamAttempt, isMockFetch, hadSticky && streamAttempt === 0), tc.signal);
+        if (tc.signal.aborted) throw abortOrWrap(streamErr);
       }
     }
 
