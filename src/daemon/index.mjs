@@ -15,6 +15,7 @@ import {
   SIDEBAR_BINDING,
   WALLPAPER_BINDING,
   SUGGESTER_BINDING,
+  CUSTOM_MODELS_BINDING,
   WALLPAPER_ALLOWED_ACTIONS,
   WALLPAPER_MUTATING_ACTIONS,
   resolveStorageGuardStatePath,
@@ -108,6 +109,7 @@ export class PrismDaemon extends PrismDaemonCompatBase {
       studioWebPort = null,
       studioUiToken = null,
       suggesterService = null,
+      customModelsService = null,
       omniExecHooks = null,
       sidebarService = null,
       relaunchHooks = null,
@@ -128,6 +130,8 @@ export class PrismDaemon extends PrismDaemonCompatBase {
       storageGuardIntervalMs = 300000,
       enableStorageGuardTimer = true,
       silent = false,
+      logFile = null,
+      logPath = null,
       quotaCooldownNow = null,
       pendingRunInBgMarkerPath = '',
     } = opts;
@@ -143,8 +147,9 @@ export class PrismDaemon extends PrismDaemonCompatBase {
     const getOwnMethod = (name) =>
       Object.prototype.hasOwnProperty.call(this, name) && typeof this[name] === 'function' ? this[name].bind(this) : null;
 
+    const resolvedLogFile = logFile || logPath ? path.resolve(logFile || logPath) : path.join(this._rootDir, 'daemon.log');
     this.logger = new DaemonLogger({
-      logFile: path.join(this._rootDir, 'daemon.log'),
+      logFile: resolvedLogFile,
       silent,
       getCdp,
     });
@@ -212,6 +217,7 @@ export class PrismDaemon extends PrismDaemonCompatBase {
       thoughtService,
       wallpaperService,
       suggesterService,
+      customModelsService,
       sessionRegistry: this.sessionRegistry,
       getCdp,
       setCdp: (nextCdp) => { this._cdp = nextCdp; },
@@ -433,6 +439,7 @@ export class PrismDaemon extends PrismDaemonCompatBase {
   ensureThoughtService() { return this._s().channelOrchestrator.services.ensureThoughtService(); }
   ensureWallpaperService() { return this._s().channelOrchestrator.services.ensureWallpaperService(); }
   ensureSuggesterService() { return this._s().channelOrchestrator.services.ensureSuggesterService(); }
+  ensureCustomModelsService() { return this._s().channelOrchestrator.services.ensureCustomModelsService(); }
 
   _isSwarmI18nEnabled(cfg) { return this._s().channelOrchestrator.swarmManager.isSwarmI18nEnabled(cfg); }
   _isSwarmTargetInfo(info) { return this._s().channelOrchestrator.swarmManager.isSwarmTargetInfo(info); }
@@ -603,6 +610,9 @@ export function runDaemonCli(argv = process.argv) {
       });
   } else {
     daemon.start({ claimPid: true, watchFiles: true });
+    if (daemon._s().channelOrchestrator.isChannelEnabled('customModels')) {
+      void daemon._s().channelOrchestrator.ensureCustomModelsService().catch(() => {});
+    }
     registerDaemonShutdownSignals(daemon);
     process.on('uncaughtException', (err) => {
       daemon.log(`[!] uncaughtException: ${err?.stack || err}`);
@@ -639,6 +649,7 @@ export {
   SIDEBAR_BINDING,
   WALLPAPER_BINDING,
   SUGGESTER_BINDING,
+  CUSTOM_MODELS_BINDING,
   OmniServer,
   OMNI_BINDING,
   resolveStorageGuardStatePath,

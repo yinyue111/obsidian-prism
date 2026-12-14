@@ -163,6 +163,9 @@ test('CONFIG_SCHEMA is the single source of truth for DEFAULT_CONFIG, VALIDATORS
   assert.equal(cdp.validateConfigEntry('batterySaver', 'off'), true);
   assert.equal(cdp.validateConfigEntry('batterySaver', 'on'), true);
   assert.equal(cdp.validateConfigEntry('batterySaver', 'auto'), false);
+  assert.equal(cdp.validateConfigEntry('customModelsModule', 'on'), true);
+  assert.equal(cdp.validateConfigEntry('customModelsModule', 'off'), true);
+  assert.equal(cdp.validateConfigEntry('customModelsModule', 'auto'), false);
 
   // reconcileConfigAliases handles legacy aliases cleanly
   const reconciled = cdp.reconcileConfigAliases({
@@ -189,12 +192,13 @@ test('CONFIG_SCHEMA is the single source of truth for DEFAULT_CONFIG, VALIDATORS
   assert.equal(reconciled.prismDockPinned, true);
   assert.equal(reconciled.hiddenDockTabs, 'wallpaper,ai');
 
-  const strFalse = cdp.reconcileConfigAliases({ homeRipple: 'false', sidebarRestyle: 'FALSE', sidebar: 'FALSE', inlineDiff: false, strictInputFocus: false });
+  const strFalse = cdp.reconcileConfigAliases({ homeRipple: 'false', sidebarRestyle: 'FALSE', sidebar: 'FALSE', inlineDiff: false, strictInputFocus: false, customModelsModule: false });
   assert.equal(strFalse.homeRipple, false);
   assert.equal(strFalse.sidebarRestyle, false);
   assert.equal(strFalse.sidebar, 'off');
   assert.equal(strFalse.inlineDiff, 'off');
   assert.equal(strFalse.strictInputFocus, 'off');
+  assert.equal(strFalse.customModelsModule, 'off');
 
   const wbSpec = cdp.CHANNEL_REGISTRY.find((c) => c.id === 'workbenchEnhancer');
   assert.ok(wbSpec);
@@ -230,6 +234,7 @@ test('CHANNEL_REGISTRY contract covers all 16 delayed/on-demand channels with va
     'contextGuard',
     'composerDrafts',
     'hostPerf',
+    'customModels',
   ];
 
   const descriptors = cdp.getChannelDescriptors();
@@ -350,6 +355,9 @@ test('CHANNEL_REGISTRY contract covers all 16 delayed/on-demand channels with va
   assert.equal(cdp.findChannel('composerDrafts').build(gatedOffCfg), '');
   assert.equal(cdp.findChannel('hostPerf').shouldEnable(gatedOffCfg), false);
   assert.equal(cdp.findChannel('hostPerf').build(gatedOffCfg), '');
+  assert.equal(cdp.findChannel('customModels').shouldEnable({ ...gatedOffCfg, customModelsModule: 'off' }), false);
+  assert.equal(cdp.findChannel('customModels').build({ ...gatedOffCfg, customModelsModule: 'off' }), '');
+  assert.ok(cdp.findChannel('customModels').configKeys.includes('customModelsModule'), 'customModels channel must declare customModelsModule configKey');
 
   const offReport = cdp.getChannelBudgetReport(gatedOffCfg, { noDiskCache: true });
   assert.equal(offReport.ok, true);
@@ -596,10 +604,10 @@ test('Phase 4D: settings-panel schema aligns with schema.cjs, cdp.js prunes 8 zo
   assert.equal(rootAttrs.get('data-theme'), 'dark', 'REMOVE_EXPRESSION must NEVER delete host documentElement[data-theme]');
 });
 
-test('Native CdpClient.cs & CdpClient.swift align 100% bidirectionally with all 83 keys in src/config/schema.cjs', () => {
+test('Native CdpClient.cs & CdpClient.swift align 100% bidirectionally with all 84 keys in src/config/schema.cjs', () => {
   const schema = cdp.CONFIG_SCHEMA;
   const allSchemaKeys = Object.keys(schema).sort();
-  assert.equal(allSchemaKeys.length, 83, 'CONFIG_SCHEMA expected 83 keys');
+  assert.equal(allSchemaKeys.length, 84, 'CONFIG_SCHEMA expected 84 keys');
 
   const canonicalLangs = [...schema.language.values];
   const autoOnOff = ['auto', 'on', 'off'];
@@ -773,7 +781,7 @@ test('settings-panel PRISM_SETTINGS_SCHEMA stays 100% in sync with all non-dockO
     'userBubbleStyle', 'permissionIconTone', 'uiFontSize',
     'sidePanelVerticalTabs', 'customCss', 'uiFont', 'uiFontCustom',
     'terminalFont', 'terminalFontCustom', 'promptEnhancer', 'contextGuard',
-    'compactThreshold', 'telemetryMetrics', 'telemetrySpeedCard', 'telemetryCardOrder', 'storageGuard', 'hostPerf', 'composerDrafts', 'inlineDiff', 'strictInputFocus', 'batterySaver',
+    'compactThreshold', 'telemetryMetrics', 'telemetrySpeedCard', 'telemetryCardOrder', 'storageGuard', 'hostPerf', 'composerDrafts', 'inlineDiff', 'strictInputFocus', 'batterySaver', 'customModelsModule',
   ]);
 
   // Verify visualAccents channel tracks themeOverride for hot theme switching

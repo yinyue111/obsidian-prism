@@ -79,5 +79,6 @@
   "composerDrafts": "off",
   "inlineDiff": "on",
   "strictInputFocus": "on",
-  "batterySaver": "off"
+  "batterySaver": "off",
+  "customModelsModule": "on"
 }

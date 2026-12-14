@@ -22,6 +22,7 @@ const ALLOWED_ROOT_FILES = new Set([
   'README.en.md',
   'THIRD_PARTY_NOTICES.md',
   'config.example.json',
+  'mcp_config.json',
   'package.json',
   'plugin.json',
   // Legacy runtime modules pending Phase 2 src/ consolidation

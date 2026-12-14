@@ -467,6 +467,59 @@ export function assertNoSymlink(filePath, { expectDir = false, platform = proces
   return resolved;
 }
 
+export async function readResponseTextBounded(res, maxBytes = 2 * 1024 * 1024) {
+  const clRaw = res?.headers?.get?.('content-length') ?? res?.headers?.['content-length'];
+  const clBytes = clRaw !== null && clRaw !== undefined && clRaw !== '' ? Number(clRaw) : NaN;
+  if (Number.isFinite(clBytes) && clBytes > maxBytes) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+  }
+  if (typeof res?.body?.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let out = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const chunk = value instanceof Uint8Array ? value : Buffer.from(value);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+        }
+        out += decoder.decode(chunk, { stream: true });
+      }
+      out += decoder.decode();
+      return out;
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+  }
+  if (res?.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let out = '';
+    for await (const rawChunk of res.body) {
+      const chunk = rawChunk instanceof Uint8Array ? rawChunk : Buffer.from(rawChunk);
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        try { res.body.destroy?.(); } catch {}
+        throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+      }
+      out += decoder.decode(chunk, { stream: true });
+    }
+    out += decoder.decode();
+    return out;
+  }
+  const text = typeof res?.text === 'function' ? await res.text() : '';
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new Error(`Response exceeded ${maxBytes} bytes limit`);
+  }
+  return text;
+}
+
 export function atomicWriteFileExclusiveSync(filePath, content, mode = 0o600) {
   const resolved = assertNoSymlink(filePath);
   const dir = path.dirname(resolved);

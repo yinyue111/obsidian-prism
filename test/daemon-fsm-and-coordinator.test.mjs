@@ -199,6 +199,7 @@ function makeMinimalDaemon({
   daemon._hasInlineDiffClientFile = () => false;
   daemon._hasWallpaperClientFile = () => false;
   daemon._hasSuggesterClientFile = () => false;
+  daemon._hasCustomModelsClientFile = () => false;
   daemon._hasPeriodicPickerFile = () => false;
   daemon._hasMascotFile = () => false;
   daemon._hasHomeStudioFile = () => false;
@@ -888,6 +889,7 @@ test('Phase 4D: all 16 channel builders wrap execution in structured try/catch e
       __agPrismPromptEnhancer: trapExisting,
       __agPrismContextGuard: trapExisting,
       __agPrismComposerDrafts: trapExisting,
+      __agPrismCustomModels: trapExisting,
     };
     hostileWin.self = hostileWin;
     hostileWin.top = hostileWin;

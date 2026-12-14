@@ -33,6 +33,8 @@
     "obsidian-prism-storage-guard.json",
     "obsidian-prism-usage-rollup.json",
     "obsidian-prism-usage-rollup-cache.json",
+    "obsidian-prism-custom-models.json",
+    "obsidian-prism-cm-bridge.json",
     "module-memory.json",
     "project-partitions.json",
     "config.backup.json",

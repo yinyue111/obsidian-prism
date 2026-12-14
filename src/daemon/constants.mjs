@@ -35,6 +35,7 @@ export const PARTITIONS_BINDING = '__agPrismPartitionsCall';
 export const PARTITIONS_MAX_PAYLOAD_BYTES = 65536;
 export const PRISM_DOCK_BINDING = '__agPrismDockCall';
 export const PRISM_DOCK_MAX_PAYLOAD_BYTES = 128 * 1024;
+export const CUSTOM_MODELS_BINDING = '__agPrismCustomModelsCall';
 
 export const WALLPAPER_MAX_PAYLOAD_BYTES = 131072;
 export const WALLPAPER_ALLOWED_ACTIONS = new Set([
@@ -119,6 +120,36 @@ export const COMPOSER_DRAFTS_ALLOWED_ACTIONS = new Set([
   'drafts-upsert',
   'drafts-delete',
   'drafts-clear',
+]);
+
+export const CUSTOM_MODELS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
+  'get-state',
+  'reload',
+  'save-provider',
+  'delete-provider',
+  'add-provider-models',
+  'update-provider-model',
+  'batch-toggle-models',
+  'delete-provider-model',
+  'save-model',
+  'delete-model',
+  'toggle-model',
+  'select-active',
+  'fetch-models',
+  'test-model',
+  'resolve-workspace',
+  'list-skills',
+  'quick-files',
+  'approve-tool',
+  'undo-edit',
+  'chat-stream',
+  'compact-chat',
+  'cancel-chat',
+  'cancel-dispatched-task',
+  'export-config',
+  'import-config',
+  'ensure-modal-ui',
 ]);
 
 export const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

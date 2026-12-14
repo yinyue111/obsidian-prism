@@ -334,6 +334,7 @@ export class SessionRegistry {
         entry.suggesterSkipped = false;
         entry.projectPartitionsSkipped = false;
         entry.prismDockSkipped = false;
+        entry.customModelsSkipped = false;
         resetEntryForNewDocument(entry);
       };
 

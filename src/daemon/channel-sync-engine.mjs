@@ -2,7 +2,7 @@
 import { OMNI_BINDING } from '../../vendor/omni-viewer/omni-server.mjs';
 import {
   THOUGHT_BINDING, SIDEBAR_BINDING, INLINE_DIFF_BINDING,
-  WALLPAPER_BINDING, SUGGESTER_BINDING, PROMPT_ENHANCER_BINDING, COMPOSER_DRAFTS_BINDING, PARTITIONS_BINDING, PRISM_DOCK_BINDING,
+  WALLPAPER_BINDING, SUGGESTER_BINDING, PROMPT_ENHANCER_BINDING, COMPOSER_DRAFTS_BINDING, PARTITIONS_BINDING, PRISM_DOCK_BINDING, CUSTOM_MODELS_BINDING,
 } from './constants.mjs';
 import {
   ENTRY_FSM_STATES, ensureEntryFsm, transitionEntryState, recordEntryCh1Outcome,
@@ -32,11 +32,12 @@ const BINDING_BY_CHANNEL = Object.freeze({
   composerDrafts: { name: (cdp) => cdp?.COMPOSER_DRAFTS_BINDING || COMPOSER_DRAFTS_BINDING, addedField: 'composerDraftsBindingAdded' },
   projectPartitions: { name: (cdp) => cdp?.PARTITIONS_BINDING || PARTITIONS_BINDING, addedField: 'projectPartitionsBindingAdded' },
   prismDock: { name: (cdp) => cdp?.PRISM_DOCK_BINDING || PRISM_DOCK_BINDING, addedField: 'prismDockBindingAdded' },
+  customModels: { name: (cdp) => cdp?.CUSTOM_MODELS_BINDING || CUSTOM_MODELS_BINDING, addedField: 'customModelsBindingAdded' },
 });
-const BINDING_MANAGED_CHANNELS = Object.freeze(['thought', 'inlineDiff', 'wallpaper', 'suggester', 'promptEnhancer', 'composerDrafts', 'projectPartitions', 'prismDock']);
+const BINDING_MANAGED_CHANNELS = Object.freeze(['thought', 'inlineDiff', 'wallpaper', 'suggester', 'promptEnhancer', 'composerDrafts', 'projectPartitions', 'prismDock', 'customModels']);
 const BINDING_MANAGED_SET = new Set(BINDING_MANAGED_CHANNELS);
 const TEARDOWN_BINDING_CHANNELS = Object.freeze(['sidebar', ...BINDING_MANAGED_CHANNELS]);
-const HASH_RECONCILE_CHANNELS = new Set(['wallpaper', 'projectPartitions', 'prismDock']);
+const HASH_RECONCILE_CHANNELS = new Set(['wallpaper', 'projectPartitions', 'prismDock', 'customModels']);
 const BOOT_AFTER_CH1_YIELD_MS = 16;
 const BOOT_TIER2_STAGGER_MS = 32;
 const BOOT_TIER3_STAGGER_MS = 40;
@@ -380,6 +381,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
     else if (id === 'inlineDiff') needsEval = !probe.hasInlineDiff || !entry.inlineDiffMounted;
     else if (id === 'wallpaper') needsEval = !probe.hasWallpaper || !probe.hasWallpaperUi || hashMismatch || !entry.wallpaperMounted;
     else if (id === 'suggester') needsEval = probe.hasSuggester === false || probe.hasSuggesterUi === false || !entry.suggesterMounted;
+    else if (id === 'customModels') needsEval = probe.hasCustomModels === false || probe.hasCustomModelsUi === false || hashMismatch || !entry.customModelsMounted;
     else needsEval = !probe[f.probeHasField] || Boolean(chHash && f.probeHashField && probe[f.probeHashField] !== chHash) || (id === 'hostPerf' && Boolean(chSig && f.sigField && entry[f.sigField] !== chSig));
   }
 

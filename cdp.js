@@ -116,6 +116,7 @@ module.exports = {
   PRISM_DOCK_BINDING: schema.PRISM_DOCK_BINDING,
   PROMPT_ENHANCER_BINDING: schema.PROMPT_ENHANCER_BINDING || '__agPrismPromptEnhancerCall',
   COMPOSER_DRAFTS_BINDING: schema.COMPOSER_DRAFTS_BINDING || '__agPrismComposerDraftsRpc',
+  CUSTOM_MODELS_BINDING: schema.CUSTOM_MODELS_BINDING || '__agPrismCustomModelsCall',
   PORT_FILE: fsSafe.PORT_FILE,
   PID_FILE,
   CONFIG_FILE: configStore.CONFIG_FILE,

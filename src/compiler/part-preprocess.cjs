@@ -63,6 +63,7 @@ const SYNC_SUBDIRS = DEFAULT_SYNC_SUBDIRS;
 
 const BASE_SYNC_ROOT_FILES = Object.freeze([
   'plugin.json',
+  'mcp_config.json',
   'package.json',
   'README.md',
   'README.en.md',

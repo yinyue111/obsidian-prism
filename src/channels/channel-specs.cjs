@@ -1,4 +1,4 @@
-// 声明式多通道静态规格表（Ch2~Ch26 通道元数据唯一真相源，供 registry.cjs 装配与门禁预算校验）
+// 声明式多通道静态规格表（Ch2~Ch27 通道元数据唯一真相源，供 registry.cjs 装配与门禁预算校验）
 'use strict';
 
 const fs = require('node:fs');
@@ -68,7 +68,7 @@ const stdProbe = (hasKey, hashKey, g, extra = '') => [
   `${hashKey}: String(${gExpr(g)}?.__prismCodeHash || '')`,
 ];
 
-// 静态元数据清单（全部 26 条延迟/按需通道 Ch2~Ch26 唯一真相源）
+// 静态元数据清单（全部 27 条延迟/按需通道 Ch2~Ch27 唯一真相源）
 const CHANNEL_STATIC_SPECS = Object.freeze([
   defineSpec({
     id: 'omni', cacheFormat: 'minCode', channelNumber: 2, order: 20, tier: 'core', topLevelPack: true,
@@ -534,6 +534,33 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
     fieldOverrides: { skippedField: 'hostPerfSkipped', cdpShouldFn: 'shouldEnableHostPerf', cdpBuildFn: 'buildHostPerfChannel', cdpRemoveConst: 'HOST_PERF_REMOVE_EXPRESSION' },
     defaultShouldEnable: (cfg) => cfg?.hostPerf !== 'off' && cfg?.hostPerf !== false,
     cfgSig: (cfg) => (cfg?.hostPerf === 'off' || cfg?.hostPerf === false ? 'off' : `on:${String(cfg?.motionLevel || 'ultra')}:${String(cfg?.performanceMode || 'balanced')}`),
+  }),
+  defineSpec({
+    id: 'customModels', cacheFormat: 'clientAndUi', channelNumber: 27, order: 270, tier: 'addon', topLevelPack: true,
+    label: 'Custom Third-Party Models', configKeys: ['customModelsModule', 'language'],
+    files: [
+      'vendor/custom-models/custom-models-context-bridge.js',
+      'vendor/custom-models/custom-models-composer-extras.js',
+      'vendor/custom-models/custom-models-ui-kit.js',
+      'vendor/custom-models/custom-models-ux-pro.js',
+      'vendor/custom-models/custom-models-client.js',
+      'vendor/custom-models/custom-models-settings-ui.js',
+      'vendor/custom-models/custom-models-modal.js',
+    ],
+    mountGlobal: '__agPrismCustomModels', bindingConst: 'CUSTOM_MODELS_BINDING',
+    probeExtraKeys: ['hasCustomModelsUi'], respectSkippedByLiveCfg: true, tracksSkippedNonHost: true, budgetBytes: 112 * 1024,
+    probeLines: [
+      'hasCustomModels: Boolean(window.__agPrismCustomModels && !window.__agPrismCustomModels.getDebugState?.()?.destroyed)',
+      "hasCustomModelsUi: Boolean(typeof window.__prismMountCustomModelsUi === 'function')",
+      "customModelsCodeHash: String((window.__agPrismCustomModels || globalThis.__agPrismCustomModels)?.__prismCodeHash || '')",
+    ],
+    fieldOverrides: {
+      sigField: 'lastCustomModelsHash', scriptSigField: 'lastCustomModelsScriptHash',
+      skippedField: 'customModelsSkipped', bindingAddedField: 'customModelsBindingAdded',
+      cdpShouldFn: 'shouldEnableCustomModels', cdpBuildFn: 'buildCustomModelsExpression', cdpRemoveConst: 'CUSTOM_MODELS_REMOVE_EXPRESSION',
+    },
+    defaultShouldEnable: (cfg) => cfg?.customModelsModule !== false && cfg?.customModelsModule !== 'off',
+    cfgSig: (cfg) => (cfg?.customModelsModule === false || cfg?.customModelsModule === 'off' ? 'off' : 'on'),
   }),
 ]);
 

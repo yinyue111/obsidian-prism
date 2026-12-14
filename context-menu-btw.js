@@ -15,12 +15,12 @@
   const SIDE = SA + ',' + SB;
   const SIDE_IN = SA + ' ' + CE + ',' + SB + ' ' + CE;
   const EDIT = BOX + ',' + CE + ',input,textarea,select,[role="textbox"],.monaco-editor,.cm-editor';
-  const EXCL = EDIT + ',a[href],button,[role="button"],aside,[data-testid="conversation-row-sidebar"],[data-testid="diff-line-count"],[data-ag-diff-chip="1"],' + SIDE + ',[role="dialog"],[role="menu"],.ag-cs-ctx-menu,.ag-cs-diff-ctx-menu,.ag-omni-menu,#ag-prism-settings-sec,#ag-cs-settings-sec,.ces-set,.agy-overlay,[data-ag-zh-widget],.ag-zh-widget,#ag-zh-panel,[data-testid="host-i18n-widget"],img,video,audio,canvas,iframe,.agy-selection-pill';
+  const EXCL = EDIT + ',a[href],button,[role="button"],aside,[data-testid="conversation-row-sidebar"],[data-testid="diff-line-count"],[data-ag-diff-chip="1"],' + SIDE + ',[role="dialog"],[role="menu"],.ag-cs-ctx-menu,.ag-cs-diff-ctx-menu,.ag-omni-menu,#ag-prism-settings-sec,#ag-cs-settings-sec,.ces-set,.agy-overlay,[data-ag-zh-widget],.ag-zh-widget,#ag-zh-panel,[data-testid="host-i18n-widget"],[data-ag-prism-cm-owned="1"],img,video,audio,canvas,iframe,.agy-selection-pill';
   const SLASH = '[id^="typeahead-item-"][role="option"],[role="listbox"] [role="option"],[data-testid="slash-command-menu"] [role="option"]';
   const SEND = '[data-testid="input-send-button"],[data-testid="send-button"],' + BOX + ' button[type="submit"]';
   const PO_ID = 'ag-prism-overlay-portal';
 
-  // [copy, btw, plan, compact, learn, grill-me]
+  // [copy, btw, plan, compact, learn, grill-me, copilot]
   const ICONS = [
     'M5 5h8v9H5zM3 11V3h8',
     'M2 3h12v8H6l-3 3v-3H2zM10 3v8',
@@ -28,19 +28,20 @@
     'M3 8h10M8 2v4L6 4m2 2 2-2M8 14v-4l-2 2m2-2 2 2',
     'M8 2l1.5 4.5L14 8l-4.5 1.5L8 14l-1.5-4.5L2 8l4.5-1.5z',
     'M2 3h8v6H5l-2 2V9H2zM10 6h4v6h-1v2l-2-2H7v-1',
+    'M8 1.5l1.6 4.3 4.4 1.6-4.4 1.6L8 13.3 6.4 9 2 7.4 6.4 5.8z',
   ];
 
-  // 8 语种：[copy, copied, btwPlain, btwSel, planSel, compact, learn, grill, draftBusy, noConv, noComposer, hintSuffix]
+  // 9 语种：[copy, copied, btwPlain, btwSel, planSel, compact, learn, grill, draftBusy, noConv, noComposer, hintSuffix, copilotPlain, copilotSel]
   const I18N = {
-    'zh-CN': '复制|已复制|打开侧边会话|侧边追问选区|基于选区规划|压缩上下文|沉淀经验规则|对齐访谈|主框有草稿，请先发送或清空|请先打开会话|未找到主框|右键：原生菜单',
-    'zh-TW': '複製|已複製|開啟側邊會話|側邊追問選區|依選區規劃|壓縮上下文|沉澱經驗規則|對齊訪談|主框有草稿，請先送出或清空|請先開啟會話|找不到主框|右鍵：原生選單',
-    en: 'Copy|Copied|Open side chat|Ask /btw on selection|Plan selection|Compact context|Capture learnings|Grill-me alignment|Draft in composer; send or clear first|Open a conversation first|Composer not found|Right-click: native',
-    ja: 'コピー|コピー済|サイド会話を開く|選択をサイド質問|選択から計画|コンテキスト圧縮|学び・ルール保存|対話アライメント|下書きあり。先に送信か消去を|先に会話を開いてください|入力欄が見つかりません|右クリック：標準',
-    ko: '복사|복사됨|사이드 채팅 열기|선택 영역 /btw 질문|선택 영역 계획|컨텍스트 압축|학습 규칙 저장|인터뷰 정렬|입력창에 초안이 있습니다. 먼저 전송하거나 비우세요|먼저 대화를 여세요|입력창을 찾을 수 없습니다|우클릭: 기본 메뉴',
-    es: 'Copiar|Copiado|Abrir chat lateral|Preguntar /btw sobre selección|Planificar selección|Compactar contexto|Guardar aprendizajes|Alineación grill-me|Hay un borrador; envía o limpia primero|Abre una conversación primero|No se encontró el editor|Clic derecho: menú nativo',
-    fr: 'Copier|Copié|Ouvrir le chat latéral|Demander /btw sur la sélection|Planifier la sélection|Compacter le contexte|Enregistrer les acquis|Alignement grill-me|Brouillon en cours ; envoyez ou effacez d’abord|Ouvrez d’abord une conversation|Zone de saisie introuvable|Clic droit : menu natif',
-    de: 'Kopieren|Kopiert|Seitenchat öffnen|/btw zur Auswahl fragen|Auswahl planen|Kontext komprimieren|Erkenntnisse speichern|Grill-me-Abgleich|Entwurf vorhanden; zuerst senden oder leeren|Bitte zuerst ein Gespräch öffnen|Eingabefeld nicht gefunden|Rechtsklick: Nativ',
-    tr: 'Kopyala|Kopyalandı|Yan sohbeti aç|Seçim için /btw sor|Seçimi planla|Bağlamı sıkıştır|Öğrenimleri kaydet|Grill-me hizalaması|Taslak var; önce gönderin veya temizleyin|Önce bir sohbet açın|Giriş kutusu bulunamadı|Sağ tık: yerel',
+    'zh-CN': '复制|已复制|打开侧边会话|侧边追问选区|基于选区规划|压缩上下文|沉淀经验规则|对齐访谈|主框有草稿，请先发送或清空|请先打开会话|未找到主框|右键：原生菜单|打开外挂副驾驶|发给副驾驶追问',
+    'zh-TW': '複製|已複製|開啟側邊會話|側邊追問選區|依選區規劃|壓縮上下文|沉澱經驗規則|對齊訪談|主框有草稿，請先送出或清空|請先開啟會話|找不到主框|右鍵：原生選單|開啟外掛副駕駛|送交副駕駛追問',
+    en: 'Copy|Copied|Open side chat|Ask /btw on selection|Plan selection|Compact context|Capture learnings|Grill-me alignment|Draft in composer; send or clear first|Open a conversation first|Composer not found|Right-click: native|Open Copilot drawer|Ask Copilot on selection',
+    ja: 'コピー|コピー済|サイド会話を開く|選択をサイド質問|選択から計画|コンテキスト圧縮|学び・ルール保存|対話アライメント|下書きあり。先に送信か消去を|先に会話を開いてください|入力欄が見つかりません|右クリック：標準|外部Copilotを開く|選択をCopilotに質問',
+    ko: '복사|복사됨|사이드 채팅 열기|선택 영역 /btw 질문|선택 영역 계획|컨텍스트 압축|학습 규칙 저장|인터뷰 정렬|입력창에 초안이 있습니다. 먼저 전송하거나 비우세요|먼저 대화를 여세요|입력창을 찾을 수 없습니다|우클릭: 기본 메뉴|Copilot 열기|선택 영역 Copilot 질문',
+    es: 'Copiar|Copiado|Abrir chat lateral|Preguntar /btw sobre selección|Planificar selección|Compactar contexto|Guardar aprendizajes|Alineación grill-me|Hay un borrador; envía o limpia primero|Abre una conversación primero|No se encontró el editor|Clic derecho: menú nativo|Abrir Copilot|Preguntar a Copilot',
+    fr: 'Copier|Copié|Ouvrir le chat latéral|Demander /btw sur la sélection|Planifier la sélection|Compacter le contexte|Enregistrer les acquis|Alignement grill-me|Brouillon en cours ; envoyez ou effacez d’abord|Ouvrez d’abord une conversation|Zone de saisie introuvable|Clic droit : menu nativo|Ouvrir Copilot|Demander à Copilot',
+    de: 'Kopieren|Kopiert|Seitenchat öffnen|/btw zur Auswahl fragen|Auswahl planen|Kontext komprimieren|Erkenntnisse speichern|Grill-me-Abgleich|Entwurf vorhanden; zuerst senden oder leeren|Bitte zuerst ein Gespräch öffnen|Eingabefeld nicht gefunden|Rechtsklick: Nativ|Copilot öffnen|Copilot zur Auswahl fragen',
+    tr: 'Kopyala|Kopyalandı|Yan sohbeti aç|Seçim için /btw sor|Seçimi planla|Bağlamı sıkıştır|Öğrenimleri kaydet|Grill-me hizalaması|Taslak var; önce gönderin veya temizleyin|Önce bir sohbet açın|Giriş kutusu bulunamadı|Sağ tık: yerel|Copilot aç|Seçimi Copilot’a sor',
   };
   for (const k in I18N) I18N[k] = I18N[k].split('|');
 
@@ -104,6 +105,7 @@
     let toastEl = null;
     let toastTid = null;
     let curSel = '';
+    let curRawSel = '';
     let items = [];
     let activeIdx = -1;
     let lastPos = null;
@@ -383,8 +385,14 @@
 
     const runAction = (id) => {
       const sel = curSel;
+      const rawSel = curRawSel;
       close();
-      const r = safe(() => (id === 'copy' ? copySelection(sel) : id === 'btw' ? triggerBtw(sel) : triggerSlashCommand('/' + id, id === 'compact' ? '' : sel)));
+      const r = safe(() => (
+        id === 'copy' ? copySelection(sel)
+        : id === 'btw' ? triggerBtw(sel)
+        : id === 'copilot' ? W.__agPrismCustomModels?.openWithContext?.({ quote: rawSel })
+        : triggerSlashCommand('/' + id, id === 'compact' ? '' : sel)
+      ));
       if (typeof r?.catch === 'function') r.catch(() => {});
       return r;
     };
@@ -422,6 +430,7 @@
       items = [];
       activeIdx = -1;
       curSel = '';
+      curRawSel = '';
       lastPos = null;
       rawPos = null;
     };
@@ -432,11 +441,13 @@
       emitCtxOpen();
       if (opts.lang) lang = opts.lang === 'auto' ? autoLang('en') : rLang(opts.lang);
       const s = getSel();
-      const autoSel = !s || s.isCollapsed === true || toEl(s.anchorNode)?.closest?.(EDIT) ? '' : clip(s.toString?.());
+      const rawAuto = !s || s.isCollapsed === true || toEl(s.anchorNode)?.closest?.(EDIT) ? '' : String(s.toString?.() ?? '');
+      const autoSel = clip(rawAuto);
       const sel = opts.selectedText !== undefined ? clip(opts.selectedText) : autoSel;
       const hasSel = !!sel;
       const p = P();
       curSel = sel;
+      curRawSel = opts.selectedText !== undefined ? String(opts.selectedText ?? '') : rawAuto;
       rawPos = [x, y];
       const mkS = (t) => (doc.createElementNS ? doc.createElementNS(NS, t) : mk(t));
       const el = sa(noTr(mk('div')), { class: 'ag-cs-ctx-menu', role: 'menu', tabindex: '-1', 'data-ag-cs-ctx-mode': hasSel ? 'selection' : 'plain', 'data-ag-cs-ctx-lang': lang });
@@ -447,9 +458,11 @@
         el.appendChild(sa(mk('p', '“' + (f.length > 46 ? f.slice(0, 45) + '…' : f) + '”'), { 'data-ctx-quote': '1' }));
       }
 
+      const hasCm = typeof W.__agPrismCustomModels?.openWithContext === 'function';
       const spec = [
         ...(hasSel ? [['copy', 0, 0], 0] : []),
         ['btw', hasSel ? 3 : 2, 1],
+        ...(hasCm ? [['copilot', hasSel ? 13 : 12, 6]] : []),
         ...(hasSel ? [['plan', 4, 2]] : []),
         0, ['compact', 5, 3], ['learn', 6, 4], ['grill-me', 7, 5],
       ];
@@ -464,7 +477,8 @@
         svg.appendChild(sa(mkS('path'), { d: ICONS[ii] }));
         btn.appendChild(svg);
         btn.appendChild(mk('span', p[li]));
-        if (id !== 'copy') btn.appendChild(mk('kbd', '/' + id));
+        if (id === 'copilot') btn.appendChild(mk('kbd', '⌥⌘L'));
+        else if (id !== 'copy') btn.appendChild(mk('kbd', '/' + id));
         btn.onmouseenter = () => setActive(idx);
         btn.addEventListener('click', (e) => { stop(e); runAction(id); });
         items.push({ id, el: btn });
