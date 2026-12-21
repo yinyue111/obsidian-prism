@@ -614,8 +614,69 @@
     return true;
   }
 
+  function downscaleDataUrlIfNeeded(dataUrl, fileName, onReady, onError) {
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(dataUrl);
+    if (!m) return;
+    const mime = m[1].toLowerCase(), rawB64 = m[2];
+    if (rawB64.length <= 2600000 || mime === 'image/gif' || typeof Image !== 'function' || typeof document === 'undefined') {
+      if (rawB64.length > 3600000) { onError?.('Image exceeds 2.6MB limit'); return; }
+      onReady({ name: fileName, mimeType: mime, dataUrl, data: rawB64 });
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 2048;
+        let w = img.naturalWidth || img.width || 1024, h = img.naturalHeight || img.height || 1024;
+        if (w > maxDim || h > maxDim) {
+          const scale = maxDim / Math.max(w, h);
+          w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale));
+        }
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const ctx2d = cv.getContext?.('2d');
+        if (!ctx2d) { onError?.('Canvas unavailable'); return; }
+        ctx2d.drawImage(img, 0, 0, w, h);
+        let outUrl = cv.toDataURL('image/jpeg', 0.84);
+        if (outUrl.length > 3500000) outUrl = cv.toDataURL('image/jpeg', 0.68);
+        const mm = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(outUrl);
+        if (mm && mm[2].length <= 3600000) onReady({ name: fileName.replace(/\.[a-z0-9]+$/i, '.jpg'), mimeType: mm[1].toLowerCase(), dataUrl: outUrl, data: mm[2] });
+        else onError?.('Image still exceeds size limit after compression');
+      } catch { onError?.('Failed to compress large image'); }
+    };
+    img.onerror = () => onError?.('Failed to decode image');
+    img.src = dataUrl;
+  }
+
+  function extractImagesFromFiles(filesList, onReady, onError) {
+    if (!filesList || typeof FileReader !== 'function') return false;
+    let handled = false;
+    for (let i = 0; i < filesList.length; i++) {
+      const file = filesList[i];
+      if (!file || !/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) continue;
+      if (file.size > 16 * 1024 * 1024) { onError?.('Image exceeds 16MB maximum'); continue; }
+      handled = true;
+      const reader = new FileReader();
+      reader.onload = () => downscaleDataUrlIfNeeded(String(reader.result || ''), file.name || 'image.png', onReady, onError);
+      reader.readAsDataURL(file);
+    }
+    return handled;
+  }
+
+  function handlePasteImages(ev, onReady, onError) {
+    const items = ev?.clipboardData?.items;
+    if (!items) return false;
+    const files = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].kind === 'file' && /^image\//i.test(items[i].type || '')) { const f = items[i].getAsFile?.(); if (f) files.push(f); }
+    }
+    return files.length ? extractImagesFromFiles(files, onReady, onError) : false;
+  }
+
   const proApi = {
     UX_PRO_CSS,
+    extractImagesFromFiles,
+    handlePasteImages,
     formatLatency,
     formatToolStepLabel,
     createToolRowEl,

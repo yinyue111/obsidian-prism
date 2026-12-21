@@ -106,8 +106,26 @@ export function buildFoldedTurnMessages(workingMessages, opts = {}) {
   });
 }
 
+function adjustSplitForToolBoundary(messages, rawSplitIdx) {
+  let splitIdx = Math.max(0, Math.min(messages.length - 1, rawSplitIdx));
+  // Never orphan tool outputs from their parent assistant(toolCalls) turn; skip plain assistant turn if user follows
+  if (String(messages[splitIdx]?.role || '').toLowerCase() === 'tool') {
+    while (splitIdx > 0 && String(messages[splitIdx]?.role || '').toLowerCase() === 'tool') splitIdx -= 1;
+  } else {
+    while (splitIdx < messages.length - 1) {
+      const m = messages[splitIdx];
+      const r = String(m?.role || '').toLowerCase();
+      if (r === 'assistant' && !m?.toolCalls?.length) splitIdx += 1;
+      else break;
+    }
+  }
+  return splitIdx;
+}
+
 function findSafeTailSplitIndex(messages, targetTailTokens, minHeadMessages = 2) {
-  if (messages.length <= minHeadMessages + 1) return Math.min(messages.length - 1, minHeadMessages);
+  if (messages.length <= minHeadMessages + 1) {
+    return adjustSplitForToolBoundary(messages, Math.min(messages.length - 1, minHeadMessages));
+  }
   let accTokens = 0;
   let splitIdx = messages.length - 1;
   for (let i = messages.length - 1; i >= minHeadMessages; i -= 1) {
@@ -118,18 +136,7 @@ function findSafeTailSplitIndex(messages, targetTailTokens, minHeadMessages = 2)
     if (messages.length - splitIdx >= 8) break;
   }
   if (splitIdx < minHeadMessages) splitIdx = minHeadMessages;
-  // Never orphan tool outputs from their parent assistant(toolCalls) turn; skip plain assistant turn if user follows
-  if (String(messages[splitIdx]?.role || '').toLowerCase() === 'tool') {
-    while (splitIdx > 1 && String(messages[splitIdx]?.role || '').toLowerCase() === 'tool') splitIdx -= 1;
-  } else {
-    while (splitIdx < messages.length - 1) {
-      const m = messages[splitIdx];
-      const r = String(m?.role || '').toLowerCase();
-      if (r === 'assistant' && !m?.toolCalls?.length) splitIdx += 1;
-      else break;
-    }
-  }
-  return splitIdx;
+  return adjustSplitForToolBoundary(messages, splitIdx);
 }
 
 function clipForSummarizer(text, maxChars = 6000) {
@@ -294,7 +301,7 @@ export async function compactConversationHistory({
       return { compacted: false, messages: folded, beforeTokens, afterTokens: beforeTokens, windowTokens: winSpec.windowTokens };
     }
     const trimmedSingle = folded.map((m, idx) =>
-      idx < folded.length - 1 && String(m?.content || '').length > 24000
+      (idx < folded.length - 1 || String(m?.role || '').toLowerCase() === 'tool') && String(m?.content || '').length > 24000
         ? { ...m, content: clipForSummarizer(m.content, 24000) }
         : m
     );
@@ -307,12 +314,25 @@ export async function compactConversationHistory({
     : Math.min(28000, Math.floor(winSpec.targetAfterTokens * 0.75));
   const minHead = mode === 'manual' ? Math.max(1, folded.length - 2) : 2;
   const splitIdx = mode === 'manual' && folded.length <= 6
-    ? Math.max(1, folded.length - 1)
+    ? adjustSplitForToolBoundary(folded, Math.max(1, folded.length - 1))
     : findSafeTailSplitIndex(folded, tailBudget, Math.min(minHead, folded.length - 1));
+
+  if (splitIdx <= 0) {
+    if (!aggressive) {
+      return { compacted: false, messages: folded, beforeTokens, afterTokens: beforeTokens, windowTokens: winSpec.windowTokens };
+    }
+    const trimmedAll = folded.map((m, idx) =>
+      (idx < folded.length - 1 || String(m?.role || '').toLowerCase() === 'tool') && String(m?.content || '').length > 24000
+        ? { ...m, content: clipForSummarizer(m.content, 24000) }
+        : m
+    );
+    const afterAll = sysTokens + trimmedAll.reduce((n, m) => n + estimateMessageTokens(m), 0);
+    return { compacted: afterAll < beforeTokens, mode, messages: trimmedAll, compactedCount: 0, keptTailCount: trimmedAll.length, summary: 'Trimmed oversized tool output.', beforeTokens, afterTokens: afterAll, windowTokens: winSpec.windowTokens };
+  }
 
   const headMessages = folded.slice(0, splitIdx);
   const tailMessages = folded.slice(splitIdx).map((m, idx, arr) =>
-    aggressive && idx < arr.length - 1 && String(m?.content || '').length > 24000
+    aggressive && (idx < arr.length - 1 || String(m?.role || '').toLowerCase() === 'tool') && String(m?.content || '').length > 24000
       ? { ...m, content: clipForSummarizer(m.content, 24000) }
       : m
   );

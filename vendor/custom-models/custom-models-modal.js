@@ -27,6 +27,38 @@
     '.ag-cm-mrow{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,.16);background:rgba(0,0,0,.14)}html[data-ag-cs-theme="light"] .ag-cm-mrow{background:#FFF;border-color:rgba(15,23,42,.1)}.ag-cm-mname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}.ag-cm-msel{width:108px;height:26px;padding:0 6px;border-radius:6px;border:1px solid rgba(148,163,184,.26);background:transparent;color:inherit;font-size:11px;flex:0 0 auto}.ag-cm-mtog{height:24px;padding:0 8px;border-radius:999px;border:1px solid rgba(148,163,184,.26);background:transparent;color:var(--muted-foreground,#94A3B8);font-size:10.5px;font-weight:600;cursor:pointer;flex:0 0 auto}.ag-cm-mtog[data-on="1"]{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.14);color:#22C55E}html[data-ag-cs-theme="light"] .ag-cm-mtog[data-on="1"]{color:#15803D}.ag-cm-notice{font-size:11.5px;padding:7px 10px;border-radius:7px;background:rgba(148,163,184,.1);color:var(--foreground,#F2F2F5)}html[data-ag-cs-theme="light"] .ag-cm-notice{color:#0F172A;background:#F1F5F9}.ag-cm-notice[data-err="1"]{color:#EF4444;background:rgba(239,68,68,.12)}',
   ].join('');
 
+  const MODAL_I18N_KEYS =
+    'modalTitle|addProvider|exportBtn|importBtn|closeBtn|presetLbl|provNameLbl|provNamePh|protocolLbl|maxTokLbl|baseUrlLbl|apiKeyLbl|apiKeyKeepPh|apiKeyLocalPh|clearKey|saveProvBtn|testBtn|delProvBtn|modelsSecTitle|modelInputPh|addModelBtn|fetchBtn|filterPh|emptyModels|effOff|effLow|effMed|effHigh|effXhigh|fetching|fetchOk|testing|testOk|savedOk|deletedOk|addedModelsOk|exportOk|importPrompt|importOk'.split('|');
+
+  const MODAL_I18N_ROWS = {
+    'zh-CN':
+      '服务商与多模型管理|+ 新增服务商|导出|导入|关闭|服务商预设|分组名称|如 yinyue.cloud|接口协议|最大输出 Tokens|接口地址 (Base URL)|接口密钥 (API Key · 同地址共享)|已保存 {0}（留空不变）|本地免密|清除密钥|保存接口|测试连通|删除服务商|该接口下的模型列表 (点击名称可直接改别名)|输入模型 ID（逗号分隔批量添加）|+ 添加|拉取列表|搜索 {0} 个模型（点击加入）...|暂无模型，请在上方输入或点击「拉取列表」添加。|思考: 关|思考: 低|思考: 中|思考: 高|思考: 极高|正在拉取...|已拉取 {0} 个 ({1}ms)|测试中...|连通 · {0}ms · {1}|已保存|已删除|已添加 {0} 个|已复制脱敏 JSON|粘贴或从剪贴板导入 JSON：|已导入 {0} 个',
+    'zh-TW':
+      '服務商與多模型管理|+ 新增服務商|匯出|匯入|關閉|服務商預設|分組名稱|如 yinyue.cloud|介面協定|最大輸出 Tokens|介面位址 (Base URL)|介面金鑰 (API Key · 共用)|已儲存 {0}（留空不變）|本機免密|清除金鑰|儲存介面|測試連通|刪除服務商|此介面下的模型清單 (點擊名稱可改別名)|輸入模型 ID（逗號分隔批次新增）|+ 新增|擷取清單|搜尋 {0} 個模型（點擊加入）...|尚無模型，請於上方輸入或擷取清單新增。|思考: 關|思考: 低|思考: 中|思考: 高|思考: 極高|擷取中...|已擷取 {0} 個 ({1}ms)|測試中...|連線 · {0}ms · {1}|已儲存|已刪除|已新增 {0} 個|已複製脫敏 JSON|貼上 JSON：|已匯入 {0} 個',
+    en:
+      'Providers & Models|+ Provider|Export|Import|Close|Preset|Label|e.g. yinyue.cloud|Protocol|Max Tokens|Base URL|API Key (shared)|Saved {0}|Local optional|Clear|Save|Test|Delete|Models under Base URL (click name to rename)|Model IDs (comma-separated)|+ Add|Fetch|Filter {0} models...|No models yet.|Think: Off|Think: Low|Think: Med|Think: High|Think: XHigh|Fetching...|{0} models ({1}ms)|Testing...|OK · {0}ms · {1}|Saved|Deleted|Added {0}|Copied JSON|Paste JSON:|Imported {0}',
+    ja:
+      'モデル管理|+ 追加|出力|読込|閉じる|プリセット|表示名|例: yinyue.cloud|プロトコル|最大トークン|Base URL|API Key (共有)|保存済 {0}|任意|消去|保存|テスト|削除|モデル一覧 (名前クリックで別名編集)|モデル ID (カンマ区切り)|+ 追加|取得|{0} 件検索...|未登録|思考: オフ|思考: 低|思考: 中|思考: 高|思考: 極高|取得中...|{0} 件 ({1}ms)|テスト中...|OK · {0}ms · {1}|保存済|削除済|{0} 件追加|コピー済|JSON:|{0} 件読込',
+    ko:
+      '모델 관리|+ 추가|내보내기|가져오기|닫기|프리셋|이름|예: yinyue.cloud|프로토콜|최대 토큰|Base URL|API Key (공유)|{0} 저장됨|생략 가능|지우기|저장|테스트|삭제|모델 목록 (이름 클릭하여 별칭 수정)|모델 ID (쉼표 구분)|+ 추가|가져오기|{0}개 검색...|없음|사고: 끔|사고: 낮음|사고: 중간|사고: 높음|사고: 최고|로드 중...|{0}개 ({1}ms)|테스트...|OK · {0}ms · {1}|저장됨|삭제됨|{0}개 추가|복사됨|JSON:|{0}개 가져옴',
+    es:
+      'Gestor|+ Proveedor|Exportar|Importar|Cerrar|Preset|Nombre|ej. yinyue.cloud|Protocolo|Tokens máx.|Base URL|API Key|Guardada {0}|Opcional|Borrar|Guardar|Probar|Eliminar|Modelos (clic para renombrar)|IDs de modelo|+ Añadir|Obtener|Filtrar {0}...|Sin modelos.|Razón: Off|Razón: Baja|Razón: Media|Razón: Alta|Razón: XAlta|Cargando...|{0} ({1}ms)|Probando...|OK · {0}ms · {1}|Guardado|Eliminado|{0} añadidos|Copiado|JSON:|{0} importados',
+    fr:
+      'Gestionnaire|+ Fournisseur|Exporter|Importer|Fermer|Preset|Nom|ex. yinyue.cloud|Protocole|Tokens max.|Base URL|API Key|Gardée {0}|Optionnel|Effacer|Sauver|Tester|Supprimer|Modèles (clic pour renommer)|IDs de modèles|+ Ajouter|Charger|Filtrer {0}...|Aucun.|Réflexion: Off|Réflexion: Bas|Réflexion: Moy|Réflexion: Haut|Réflexion: XHaut|Chargement...|{0} ({1}ms)|Test...|OK · {0}ms · {1}|Sauvé|Supprimé|{0} ajoutés|Copié|JSON :|{0} importés',
+    de:
+      'Manager|+ Anbieter|Export|Import|Schließen|Preset|Name|z. B. yinyue.cloud|Protokoll|Max. Tokens|Base URL|API Key|Gespeichert {0}|Optional|Löschen|Speichern|Test|Löschen|Modelle (Name editierbar)|Modell-IDs|+ Add|Abrufen|{0} filtern...|Leer.|Denken: Aus|Denken: Niedrig|Denken: Mittel|Denken: Hoch|Denken: XHoch|Lade...|{0} ({1}ms)|Teste...|OK · {0}ms · {1}|Gespeichert|Gelöscht|{0} neu|Kopiert|JSON:|{0} importiert',
+    tr:
+      'Yönetici|+ Sağlayıcı|Dışa|İçe|Kapat|Ön Ayar|Ad|örn. yinyue.cloud|Protokol|Maks. Token|Base URL|API Key|Kayıtlı {0}|İsteğe bağlı|Sil|Kaydet|Test|Sil|Modeller (ad düzenlenebilir)|Model ID|+ Ekle|Getir|{0} filtrele...|Boş.|Düşünme: Off|Düşünme: Düşük|Düşünme: Orta|Düşünme: Yüksek|Düşünme: XYüksek|Alınıyor...|{0} ({1}ms)|Test...|OK · {0}ms · {1}|Kaydedildi|Silindi|{0} eklendi|Kopyalandı|JSON:|{0} aktarıldı',
+  };
+
+  const MODAL_DICT = Object.fromEntries(
+    Object.entries(MODAL_I18N_ROWS).map(([lang, line]) => {
+      const parts = line.split('|'), m = {};
+      for (let i = 0; i < MODAL_I18N_KEYS.length; i++) m[MODAL_I18N_KEYS[i]] = parts[i] || '';
+      return [lang, m];
+    })
+  );
+
   let activeBackdrop = null, activeEscOff = null, activeModalSync = null;
 
   function closeModal() {
@@ -50,7 +82,8 @@
     doc.addEventListener?.('keydown', onEsc, true);
     activeEscOff = () => doc.removeEventListener?.('keydown', onEsc, true);
 
-    const t = DICT[resolveLang(doc)] || DICT.en;
+    const lang = resolveLang(doc);
+    const t = { ...(DICT?.[lang] || DICT?.en || {}), ...(MODAL_DICT[lang] || MODAL_DICT.en) };
     const stNow = () => getState() || {};
     const presets = Array.isArray(stNow().presets) && stNow().presets.length > 0 ? stNow().presets : FALLBACK_PRESETS;
     const providers = () => Array.isArray(stNow().providers) ? stNow().providers : [];
@@ -403,6 +436,7 @@
 
   const impl = {
     MODAL_CSS,
+    MODAL_DICT,
     openModal: openModalImpl,
     closeModal,
     syncState: (next) => activeModalSync?.(next),

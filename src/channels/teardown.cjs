@@ -23,6 +23,7 @@ const PURGE_DATA_FILES = Object.freeze([
   'obsidian-prism-drafts.json',
   'obsidian-prism-custom-models.json',
   'obsidian-prism-cm-bridge.json',
+  'obsidian-prism-cm-history.json',
 ]);
 
 const REMOVE_EXPRESSION = `(() => {

@@ -7,7 +7,7 @@ import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 import { normalizeBaseUrl, buildAuthHeaders, computeRetryDelayMs } from './providers-catalog.mjs';
 import {
   sanitizeMessages, createThinkTagStreamSplitter, deriveSessionCacheKey, buildProtocolPayload,
-  extractChunkUsage, mergeStreamUsage, handleResponsesSseEvent, applyNonStreamJsonPayload,
+  extractChunkUsage, mergeStreamUsage, handleResponsesSseEvent, applyNonStreamJsonPayload, createSseDataParser,
 } from './protocol-payloads.mjs';
 
 export { sanitizeMessages, createThinkTagStreamSplitter };
@@ -59,7 +59,7 @@ function createTimeoutController(timeoutMs, externalSignal = null) {
   const ac = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; ac.abort(new Error(`Request timed out after ${timeoutMs}ms`)); }, timeoutMs);
-  if (typeof timer.unref === 'function') timer.unref();
+  timer.unref?.();
   const onExternalAbort = () => ac.abort(externalSignal?.reason || new Error('Cancelled'));
   if (externalSignal) {
     if (externalSignal.aborted) onExternalAbort();
@@ -86,11 +86,11 @@ export function createStreamWatchdog({
   const armIdle = (ms, stageLabel) => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => { timedOut = true; ac.abort(new Error(`Stream ${stageLabel} timed out after ${ms}ms without data`)); }, ms);
-    if (typeof idleTimer.unref === 'function') idleTimer.unref();
+    idleTimer.unref?.();
   };
   armIdle(firstByteTimeoutMs, 'first-byte');
   const totalTimer = setTimeout(() => { timedOut = true; ac.abort(new Error(`Stream exceeded max wall time (${maxTotalTimeoutMs}ms)`)); }, maxTotalTimeoutMs);
-  if (typeof totalTimer.unref === 'function') totalTimer.unref();
+  totalTimer.unref?.();
   const onExternalAbort = () => ac.abort(externalSignal?.reason || new Error('Cancelled'));
   if (externalSignal) {
     if (externalSignal.aborted) onExternalAbort();
@@ -146,6 +146,7 @@ function wrapNetworkError(err) {
 
 export function isTransientStreamError(errOrMsg = '') {
   const txt = !errOrMsg ? '' : typeof errOrMsg === 'string' ? errOrMsg : formatNetworkError(errOrMsg);
+  if (/do not automatically retry/i.test(txt)) return false;
   return /without emitting any response|冷却期|rate.?limit|too many requests|overloaded|server_error|bad.?gateway|gateway.?time|service.?unavailable|temporarily|upstream.*(?:error|unavailable|reset|closed)|channel.*(?:unavailable|cooldown|busy)|fetch failed|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)|other side closed|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|terminated|繁忙|限流|负载|稍后重试/i.test(txt);
 }
 
@@ -319,12 +320,13 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   const toolCallAccum = new Map();
   const thinkingBlockAccum = new Map();
 
+  const getToolSlot = (k) => {
+    let slot = toolCallAccum.get(k);
+    if (!slot) { slot = { id: '', name: '', rawArgs: '', argsObj: null, thoughtSignature: '' }; toolCallAccum.set(k, slot); }
+    return slot;
+  };
   const pushToolCallPart = (idxKey, { id = '', name = '', argsChunk = '', argsObj = null, thoughtSignature = '' }) => {
-    let slot = toolCallAccum.get(idxKey);
-    if (!slot) {
-      slot = { id: '', name: '', rawArgs: '', argsObj: null, thoughtSignature: '' };
-      toolCallAccum.set(idxKey, slot);
-    }
+    const slot = getToolSlot(idxKey);
     if (id) {
       const nextId = String(id);
       if (!slot.id || (slot.id.startsWith('fc_') && nextId.startsWith('call_'))) slot.id = nextId;
@@ -336,12 +338,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
   };
 
   const upsertRespFunctionCall = (outIdx, item, overwriteArgs = false) => {
-    const key = `resp-fc-${outIdx}`;
-    let slot = toolCallAccum.get(key);
-    if (!slot) {
-      slot = { id: '', name: '', rawArgs: '', argsObj: null, thoughtSignature: '' };
-      toolCallAccum.set(key, slot);
-    }
+    const slot = getToolSlot(`resp-fc-${outIdx}`);
     const nextId = String(item?.call_id || item?.id || '');
     if (nextId && (!slot.id || slot.id.startsWith('fc_'))) slot.id = nextId;
     if (item?.name && !slot.name) slot.name = String(item.name);
@@ -557,14 +554,12 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         } else {
           let gemCallCounter = 0;
           const activeSlotByIdx = new Map();
+          const parseSseLine = createSseDataParser();
           await consumeLineStream(res.body, (line) => {
-            const trimmed = line.trim();
-            if (!trimmed || !trimmed.startsWith('data:')) return;
-            const dataStr = trimmed.slice(5).trim();
-            if (!dataStr) return;
-            if (dataStr === '[DONE]') { tc.touchData(); sawTerminal = true; return STOP_STREAM; }
-            let obj;
-            try { obj = JSON.parse(dataStr); } catch { return; }
+            const ev = parseSseLine(line);
+            if (!ev) return;
+            if (ev.done) { tc.touchData(); sawTerminal = true; return STOP_STREAM; }
+            const obj = ev.obj;
             tc.touchData();
             streamUsage = mergeStreamUsage(streamUsage, extractChunkUsage(protocol, obj));
             if (protocol === 'openai-responses') {
@@ -708,7 +703,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
 
     return {
       ok: true, content: fullContent, reasoning: fullReasoning, toolCalls, thinkingBlocks, finishReason,
-      truncated: Boolean((!isJsonNonStream && !sawTerminal) || truncatedByLength),
+      truncated: !sawTerminal || /^(?:length|max_tokens|incomplete)$/i.test(finishReason),
       ...(truncatedByLength ? { lengthExhausted: true } : {}),
       latencyMs: Math.max(1, Date.now() - t0), usage: streamUsage || undefined, modelId, protocol,
     };

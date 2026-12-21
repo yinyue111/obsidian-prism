@@ -47,6 +47,7 @@ import {
   executeServiceAskModel,
   executeServiceCompareModels,
 } from './task-dispatch-bridge.mjs';
+import { loadCustomModelsVault, saveCustomModelsVault } from './cm-history-store.mjs';
 
 const MAX_CONCURRENT_STREAMS = 8;
 const MAX_IMPORT_JSON_BYTES = 256 * 1024;
@@ -87,7 +88,7 @@ export class CustomModelsService {
     this._fetchImpl = opts.fetchImpl || null;
     this._dnsLookup = opts.dnsLookup || null;
     this._skipDnsLookup = Boolean(opts.skipDnsLookup);
-    this._homeDir = opts.homeDir || os.homedir();
+    this._homeDir = opts.homeDir || os.homedir(); this._historyPath = opts.historyPath || '';
     this._logger = typeof opts.logger === 'function' ? opts.logger : () => {};
     this._store = null;
     this._storeStatSig = '';
@@ -137,6 +138,7 @@ export class CustomModelsService {
         try { this._persistStoreSync(); } catch {}
       }
     } catch (err) {
+      if (err instanceof SyntaxError) try { const r = assertNoSymlink(this._configPath); fs.renameSync(r, `${r}.corrupt-${Date.now()}`); } catch {}
       this._logger(`[custom-models] load fallback: ${sanitizeSecretText(err?.message || err)}`);
       this._store = { schemaVersion: CUSTOM_MODELS_SCHEMA_VERSION, activeModelId: '', providers: [] };
     }
@@ -778,6 +780,8 @@ export class CustomModelsService {
       case 'cancel-chat': return this.cancelStream(payload);
       case 'export-config': return this.exportSanitizedConfig();
       case 'import-config': return this.importSanitizedConfig(payload);
+      case 'load-vault': return loadCustomModelsVault({ homeDir: this._homeDir, historyPath: this._historyPath });
+      case 'save-vault': return saveCustomModelsVault(payload, { homeDir: this._homeDir, historyPath: this._historyPath });
       default: return { ok: false, error: `Unknown custom-models action: ${action}` };
     }
   }

@@ -2250,3 +2250,498 @@ test('Frontend audit regressions [OPT-6, OPT-7, OPT-8, OPT-10]: Escape isolation
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+test('Frontend [A5] persistent vault hydration across Antigravity ephemeral port restarts: debounced save-vault, non-clobbering merge, empty-save guard, and dispose cleanup', async () => {
+  const vm = await import('node:vm');
+  const cmExtras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+
+  const makeStorage = () => {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => { map.set(k, String(v)); },
+      removeItem: (k) => { map.delete(k); },
+      _map: map,
+    };
+  };
+
+  // 1) Port A session: saves a thread + archive (with base64 image + secret) -> debounced save-vault persists sanitized payload to daemon
+  let diskSnapshot = { threads: {}, archives: [] };
+  let saveCalls = 0, loadCalls = 0;
+  const mockBridge = {
+    isOnline: () => true,
+    call: async (action, payload) => {
+      if (action === 'save-vault') {
+        saveCalls += 1;
+        diskSnapshot = JSON.parse(JSON.stringify(payload));
+        return { ok: true };
+      }
+      if (action === 'load-vault') {
+        loadCalls += 1;
+        return { ok: true, threads: JSON.parse(JSON.stringify(diskSnapshot.threads)), archives: JSON.parse(JSON.stringify(diskSnapshot.archives)) };
+      }
+      return { ok: true };
+    },
+  };
+
+  const portAStorage = makeStorage();
+  const vaultA = cmExtras.createSessionVault({ localStorage: portAStorage }, mockBridge);
+  vaultA.save('cas-old', [
+    { role: 'user', content: 'Check key sk-secret1234567890abcdef', images: [{ name: 'a.png', dataUrl: 'data:image/png;base64,AAAA' }] },
+    { role: 'assistant', modelLabel: 'Claude Opus', content: 'Audit done', error: true, errorText: 'HTTP 503' },
+  ]);
+  vaultA.archiveAndNew('cas-arch', [
+    { role: 'user', content: 'Earlier archived review' },
+    { role: 'assistant', modelLabel: 'Grok', content: 'Archived summary' },
+  ]);
+  vaultA.save('global', [
+    { role: 'user', content: 'Global note' },
+    { role: 'assistant', content: 'Global reply' },
+  ]);
+  // Debounce coalesces all 3 mutations into a single save-vault call after ~600ms
+  assert.equal(saveCalls, 0, 'save-vault must be debounced rather than firing synchronously on every mutation');
+  await new Promise((r) => setTimeout(r, 680));
+  assert.equal(saveCalls, 1, 'Multiple rapid vault writes must coalesce into 1 debounced save-vault RPC');
+  assert.equal(diskSnapshot.threads['cas-old'].length, 2);
+  assert.equal(diskSnapshot.threads['cas-old'][0].images, undefined, 'save-vault must strip base64 images');
+  assert.equal(diskSnapshot.threads['cas-old'][0].content.includes('sk-secret1234567890abcdef'), false, 'save-vault must redact API keys');
+  assert.equal(diskSnapshot.archives.length, 1);
+  vaultA.dispose();
+
+  // 2) Simulated Antigravity 2.39/2.40 restart on brand-new ephemeral localhost port (completely empty localStorage!)
+  const portBStorage = makeStorage();
+  const vaultB = cmExtras.createSessionVault({ localStorage: portBStorage }, mockBridge);
+  assert.deepEqual(vaultB.load('cas-old'), [], 'Fresh port origin starts with empty localStorage');
+
+  // Create a brand-new in-memory thread on Port B BEFORE hydration completes; also simulate empty no-op save on 'global'
+  vaultB.save('cas-live', [{ role: 'user', content: 'Brand new prompt on Port B' }]);
+  vaultB.save('global', []); // no-op empty save must NOT block hydrating 'global' from daemon!
+
+  let hydratedCbCount = 0;
+  const changed = await vaultB.hydrateFromDaemon(() => { hydratedCbCount += 1; });
+  assert.equal(changed, true, 'hydrateFromDaemon must merge restored threads and archives');
+  assert.equal(hydratedCbCount, 1, 'onHydrated callback must fire when daemon restores history');
+  assert.equal(loadCalls, 1);
+  assert.equal(vaultB.load('cas-old').length, 2, 'Old thread from Port A must be restored on Port B');
+  assert.equal(vaultB.load('global').length, 2, 'No-op empty save must not block hydrating global thread');
+  assert.equal(vaultB.load('cas-live')[0].content, 'Brand new prompt on Port B', 'Non-empty in-memory thread must NEVER be clobbered by hydration');
+  assert.equal(vaultB.listHistory().length, 1, 'Archives from Port A must be restored on Port B');
+  assert.ok(portBStorage.getItem('ag_prism_cm_threads_v2')?.includes('Audit done'), 'Hydrated threads must sync back into Port B localStorage');
+
+  // Calling hydrateFromDaemon a second time is a no-op (only fetches load-vault once)
+  const second = await vaultB.hydrateFromDaemon(() => { hydratedCbCount += 1; });
+  assert.equal(second, false);
+  assert.equal(loadCalls, 1, 'hydrateFromDaemon must not re-fetch load-vault once hydrated');
+
+  // 3) dispose() cancels pending debounced save-vault timer cleanly
+  const savesBeforeDispose = saveCalls;
+  vaultB.save('cas-live', [{ role: 'user', content: 'Unsaved before teardown' }]);
+  vaultB.dispose();
+  await new Promise((r) => setTimeout(r, 680));
+  assert.equal(saveCalls, savesBeforeDispose, 'dispose() must cancel pending debounced save-vault timer');
+
+  // 4) Full custom-models-client.js startup hydration restores messages on fresh port origin & disposes vault on destroy()
+  const makeEl = (tag, docRef) => {
+    const attrs = new Map();
+    const el = {
+      nodeType: 1, tagName: String(tag).toUpperCase(), ownerDocument: docRef, parentElement: null, parentNode: null, children: [], hidden: false, textContent: '', value: '', style: {},
+      setAttribute(k, v) { attrs.set(k, String(v)); }, getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; }, removeAttribute(k) { attrs.delete(k); }, hasAttribute(k) { return attrs.has(k); },
+      appendChild(c) { c.parentElement = el; c.parentNode = el; el.children.push(c); return c; },
+      replaceChildren(...ns) { el.children = []; for (const n of ns) if (n) el.appendChild(n); },
+      remove() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
+    };
+    return el;
+  };
+  const doc = { createElement: (t) => makeEl(t, doc), createElementNS: (_n, t) => makeEl(t, doc), getElementById: () => null, addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [] };
+  doc.documentElement = makeEl('html', doc); doc.head = makeEl('head', doc); doc.body = makeEl('body', doc);
+  doc.documentElement.appendChild(doc.head); doc.documentElement.appendChild(doc.body);
+
+  const clientPortStorage = makeStorage();
+  let clientLoadVaultCalled = 0;
+  const sandbox = {
+    document: doc, navigator: { language: 'en' }, console, localStorage: clientPortStorage,
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
+    addEventListener() {}, removeEventListener() {},
+    __agPrismCustomModelsDisableAutoBoot: true,
+    __agPrismCustomModelsCall: (raw) => {
+      const req = JSON.parse(raw);
+      if (req.action === 'load-vault') {
+        clientLoadVaultCalled += 1;
+        sandbox.__agPrismCustomModelsResolve?.(req.id, { ok: true, threads: { global: [{ role: 'user', content: 'Restored after restart' }] }, archives: [] });
+      } else if (req.action === 'get-state') {
+        sandbox.__agPrismCustomModelsResolve?.(req.id, { ok: true, activeModelId: 'm1', providers: [], models: [{ id: 'm1', displayName: 'Claude', enabled: true }] });
+      } else {
+        sandbox.__agPrismCustomModelsResolve?.(req.id, { ok: true });
+      }
+    },
+  };
+  sandbox.window = sandbox; sandbox.globalThis = sandbox;
+  const vmCtx = vm.createContext(sandbox);
+  for (const rel of [
+    'vendor/custom-models/custom-models-context-bridge.js',
+    'vendor/custom-models/custom-models-composer-extras.js',
+    'vendor/custom-models/custom-models-ui-kit.js',
+    'vendor/custom-models/custom-models-ux-pro.js',
+    'vendor/custom-models/custom-models-settings-ui.js',
+    'vendor/custom-models/custom-models-client.js',
+  ]) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), vmCtx, { filename: rel });
+  }
+  const ctl = sandbox.__agPrismCustomModelsFactory({ window: sandbox, document: doc });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(clientLoadVaultCalled, 1, 'Client boot must call load-vault via daemon bridge');
+  assert.ok(clientPortStorage.getItem('ag_prism_cm_threads_v2')?.includes('Restored after restart'), 'Client boot hydration must restore persisted thread into new port localStorage');
+  ctl.destroy();
+});
+
+test('Frontend Round-14 [CAND-15, CAND-11, CAND-3, CAND-12, CAND-14]: modal I18N split, Dock AI badge connect order, vault tombstones/merge/unload-flush, detached drawer cleanup & composer fallback', async () => {
+  const uiMod = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-settings-ui.js'));
+  const modalMod = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-modal.js'));
+  const cmExtras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+  const dockTabAi = require(path.join(ROOT, 'vendor', 'prism-dock', 'dock-tab-ai.js'));
+
+  // 1) [CAND-15]: settings-ui keeps exact 6 card/test keys; lazy modal holds all 39 modal-only keys across 9 locales with 0 CJK in non-CJK locales
+  const locales = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'tr'];
+  const nonCjk = new Set(['en', 'ko', 'es', 'fr', 'de', 'tr']);
+  const cjkRe = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+  const expectedUiKeys = ['cardDesc', 'cardTitle', 'countBadge', 'effMax', 'openChat', 'openMgr'];
+  assert.deepEqual(Object.keys(uiMod.DICT.en).sort(), expectedUiKeys, 'settings-ui DICT must keep only the 6 card/test keys');
+  assert.equal(Object.keys(modalMod.MODAL_DICT.en).length, 39, 'lazy modal MODAL_DICT must hold all 39 modal-only keys');
+  for (const loc of locales) {
+    assert.deepEqual(Object.keys(uiMod.DICT[loc] || {}).sort(), expectedUiKeys, `Locale ${loc} settings-ui keys mismatch`);
+    assert.equal(Object.keys(modalMod.MODAL_DICT[loc] || {}).length, 39, `Locale ${loc} modal keys mismatch`);
+    for (const [k, v] of [...Object.entries(uiMod.DICT[loc]), ...Object.entries(modalMod.MODAL_DICT[loc])]) {
+      assert.ok(String(v).trim().length > 0, `Empty I18N value for ${loc}.${k}`);
+      if (nonCjk.has(loc)) assert.equal(cjkRe.test(v), false, `CJK leaked into ${loc}.${k}: ${v}`);
+    }
+  }
+  const ch27 = cdp.findChannel('customModels');
+  const ch27Bundle = ch27.build(cdp.DEFAULT_CONFIG, { noDiskCache: true });
+  assert.ok(Buffer.byteLength(ch27Bundle, 'utf8') <= 113500, `Ch27 startup bundle should reflect [CAND-15] reclaim (got ${Buffer.byteLength(ch27Bundle, 'utf8')} B)`);
+
+  // Helper MiniDOM with live isConnected getter and selector queries
+  const makeMiniDom = (lang = 'en') => {
+    const makeEl = (tag, docRef) => {
+      const attrs = new Map(), listeners = new Map();
+      const cls = new Set();
+      const el = {
+        nodeType: 1, tagName: String(tag).toUpperCase(), ownerDocument: docRef, parentElement: null, parentNode: null,
+        children: [], hidden: false, textContent: '', value: '', style: {},
+        get isConnected() { let cur = el; while (cur) { if (cur === docRef.documentElement) return true; cur = cur.parentElement; } return false; },
+        get className() { return [...cls].join(' '); },
+        set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => cls.add(c)); },
+        classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c), toggle: (c, f) => (f === undefined ? (cls.has(c) ? (cls.delete(c), false) : (cls.add(c), true)) : (f ? (cls.add(c), true) : (cls.delete(c), false))) },
+        setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'class') el.className = v; if (k === 'id') el.id = String(v); },
+        getAttribute(k) { return k === 'class' ? el.className : (attrs.has(k) ? attrs.get(k) : null); },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        appendChild(c) { if (!c) return c; if (c.parentElement) c.parentElement.children = c.parentElement.children.filter((x) => x !== c); c.parentElement = el; c.parentNode = el; el.children.push(c); return c; },
+        replaceChildren(...ns) { el.children.forEach((c) => { c.parentElement = c.parentNode = null; }); el.children = []; for (const n of ns) if (n) el.appendChild(n); },
+        remove() { if (el.parentElement) { el.parentElement.children = el.parentElement.children.filter((x) => x !== el); el.parentElement = el.parentNode = null; } },
+        addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+        removeEventListener(t, fn) { if (listeners.has(t)) listeners.set(t, listeners.get(t).filter((f) => f !== fn)); },
+        matches(sel) {
+          return String(sel || '').split(',').some((part) => {
+            const s = part.trim();
+            if (!s) return false;
+            const mA = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(s);
+            if (mA) return mA[2] === undefined ? attrs.has(mA[1]) : attrs.get(mA[1]) === mA[2];
+            if (s.startsWith('.')) return cls.has(s.slice(1));
+            if (s.startsWith('#')) return el.id === s.slice(1);
+            return el.tagName.toLowerCase() === s.toLowerCase();
+          });
+        },
+        closest(sel) { let cur = el; while (cur) { if (cur.matches?.(sel)) return cur; cur = cur.parentElement; } return null; },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = (n) => { for (const c of n.children || []) { if (c.matches?.(sel)) out.push(c); walk(c); } };
+          walk(el);
+          return out;
+        },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        contains(target) { let cur = target; while (cur) { if (cur === el) return true; cur = cur.parentElement; } return false; },
+      };
+      return el;
+    };
+    const doc = {
+      createElement: (t) => makeEl(t, doc), createElementNS: (_n, t) => makeEl(t, doc),
+      getElementById: (id) => doc.documentElement.querySelector(`#${id}`),
+      addEventListener() {}, removeEventListener() {},
+      querySelector: (s) => doc.documentElement.querySelector(s),
+      querySelectorAll: (s) => doc.documentElement.querySelectorAll(s),
+    };
+    doc.documentElement = makeEl('html', doc); doc.documentElement.setAttribute('data-ag-cs-lang', lang);
+    doc.head = makeEl('head', doc); doc.body = makeEl('body', doc);
+    doc.documentElement.appendChild(doc.head); doc.documentElement.appendChild(doc.body);
+    return doc;
+  };
+
+  // Verify openModal merges DICT (effMax) + MODAL_DICT (modalTitle, effXhigh, etc.) cleanly
+  const modalDoc = makeMiniDom('en');
+  uiMod._registerModalImpl(modalMod);
+  uiMod.openModal({
+    document: modalDoc,
+    state: {
+      activeModelId: 'm1',
+      providers: [{ id: 'p1', name: 'Relay', protocol: 'openai-completions', baseUrl: 'https://api.example.com/v1', models: [{ id: 'm1', modelId: 'gpt-5', displayName: 'GPT-5', reasoningEffort: 'max', enabled: true }] }],
+      models: [{ id: 'm1', providerId: 'p1', modelId: 'gpt-5', displayName: 'GPT-5', reasoningEffort: 'max', enabled: true }],
+    },
+  });
+  const modalEl = modalDoc.querySelector('[data-testid="prism-custom-models-modal"]');
+  assert.ok(modalEl, 'Lazy modal must open with split MODAL_DICT');
+  const collectText = (n) => [n?.textContent || '', ...(n?.children || []).map(collectText)].join(' ');
+  const modalText = collectText(modalEl);
+  assert.ok(modalText.includes('Providers & Models'), 'Modal title must resolve from MODAL_DICT');
+  assert.ok(modalText.includes('Think: Max') && modalText.includes('Think: XHigh'), 'Modal effort options must merge DICT.effMax + MODAL_DICT.effXhigh');
+  uiMod.closeModal();
+
+  // 2) [CAND-11]: dock-tab-ai mounts cmSlot AFTER ct.appendChild so badge renders immediately & stays live; detached mount also writes initial badge
+  const prevGlobalCmUi = globalThis.__agPrismCustomModelsSettingsUi;
+  try {
+    globalThis.__agPrismCustomModelsSettingsUi = uiMod;
+    uiMod.onStateUpdated({
+      activeModelId: 'm1',
+      providers: [{ id: 'p1', name: 'Relay' }],
+      models: [{ id: 'm1', displayName: 'Claude', enabled: true }, { id: 'm2', displayName: 'GPT', enabled: false }],
+    });
+    const dockDoc = makeMiniDom('en');
+    const ct = dockDoc.createElement('div');
+    dockDoc.body.appendChild(ct);
+    const fakeUiKit = {
+      clr: (n) => n.replaceChildren(),
+      mk: (d, tg, props = {}, kids = []) => {
+        const el = d.createElement(tg);
+        for (const [k, v] of Object.entries(props || {})) {
+          if (k === 'class') el.className = v;
+          else if (k === 'text') el.textContent = String(v);
+          else if (!k.startsWith('on')) el.setAttribute(k, v);
+        }
+        for (const c of kids || []) if (c) el.appendChild(c);
+        return el;
+      },
+      segmentRow: (ux) => ux.doc.createElement('div'),
+      toggleRow: (ux) => ux.doc.createElement('div'),
+    };
+    dockTabAi.render(ct, {
+      doc: dockDoc,
+      win: globalThis,
+      uiKit: fakeUiKit,
+      bridges: { tx: (_x, k) => k, gCfg: () => ({ language: 'en' }), callD: async () => ({ ok: false }) },
+      state: { lang: 'en', config: { language: 'en' } },
+    });
+    const badgeEl = ct.querySelector('[data-testid="prism-dock-cm-badge"]');
+    assert.equal(badgeEl?.textContent, '1/2 on', 'Dock AI tab render must populate prism-dock-cm-badge immediately (post-attach)');
+    uiMod.onStateUpdated({
+      activeModelId: 'm1',
+      providers: [{ id: 'p1', name: 'Relay' }],
+      models: [{ id: 'm1', displayName: 'Claude', enabled: true }, { id: 'm2', displayName: 'GPT', enabled: true }],
+    });
+    assert.equal(badgeEl?.textContent, '2/2 on', 'Live badge updater must stay attached (not pruned during initial render)');
+
+    const detachedSlot = dockDoc.createElement('div');
+    assert.equal(detachedSlot.isConnected, false);
+    const detachedCard = uiMod.mountInDock(detachedSlot, { doc: dockDoc, lang: 'en' });
+    assert.equal(detachedCard.querySelector('[data-testid="prism-dock-cm-badge"]')?.textContent, '2/2 on', 'Defensive initial mount on detached slot must still write badge text');
+  } finally {
+    globalThis.__agPrismCustomModelsSettingsUi = prevGlobalCmUi;
+  }
+
+  // 3) [CAND-3] & [CAND-12]: vault tombstones, retry on failure, fresh-port pre-hydrate merge, same-port no-dup, pagehide/beforeunload flush & dispose({flush:true})
+  const makeStorage = () => {
+    const map = new Map();
+    return { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
+  };
+  const makeMockWin = (storage) => {
+    const ls = new Map();
+    return {
+      localStorage: storage,
+      _listeners: ls,
+      addEventListener(t, fn) { if (!ls.has(t)) ls.set(t, []); ls.get(t).push(fn); },
+      removeEventListener(t, fn) { if (ls.has(t)) ls.set(t, ls.get(t).filter((f) => f !== fn)); },
+      dispatchEvent(ev) { for (const fn of [...(ls.get(ev.type) || [])]) fn(ev); },
+    };
+  };
+
+  const savedPayloads = [];
+  let nextSaveOk = true;
+  let daemonVault = { threads: {}, archives: [] };
+  const tombBridge = {
+    isOnline: () => true,
+    call: async (action, payload) => {
+      if (action === 'save-vault') {
+        savedPayloads.push(JSON.parse(JSON.stringify(payload)));
+        return { ok: nextSaveOk };
+      }
+      if (action === 'load-vault') return { ok: true, threads: JSON.parse(JSON.stringify(daemonVault.threads)), archives: JSON.parse(JSON.stringify(daemonVault.archives)) };
+      return { ok: true };
+    },
+  };
+
+  const win1 = makeMockWin(makeStorage());
+  const v1 = cmExtras.createSessionVault(win1, tombBridge);
+  assert.equal((win1._listeners.get('pagehide') || []).length, 1, 'Vault must register pagehide flush listener');
+  assert.equal((win1._listeners.get('beforeunload') || []).length, 1, 'Vault must register beforeunload flush listener');
+
+  v1.save('t1', [{ role: 'user', content: 'Drop me' }]);
+  const { archivedId } = v1.archiveAndNew('t2', [{ role: 'user', content: 'Archive me' }]);
+  v1.clear('t1');
+  v1.deleteHistory(archivedId);
+  // Simulate transient save failure -> tombstones must be retained and retried
+  nextSaveOk = false;
+  win1.dispatchEvent({ type: 'pagehide' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(savedPayloads.length, 1, 'pagehide must synchronously flush pending save-vault');
+  assert.deepEqual(savedPayloads[0].deletedThreads.sort(), ['t1', 't2']);
+  assert.deepEqual(savedPayloads[0].deletedArchives, [archivedId]);
+
+  // Retry succeeds via beforeunload -> tombstones cleared on subsequent saves
+  nextSaveOk = true;
+  win1.dispatchEvent({ type: 'beforeunload' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(savedPayloads.length, 2, 'Failed save must stay dirty and retry on beforeunload');
+  assert.deepEqual(savedPayloads[1].deletedThreads.sort(), ['t1', 't2']);
+  assert.deepEqual(savedPayloads[1].deletedArchives, [archivedId]);
+
+  v1.save('t3', [{ role: 'user', content: 'Fresh thread after tombstone ack' }]);
+  v1.flushDaemonSave();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(savedPayloads.length, 3);
+  assert.equal(savedPayloads[2].deletedThreads, undefined, 'Acknowledged deletedThreads must not resend');
+  assert.equal(savedPayloads[2].deletedArchives, undefined, 'Acknowledged deletedArchives must not resend');
+
+  v1.clearAllHistory();
+  v1.dispose({ flush: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(savedPayloads.length, 4, 'dispose({ flush: true }) must flush pending save-vault');
+  assert.equal(savedPayloads[3].clearArchives, true, 'clearAllHistory must send clearArchives tombstone');
+  assert.equal((win1._listeners.get('pagehide') || []).length, 0, 'dispose must remove pagehide listener');
+  assert.equal((win1._listeners.get('beforeunload') || []).length, 0, 'dispose must remove beforeunload listener');
+
+  // Pre-hydrate merge on fresh port vs cleared thread vs same-port reload
+  daemonVault = {
+    threads: {
+      'cas-merge': [{ role: 'user', content: 'Old Q' }, { role: 'assistant', content: 'Old A' }],
+      'cas-cleared': [{ role: 'user', content: 'Should stay deleted' }],
+      'cas-same': [{ role: 'user', content: 'Local Q' }, { role: 'assistant', content: 'Local A' }],
+    },
+    archives: [],
+  };
+  const winFresh = makeMockWin(makeStorage());
+  const vFresh = cmExtras.createSessionVault(winFresh, tombBridge);
+  vFresh.save('cas-merge', [{ role: 'user', content: 'New follow-up before hydrate' }]);
+  vFresh.clear('cas-cleared');
+  const changedFresh = await vFresh.hydrateFromDaemon();
+  assert.equal(changedFresh, true);
+  assert.deepEqual(
+    vFresh.load('cas-merge').map((m) => m.content),
+    ['Old Q', 'Old A', 'New follow-up before hydrate'],
+    'Fresh-port pre-hydrate messages must merge AFTER daemon history instead of clobbering it'
+  );
+  assert.deepEqual(vFresh.load('cas-cleared'), [], 'Explicitly cleared thread before hydration must NOT resurrect daemon history');
+  const beforeMergeFlush = savedPayloads.length;
+  vFresh.dispose({ flush: true });
+  assert.equal(savedPayloads.length, beforeMergeFlush + 1, 'Pre-hydrate merge must schedule flush of merged transcript');
+  assert.equal(savedPayloads[savedPayloads.length - 1].threads['cas-merge'].length, 3);
+
+  // Same-port reload where localStorage already had cas-same at boot -> must NOT duplicate messages
+  const sameStore = makeStorage();
+  sameStore.setItem('ag_prism_cm_threads_v2', JSON.stringify({ 'cas-same': [{ role: 'user', content: 'Local Q' }, { role: 'assistant', content: 'Local A' }] }));
+  const vSame = cmExtras.createSessionVault(makeMockWin(sameStore), tombBridge);
+  await vSame.hydrateFromDaemon();
+  assert.equal(vSame.load('cas-same').length, 2, 'Same-port reload must not duplicate threads already loaded from localStorage');
+  vSame.dispose();
+
+  // 4) [CAND-14] findHostComposerFooter .surface-composer-card fallback & side-panel exclusion
+  const cardDoc = makeMiniDom('en');
+  const dockWrap = cardDoc.createElement('div'); dockWrap.setAttribute('data-testid', 'ag-prism-dock-host');
+  const dockCard = cardDoc.createElement('div'); dockCard.className = 'surface-composer-card';
+  dockWrap.appendChild(dockCard); cardDoc.body.appendChild(dockWrap);
+  assert.equal(cmExtras.findHostComposerFooter(cardDoc), null, '.surface-composer-card inside Prism Dock must be ignored');
+  const mainCard = cardDoc.createElement('div'); mainCard.className = 'surface-composer-card';
+  cardDoc.body.appendChild(mainCard);
+  assert.equal(cmExtras.findHostComposerFooter(cardDoc), mainCard, 'findHostComposerFooter must fall back to main .surface-composer-card');
+
+  // 5) Full client integration: [CAND-3] pre-hydrate merge with live dispatched task, [CAND-14] detached drawer cleanup, [CAND-12] destroy() flushes save-vault before bridge.dispose()
+  const cDoc = makeMiniDom('en');
+  const dockHostEl = cDoc.createElement('div'); dockHostEl.setAttribute('data-testid', 'ag-prism-dock-host'); dockHostEl.setAttribute('data-dock-open', '0');
+  cDoc.body.appendChild(dockHostEl);
+  const cWinListeners = new Map();
+  let moActive = 0;
+  class TrackedMO {
+    constructor(cb) { this.cb = cb; this.connected = false; }
+    observe() { if (!this.connected) { this.connected = true; moActive += 1; } }
+    disconnect() { if (this.connected) { this.connected = false; moActive -= 1; } }
+  }
+  const cStorage = makeStorage();
+  let resolveLoadVault = null;
+  const cRpcCalls = [];
+  const sandbox = {
+    document: cDoc, navigator: { language: 'en' }, console, localStorage: cStorage, innerWidth: 1440,
+    MutationObserver: TrackedMO,
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
+    addEventListener(t, fn) { if (!cWinListeners.has(t)) cWinListeners.set(t, []); cWinListeners.get(t).push(fn); },
+    removeEventListener(t, fn) { if (cWinListeners.has(t)) cWinListeners.set(t, cWinListeners.get(t).filter((f) => f !== fn)); },
+    __agPrismCustomModelsDisableAutoBoot: true,
+    __agPrismCustomModelsCall: (raw) => {
+      const req = JSON.parse(raw);
+      cRpcCalls.push(req);
+      if (req.action === 'load-vault') {
+        resolveLoadVault = () => sandbox.__agPrismCustomModelsResolve?.(req.id, {
+          ok: true,
+          threads: { global: [{ role: 'user', content: 'Prior restart turn' }, { role: 'assistant', content: 'Prior restart reply' }] },
+          archives: [],
+        });
+      } else if (req.action === 'get-state') {
+        sandbox.__agPrismCustomModelsResolve?.(req.id, { ok: true, activeModelId: 'm1', providers: [{ id: 'p1', name: 'Relay' }], models: [{ id: 'm1', displayName: 'Claude', enabled: true }] });
+      } else {
+        sandbox.__agPrismCustomModelsResolve?.(req.id, { ok: true });
+      }
+    },
+  };
+  sandbox.window = sandbox; sandbox.globalThis = sandbox;
+  const vmCtx = vm.createContext(sandbox);
+  for (const rel of [
+    'vendor/custom-models/custom-models-context-bridge.js',
+    'vendor/custom-models/custom-models-composer-extras.js',
+    'vendor/custom-models/custom-models-ui-kit.js',
+    'vendor/custom-models/custom-models-ux-pro.js',
+    'vendor/custom-models/custom-models-settings-ui.js',
+    'vendor/custom-models/custom-models-client.js',
+  ]) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), vmCtx, { filename: rel });
+  }
+  const ctl = sandbox.__agPrismCustomModelsFactory({ window: sandbox, document: cDoc });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(resolveLoadVault, 'Client must issue load-vault on boot');
+
+  // Start dispatched task BEFORE load-vault resolves -> then resolve load-vault -> must preserve prior restart turn
+  ctl.onDispatchedTaskEvent({ type: 'start', taskId: 't-pre', promptPreview: 'Pre-hydrate task', modelLabel: 'Claude', autoOpen: false });
+  resolveLoadVault();
+  await new Promise((r) => setTimeout(r, 20));
+  const storedAfterMerge = JSON.parse(cStorage.getItem('ag_prism_cm_threads_v2') || '{}');
+  assert.equal(storedAfterMerge.global?.length, 4, 'Client pre-hydrate merge must keep both prior restart turns AND live dispatched task');
+  assert.equal(storedAfterMerge.global[0].content, 'Prior restart turn');
+
+  // [CAND-14] Detached drawer remount must clean up previous dockCtl (no listener / MO leak)
+  ctl.openDrawer('m1');
+  const firstDrawer = cDoc.querySelector('[data-testid="prism-custom-models-drawer"]');
+  assert.ok(firstDrawer);
+  assert.equal((cWinListeners.get('resize') || []).length, 1);
+  assert.equal((cWinListeners.get('ag-prism-dock-layout') || []).length, 1);
+  const moBeforeDetach = moActive;
+  firstDrawer.remove(); // simulate host DOM re-render detaching drawer
+  ctl.openDrawer('m1');
+  assert.equal((cWinListeners.get('resize') || []).length, 1, 'Detached drawer remount must clean up previous resize listener');
+  assert.equal((cWinListeners.get('ag-prism-dock-layout') || []).length, 1, 'Detached drawer remount must clean up previous ag-prism-dock-layout listener');
+  assert.equal(moActive, moBeforeDetach, 'Detached drawer remount must disconnect previous dock MutationObserver');
+
+  // [CAND-12] destroy() must flush pending debounced save-vault BEFORE bridge.dispose()
+  ctl.onDispatchedTaskEvent({ type: 'done', taskId: 't-pre', content: 'Finished right before teardown' });
+  const savesBeforeDestroy = cRpcCalls.filter((r) => r.action === 'save-vault').length;
+  ctl.destroy();
+  const savesAfterDestroy = cRpcCalls.filter((r) => r.action === 'save-vault');
+  assert.equal(savesAfterDestroy.length, savesBeforeDestroy + 1, 'client.destroy() must flush pending save-vault before bridge.dispose()');
+  assert.ok(JSON.stringify(savesAfterDestroy[savesAfterDestroy.length - 1].payload).includes('Finished right before teardown'));
+  assert.equal((cWinListeners.get('resize') || []).length, 0);
+  assert.equal((cWinListeners.get('pagehide') || []).length, 0);
+});

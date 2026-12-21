@@ -169,14 +169,25 @@ export const MCP_TOOLS = Object.freeze([
 
 function formatTaskResultMarkdown(r) {
   if (!r || !r.ok) {
-    return `### [FAILED] ${r?.title || 'Task'} (${r?.model || 'model'})\nError: ${sanitizeSecretText(r?.error || 'Execution failed')}`;
+    const lines = [
+      `### [FAILED] ${r?.title || 'Task'} (${r?.model || 'model'})\nError: ${sanitizeSecretText(r?.error || 'Execution failed')}`,
+    ];
+    if (r?.changedFiles?.length || r?.undoIds?.length) {
+      lines.push('> Warning: Workspace file modifications below WERE ALREADY APPLIED before the task failed. Inspect the diffs or call `undo_dispatched_edits` with these `undoIds` to roll back.');
+      lines.push(
+        `\n**Changed Files (${r.changedFiles?.length || 0})** | Rollback undoIds: \`${JSON.stringify(r.undoIds || [])}\`:`,
+        ...(r.changedFiles || []).map((f) => `- \`${f.path}\` (+${f.added}/-${f.removed}) [undoId: \`${f.undoId}\`]\n\`\`\`diff\n${f.diff}\n\`\`\``)
+      );
+    }
+    return lines.join('\n');
   }
   if (r.asyncPending) {
     const statusBadge = r.status === 'pending-approval' ? 'AWAITING USER APPROVAL IN DRAWER' : 'RUNNING IN BACKGROUND';
+    const phaseNote = r.phase ? ` · phase=${r.phase}` : '';
     const thinkNote = r.reasoning ? ` · active thinking streamed: ${String(r.reasoning).length} chars` : '';
     const lines = [
       `### [${statusBadge}] ${r.title} — ${r.model} (${r.modelId}) · taskId=\`${r.taskId}\` · elapsed=${r.latencyMs}ms`,
-      `Completed tool steps so far: ${(r.toolEvents || []).length}${thinkNote}`,
+      `Completed tool steps so far: ${(r.toolEvents || []).length}${phaseNote}${thinkNote}`,
     ];
     if (r.pendingApprovalIds?.length) {
       lines.push(`Pending approval IDs in right-hand Copilot drawer: \`${r.pendingApprovalIds.join(', ')}\``);
@@ -191,12 +202,17 @@ function formatTaskResultMarkdown(r) {
     ? ` · tokens=${r.usage.inputTokens || 0}in${r.usage.cachedTokens ? `(${r.usage.cachedTokens}cached)` : ''}/${r.usage.outputTokens || 0}out`
     : '';
   const stepNote = r.stopReason === 'max_tool_steps' ? ' · synthesized-at-step-cap' : '';
-  const statusHead = r.synthesisFailed && r.changedFiles?.length ? 'PARTIAL — EDITS APPLIED, SUMMARY TIMED OUT' : 'DONE';
+  const truncNote = r.truncated ? ' · truncated' : '';
+  const statusHead = r.synthesisFailed
+    ? (r.changedFiles?.length ? 'PARTIAL — EDITS APPLIED, SUMMARY TIMED OUT' : 'PARTIAL — SYNTHESIS FAILED')
+    : 'DONE';
   const lines = [
-    `### [${statusHead}] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms${usageStr}${stepNote}`,
+    `### [${statusHead}] ${r.title} — ${r.model} (${r.modelId}) · effort=${r.reasoningEffort} · ${r.latencyMs}ms${usageStr}${stepNote}${truncNote}`,
   ];
   if (r.synthesisFailed && r.changedFiles?.length) {
     lines.push('> Warning: Workspace file modifications below ARE ALREADY APPLIED on disk. Only the final text summary timed out — inspect the diffs or use `undoIds` before re-running write steps.');
+  } else if (r.synthesisFailed) {
+    lines.push('> Warning: Final synthesis failed after completing read-only tool steps. Partial findings or error details are shown below.');
   }
   if (r.changedFiles?.length) {
     lines.push(
@@ -229,7 +245,9 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
     if (useBridge) {
       const viaDaemon = await tryForwardViaDaemonBridge(action, payload, { homeDir: opts.homeDir });
       if (viaDaemon?.__bridgeError) {
-        throw new Error(viaDaemon.__bridgeError);
+        const bErr = new Error(viaDaemon.__bridgeError);
+        if (viaDaemon.changedFiles?.length || viaDaemon.undoIds?.length) bErr.taskResult = viaDaemon;
+        throw bErr;
       }
       if (viaDaemon && typeof viaDaemon === 'object' && !/Unknown custom-models action/i.test(String(viaDaemon.error || ''))) {
         return viaDaemon;
@@ -320,7 +338,12 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
 
         if (toolName === 'dispatch_coding_task') {
           const res = await callWithDaemonPriority('dispatch-task', { waitTimeoutMs: 110000, ...args });
-          if (!res || !res.ok) throw new Error(res?.error || 'Task dispatch failed');
+          if (!res || !res.ok) {
+            if (res?.changedFiles?.length || res?.undoIds?.length) {
+              return { jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
+            }
+            throw new Error(res?.error || 'Task dispatch failed');
+          }
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
         }
 
@@ -337,7 +360,12 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
 
         if (toolName === 'get_dispatched_task') {
           const res = await callWithDaemonPriority('get-dispatched-task', args);
-          if (!res || !res.ok) throw new Error(res?.error || 'Task failed');
+          if (!res || !res.ok) {
+            if (res?.changedFiles?.length || res?.undoIds?.length) {
+              return { jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
+            }
+            throw new Error(res?.error || 'Task failed');
+          }
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
         }
 
@@ -356,10 +384,15 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
 
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${method}` } };
     } catch (err) {
+      const tr = err?.taskResult;
+      const errText =
+        tr && (tr.changedFiles?.length || tr.undoIds?.length)
+          ? formatTaskResultMarkdown(tr)
+          : sanitizeSecretText(err?.message || String(err));
       return {
         jsonrpc: '2.0',
         id: msg.id,
-        result: { isError: true, content: [{ type: 'text', text: sanitizeSecretText(err?.message || String(err)) }] },
+        result: { isError: true, content: [{ type: 'text', text: errText }] },
       };
     }
   };

@@ -149,6 +149,8 @@ export const CUSTOM_MODELS_ALLOWED_ACTIONS = new Set([
   'cancel-dispatched-task',
   'export-config',
   'import-config',
+  'load-vault',
+  'save-vault',
   'ensure-modal-ui',
 ]);
 

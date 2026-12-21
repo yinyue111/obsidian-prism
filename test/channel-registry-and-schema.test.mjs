@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { PURGE_DATA_FILES as MANIFEST_PURGE_DATA_FILES } from '../src/platform/install-manifest.cjs';
+import {
+  PROTECTED_USER_PATHS as MANIFEST_PROTECTED_USER_PATHS,
+  PURGE_DATA_FILES as MANIFEST_PURGE_DATA_FILES,
+} from '../src/platform/install-manifest.cjs';
 import { collectNativePluginEntries, createInstallManifestPayload } from '../scripts/build-common.mjs';
 
 const require = createRequire(import.meta.url);
@@ -387,6 +390,8 @@ test('CHANNEL_REGISTRY contract covers all 16 delayed/on-demand channels with va
 
 test('PURGE_DATA_FILES aligns 100% with src/platform/install-manifest.cjs and cdp.js Facade preserves all 151 legacy exports', () => {
   assert.deepEqual([...cdp.PURGE_DATA_FILES], [...MANIFEST_PURGE_DATA_FILES]);
+  assert.ok(MANIFEST_PROTECTED_USER_PATHS.includes('obsidian-prism-cm-history.json'), 'PROTECTED_USER_PATHS must preserve obsidian-prism-cm-history.json on upgrades');
+  assert.ok(MANIFEST_PURGE_DATA_FILES.includes('obsidian-prism-cm-history.json'), 'PURGE_DATA_FILES must clean obsidian-prism-cm-history.json on --purge');
 
   const missing = LEGACY_CDP_EXPORTS.filter((k) => !Object.prototype.hasOwnProperty.call(cdp, k));
   const undefs = LEGACY_CDP_EXPORTS.filter((k) => cdp[k] === undefined);

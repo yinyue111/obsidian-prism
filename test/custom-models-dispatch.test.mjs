@@ -2507,3 +2507,695 @@ test('Round-12 Joint Audit (v1.0.9 TUN Fake-IP + OPT-1..4 & OPT-9): TUN guard, b
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Round-13 Copilot Failure Hardening [A1..A5]: Responses detail + HTTP/2 salvage, no-auto-retry guard, synthesis effort timeouts/phase, cancel alreadyDone & 0600 disk history vault', async () => {
+  const { handleResponsesSseEvent } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { isTransientStreamError, clearLearnedModelMaxTokens } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { MAX_VAULT_BYTES } = await import('../vendor/custom-models/cm-history-store.mjs');
+  const { CUSTOM_MODELS_ALLOWED_ACTIONS } = await import('../src/daemon/constants.mjs');
+  const { isSensitiveInlineDiffPath } = await import('../src/daemon/inline-diff-filter.mjs');
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r13-')));
+  const wsDir = path.join(tmpDir, 'ws');
+  fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'src', 'index.js'), 'export const x = 42;\n', 'utf8');
+
+  try {
+    // 1) [A1] handleResponsesSseEvent preserves code/type/incomplete_details when message is empty
+    assert.throws(
+      () => handleResponsesSseEvent({ type: 'response.failed', response: { error: { code: 'rate_limit_exceeded', type: 'server_error' }, incomplete_details: { reason: 'max_output_tokens' } } }, {}),
+      /Responses stream failed \(rate_limit_exceeded\/server_error\/max_output_tokens\)/
+    );
+
+    // 2) [A2] isTransientStreamError respects "Do not automatically retry" directive
+    assert.equal(
+      isTransientStreamError('Upstream connection reset by peer (HTTP/2 INTERNAL_ERROR). Content may be incomplete. Do not automatically retry the same request.'),
+      false,
+      'Must NOT auto-retry when relay explicitly forbids automatic retry'
+    );
+    assert.equal(isTransientStreamError('Upstream connection reset by peer'), true);
+
+    // 3) [A1 + A2] Both "Responses stream failed" and "HTTP/2 INTERNAL_ERROR" trigger runThinkingSalvage (with phase='salvaging') when >=800 thinking chars exist
+    const bigThink = 'Deep analysis of architecture and edge cases. '.repeat(25);
+    const entry = { id: 'm-r13', providerId: 'p1', protocol: 'openai-completions', baseUrl: 'https://r13.test/v1', apiKey: 'sk-r13', modelId: 'gpt-6.3-astra', displayName: 'GPT 6.3 Astra', enabled: true };
+    for (const errMsg of [
+      'Responses stream failed (server_error)',
+      'Upstream connection reset by peer (HTTP/2 INTERNAL_ERROR). Content may be incomplete. Do not automatically retry the same request.',
+    ]) {
+      let callCount = 0;
+      const phases = [];
+      const res = await runCustomModelAgentLoop({
+        entry,
+        messages: [{ role: 'user', content: 'Review architecture' }],
+        workspaceRoot: wsDir,
+        homeDir: tmpDir,
+        enableTools: false,
+        skipDnsLookup: true,
+        onChunk: (c) => { if (c.phase) phases.push(c.phase); },
+        fetchImpl: async () => {
+          callCount += 1;
+          if (callCount === 1) {
+            return makeSseResponse([
+              `data: {"choices":[{"delta":{"reasoning_content":${JSON.stringify(bigThink)}}}]}`,
+              `data: {"error":{"message":${JSON.stringify(errMsg)}}}`,
+            ]);
+          }
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"Salvaged final answer from completed thinking."}}]}',
+            'data: [DONE]',
+          ]);
+        },
+      });
+      assert.equal(callCount, 2, `Should fail once without blind retry and salvage once for: ${errMsg}`);
+      assert.match(res.content, /Salvaged final answer/);
+      assert.ok(phases.includes('salvaging'), 'Must emit salvaging phase during thinking salvage');
+    }
+
+    // 4) [A3] Synthesis timeouts derive from effOverride (not baseTimeoutEffort) and emit phase='synthesizing' -> 'retrying' + surface phase in pending snapshot
+    const loopSrc = fs.readFileSync(path.join(ROOT, 'vendor', 'custom-models', 'agent-loop.mjs'), 'utf8');
+    assert.match(loopSrc, /timeoutEffort:\s*effOverride/);
+    assert.equal(/Math\.max\(300000,\s*synthFloor\.firstByteMs\)/.test(loopSrc), false, 'Must not force 300s floor on low/medium synthesis');
+
+    let synthCall = 0;
+    const synthPhases = [];
+    const synthEffortsSeen = [];
+    const synthRes = await runCustomModelAgentLoop({
+      entry,
+      messages: [{ role: 'user', content: 'Inspect workspace and summarize' }],
+      reasoningEffort: 'max',
+      workspaceRoot: wsDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      allowTerminal: false,
+      skipDnsLookup: true,
+      maxToolSteps: 2,
+      maxTotalTimeoutMs: 600000,
+      onChunk: (c) => { if (c.phase) synthPhases.push(c.phase); },
+      fetchImpl: async (_url, init) => {
+        synthCall += 1;
+        const body = JSON.parse(String(init?.body || '{}'));
+        const isSynth = (body.messages || []).some((m) => /Tool-call step budget|Read\/time reserve reached/i.test(String(m?.content || '')));
+        if (!isSynth) {
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c${synthCall}","function":{"name":"list_workspace_files","arguments":"{}"}}]}}]}`,
+            'data: [DONE]',
+          ]);
+        }
+        const eff = body.reasoning?.effort || body.reasoning_effort || '';
+        synthEffortsSeen.push(eff);
+        if (eff !== 'low') {
+          throw new Error('Stream first-byte timed out after 150000ms without data');
+        }
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Low-effort synthesis succeeded."}}]}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+    assert.match(synthRes.content, /Low-effort synthesis succeeded/);
+    assert.ok(synthPhases.includes('synthesizing'), 'Must emit synthesizing phase');
+    assert.ok(synthPhases.includes('retrying'), 'Must emit retrying phase on low-effort fallback');
+    assert.ok(synthEffortsSeen.includes('low'), 'Must downgrade synthesis effort to low after timeout');
+
+    // 5) [A3 + A4] formatPendingTaskSnapshot surfaces phase, and cancelServiceDispatchedTask returns cancelled:false + alreadyDone:true on finished tasks
+    const cfgPath = path.join(tmpDir, 'cm-r13.json');
+    let releaseSlow;
+    const slowGate = new Promise((r) => { releaseSlow = r; });
+    let svcMode = 'fast';
+    const svc = createCustomModelsService({
+      configPath: cfgPath,
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async (_url, init) => {
+        if (svcMode === 'slow') {
+          await new Promise((resolve, reject) => {
+            slowGate.then(resolve);
+            init?.signal?.addEventListener('abort', () => reject(init.signal.reason || new Error('Cancelled')), { once: true });
+          });
+        }
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Task finished cleanly."}}]}', 'data: [DONE]']);
+      },
+    });
+    svc.saveProvider({ name: 'R13', protocol: 'openai-completions', baseUrl: 'https://r13.test/v1', apiKey: 'sk-r13', models: [{ modelId: 'gpt-6.3-astra', enabled: true }] });
+
+    const doneTask = await svc.handleAction('dispatch-task', { workspaceRoot: wsDir, task: 'Fast complete' });
+    assert.equal(doneTask.status, 'completed');
+    const cancelAfterDone = await svc.handleAction('cancel-dispatched-task', { taskId: doneTask.taskId });
+    assert.equal(cancelAfterDone.ok, true);
+    assert.equal(cancelAfterDone.status, 'completed');
+    assert.equal(cancelAfterDone.cancelled, false, 'Cancel on already-completed task must return cancelled:false');
+    assert.equal(cancelAfterDone.alreadyDone, true, 'Cancel on already-completed task must set alreadyDone:true');
+    const fetchedDone = await svc.handleAction('get-dispatched-task', { taskId: doneTask.taskId, waitMs: 50 });
+    assert.equal(fetchedDone.ok, true);
+    assert.match(fetchedDone.content, /Task finished cleanly/);
+
+    svcMode = 'slow';
+    const slowPending = await svc.handleAction('dispatch-task', { workspaceRoot: wsDir, task: 'Slow task', waitTimeoutMs: 40 });
+    assert.equal(slowPending.asyncPending, true);
+    const liveRec = svc._dispatchedTasks.get(slowPending.taskId);
+    liveRec.phase = 'synthesizing';
+    const polledPending = await svc.handleAction('get-dispatched-task', { taskId: slowPending.taskId, waitMs: 20 });
+    assert.equal(polledPending.phase, 'synthesizing');
+    assert.match(polledPending.content, /\[phase: synthesizing\]/);
+    const cancelRunning = await svc.handleAction('cancel-dispatched-task', { taskId: slowPending.taskId });
+    assert.equal(cancelRunning.cancelled, true);
+    assert.equal(cancelRunning.alreadyDone, undefined);
+    releaseSlow();
+
+    // 6) [A5] Persistent 0600 disk history vault survives service restart, enforces caps/redaction/image-strip/symlink guard
+    assert.equal(CUSTOM_MODELS_ALLOWED_ACTIONS.has('load-vault'), true);
+    assert.equal(CUSTOM_MODELS_ALLOWED_ACTIONS.has('save-vault'), true);
+    assert.equal(isSensitiveInlineDiffPath('/tmp/obsidian-prism-cm-history.json'), true);
+
+    const emptyVault = await svc.handleAction('load-vault', {});
+    assert.deepEqual(emptyVault, { ok: true, threads: {}, archives: [] });
+
+    const manyThreads = {};
+    for (let i = 0; i < 16; i++) {
+      manyThreads[`t-${i}`] = Array.from({ length: 30 }, (_, j) => ({
+        role: j % 2 === 0 ? 'user' : 'assistant',
+        content: `msg-${i}-${j} sk-secret1234567890 data:image/png;base64,AAAA1234`,
+        reasoning: 'think '.repeat(20),
+      }));
+    }
+    const manyArchives = Array.from({ length: 28 }, (_, i) => ({
+      id: `arch-${i}`, title: `Archive ${i}`, model: 'claude-opus-5-5', updatedAt: Date.now() - i * 1000,
+      messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }],
+    }));
+    const saveRes = await svc.handleAction('save-vault', { threads: manyThreads, archives: manyArchives });
+    assert.equal(saveRes.ok, true);
+    assert.ok(saveRes.bytes > 0 && saveRes.bytes <= MAX_VAULT_BYTES, `Vault file must stay <= 600KB (got ${saveRes.bytes})`);
+
+    const histPath = path.join(tmpDir, '.gemini', 'config', 'obsidian-prism-cm-history.json');
+    assert.equal(fs.statSync(histPath).mode & 0o777, 0o600, 'History store must be mode 0600');
+
+    // Simulate Antigravity ephemeral port restart with a fresh service instance reading the same homeDir
+    const svc2 = createCustomModelsService({ configPath: cfgPath, homeDir: tmpDir, skipDnsLookup: true });
+    const loaded = await svc2.handleAction('load-vault', {});
+    assert.equal(loaded.ok, true);
+    assert.ok(Object.keys(loaded.threads).length <= 12, 'Threads must be capped at <= 12');
+    assert.ok(loaded.archives.length <= 24, 'Archives must be capped at <= 24');
+    const sampleThread = Object.values(loaded.threads)[0];
+    assert.ok(sampleThread.length <= 24, 'Messages per thread must be capped at <= 24');
+    assert.equal(JSON.stringify(loaded).includes('sk-secret1234567890'), false, 'Secrets must be redacted in persisted vault');
+    assert.equal(JSON.stringify(loaded).includes('data:image/png;base64'), false, 'Base64 images must be stripped in persisted vault');
+
+    // Symlink attack refusal on both load-vault and save-vault
+    const symTarget = path.join(tmpDir, 'sym-target.json');
+    fs.writeFileSync(symTarget, '{"threads":{"evil":[{"role":"user","content":"stolen"}]}}', 'utf8');
+    fs.unlinkSync(histPath);
+    fs.symlinkSync(symTarget, histPath);
+    const symLoad = await svc2.handleAction('load-vault', {});
+    assert.equal(symLoad.ok, false, 'load-vault must refuse symbolic link');
+    assert.deepEqual(symLoad.threads, {});
+    await assert.rejects(() => svc2.handleAction('save-vault', { threads: {}, archives: [] }), /symbolic link/i);
+
+    await svc.dispose();
+    await svc2.dispose();
+  } finally {
+    clearLearnedModelMaxTokens();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Round-14 Tri-Model Audit Hardening [CAND-1..10, 13, 14]: vault tiers/quarantine/merge, rollback on failure, cancel race, compactor tool-pair, synthesis/truncation/salvage, ReDoS, multiline SSE & sensitive paths', async () => {
+  const { streamProviderChat, clearLearnedModelMaxTokens } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { extractChunkUsage } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { compactConversationHistory } = await import('../vendor/custom-models/context-compactor.mjs');
+  const { loadCustomModelsVault, saveCustomModelsVault, MAX_VAULT_BYTES } = await import('../vendor/custom-models/cm-history-store.mjs');
+  const { atomicWriteFileExclusiveSync, atomicWriteFileExclusiveAsync } = await import('../src/security/net-guard.mjs');
+  const { isSensitiveInlineDiffPath } = await import('../src/daemon/inline-diff-filter.mjs');
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r14-')));
+  const wsDir = path.join(tmpDir, 'ws');
+  fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'src', 'app.js'), 'export const greeting = "foo bar baz";\n', 'utf8');
+  const prevBridgeEnv = process.env.PRISM_CM_BRIDGE_STATE_PATH;
+  process.env.PRISM_CM_BRIDGE_STATE_PATH = path.join(tmpDir, '.gemini', 'config', 'obsidian-prism-cm-bridge.json');
+
+  let bridgeSrv = null;
+  try {
+    // [CAND-1] ToolEvents/compaction tier scaling shrinks huge payloads <= 600KB; over-budget refuses to wipe disk
+    const vaultPath = path.join(tmpDir, 'vault-cand1.json');
+    const hugeThreads = {};
+    for (let i = 0; i < 12; i++) {
+      hugeThreads[`huge-${i}`] = Array.from({ length: 24 }, (_, j) => ({
+        role: j % 2 === 0 ? 'user' : 'assistant',
+        content: 'C'.repeat(4000),
+        reasoning: 'R'.repeat(2000),
+        toolEvents: Array.from({ length: 10 }, (_, k) => ({
+          name: `edit_${k}`,
+          summary: 'S'.repeat(200),
+          status: 'done',
+          diffText: '+'.repeat(3200),
+          outputPreview: 'O'.repeat(500),
+        })),
+        compaction: {
+          mode: 'auto',
+          compactedCount: 8,
+          keptTailCount: 4,
+          beforeTokens: 90000,
+          afterTokens: 12000,
+          summary: 'M'.repeat(8000),
+          anchorContent: 'A'.repeat(9000),
+        },
+      }));
+    }
+    const shrunk = saveCustomModelsVault({ threads: hugeThreads, archives: [] }, { historyPath: vaultPath });
+    assert.equal(shrunk.ok, true, 'Huge toolEvents+compaction vault must shrink smoothly within 600KB');
+    assert.ok(shrunk.bytes > 0 && shrunk.bytes <= MAX_VAULT_BYTES);
+
+    const budgetVaultPath = path.join(tmpDir, 'vault-budget.json');
+    assert.equal(
+      saveCustomModelsVault({ threads: { survivor: [{ role: 'user', content: 'must survive' }] }, archives: [] }, { historyPath: budgetVaultPath }).ok,
+      true
+    );
+    const overRes = saveCustomModelsVault(
+      { threads: { huge: [{ role: 'user', content: 'Z'.repeat(2000) }] }, archives: [] },
+      { historyPath: budgetVaultPath, maxBytes: 120 }
+    );
+    assert.equal(overRes.ok, false);
+    assert.equal(overRes.error, 'vault_over_budget');
+    const stillThere = loadCustomModelsVault({ historyPath: budgetVaultPath });
+    assert.equal(stillThere.ok, true);
+    assert.equal(stillThere.threads.survivor?.[0]?.content, 'must survive', 'Over-budget save must NOT overwrite existing disk vault');
+
+    // [CAND-2] Corrupt JSON quarantine (0600) for both config & vault, non-ENOENT error reporting, and fsync atomic writes
+    const syncAtom = path.join(tmpDir, 'fsync-sync.json');
+    const asyncAtom = path.join(tmpDir, 'fsync-async.json');
+    atomicWriteFileExclusiveSync(syncAtom, '{"ok":1}\n', 0o600);
+    await atomicWriteFileExclusiveAsync(asyncAtom, '{"ok":2}\n', 0o600);
+    assert.equal(fs.statSync(syncAtom).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(asyncAtom).mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(syncAtom, 'utf8'), '{"ok":1}\n');
+    assert.equal(fs.readFileSync(asyncAtom, 'utf8'), '{"ok":2}\n');
+
+    const corruptCfg = path.join(tmpDir, 'obsidian-prism-custom-models.json');
+    fs.writeFileSync(corruptCfg, '{"providers":[{"apiKey":"sk-keep-me"', { mode: 0o600 });
+    const corruptSvc = createCustomModelsService({ configPath: corruptCfg, homeDir: tmpDir, skipDnsLookup: true });
+    assert.deepEqual((await corruptSvc.handleAction('get-state', {})).providers, []);
+    const cfgCorruptFiles = fs.readdirSync(tmpDir).filter((f) => f.startsWith('obsidian-prism-custom-models.json.corrupt-'));
+    assert.equal(cfgCorruptFiles.length, 1, 'Corrupt config must be quarantined as .corrupt-<ts>');
+    assert.equal(fs.statSync(path.join(tmpDir, cfgCorruptFiles[0])).mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(path.join(tmpDir, cfgCorruptFiles[0]), 'utf8'), '{"providers":[{"apiKey":"sk-keep-me"');
+    await corruptSvc.dispose();
+
+    const corruptVault = path.join(tmpDir, 'obsidian-prism-cm-history.json');
+    fs.writeFileSync(corruptVault, '{"threads":{"broken":', { mode: 0o600 });
+    const badVaultRes = loadCustomModelsVault({ historyPath: corruptVault });
+    assert.equal(badVaultRes.ok, false, 'Corrupt vault must return ok:false instead of silent empty success');
+    assert.ok(badVaultRes.error);
+    const vaultCorruptFiles = fs.readdirSync(tmpDir).filter((f) => f.startsWith('obsidian-prism-cm-history.json.corrupt-'));
+    assert.equal(vaultCorruptFiles.length, 1, 'Corrupt vault must be quarantined as .corrupt-<ts>');
+    assert.equal(fs.statSync(path.join(tmpDir, vaultCorruptFiles[0])).mode & 0o777, 0o600);
+    assert.deepEqual(loadCustomModelsVault({ historyPath: corruptVault }), { ok: true, threads: {}, archives: [] });
+
+    // [CAND-3] Cross-window merge + deletedThreads / empty [] / deletedArchives / clearArchives tombstones
+    const mergeVaultPath = path.join(tmpDir, 'vault-merge.json');
+    saveCustomModelsVault(
+      {
+        threads: { 't-a': [{ role: 'user', content: 'window A' }] },
+        archives: [{ id: 'arch-a', title: 'A', updatedAt: 100, messages: [{ role: 'user', content: 'a1' }] }],
+      },
+      { historyPath: mergeVaultPath }
+    );
+    saveCustomModelsVault(
+      {
+        threads: { 't-b': [{ role: 'user', content: 'window B' }] },
+        archives: [{ id: 'arch-b', title: 'B', updatedAt: 200, messages: [{ role: 'user', content: 'b1' }] }],
+      },
+      { historyPath: mergeVaultPath }
+    );
+    const merged1 = loadCustomModelsVault({ historyPath: mergeVaultPath });
+    assert.equal(merged1.threads['t-a']?.[0]?.content, 'window A', 'Disjoint disk thread must be preserved');
+    assert.equal(merged1.threads['t-b']?.[0]?.content, 'window B');
+    assert.deepEqual(merged1.archives.map((a) => a.id), ['arch-b', 'arch-a']);
+
+    saveCustomModelsVault(
+      { threads: { 't-b': [{ role: 'user', content: 'window B2' }] }, deletedThreads: ['t-a'], deletedArchives: ['arch-a'] },
+      { historyPath: mergeVaultPath }
+    );
+    const merged2 = loadCustomModelsVault({ historyPath: mergeVaultPath });
+    assert.equal(merged2.threads['t-a'], undefined, 'deletedThreads tombstone must remove disk thread');
+    assert.equal(merged2.threads['t-b']?.[0]?.content, 'window B2');
+    assert.deepEqual(merged2.archives.map((a) => a.id), ['arch-b']);
+
+    saveCustomModelsVault({ threads: { 't-b': [] }, clearArchives: true, archives: [] }, { historyPath: mergeVaultPath });
+    const merged3 = loadCustomModelsVault({ historyPath: mergeVaultPath });
+    assert.deepEqual(merged3.threads, {}, 'Explicit empty thread [] must not resurrect disk thread');
+    assert.deepEqual(merged3.archives, [], 'clearArchives:true must clear disk archives');
+
+    // [CAND-4] Failed dispatch-task / dispatch-parallel / daemon bridge / MCP preserves changedFiles & undoIds
+    let cand4Step = 0;
+    const cand4Fetch = async () => {
+      cand4Step += 1;
+      if (cand4Step % 2 === 1) {
+        return makeSseResponse([
+          `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_w1","type":"function","function":{"name":"write_workspace_file","arguments":${JSON.stringify(JSON.stringify({ path: 'src/partial.js', content: 'export const p = 1;\n' }))}}}]}}]}`,
+          'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+          'data: [DONE]',
+        ]);
+      }
+      return new Response(JSON.stringify({ error: { message: 'Hard upstream 400 after edit' } }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const cfg4 = path.join(tmpDir, 'cm-cand4.json');
+    const svc4 = createCustomModelsService({ configPath: cfg4, homeDir: tmpDir, fetchImpl: cand4Fetch, skipDnsLookup: true });
+    const p4 = svc4.saveProvider({ name: 'R14', protocol: 'openai-completions', baseUrl: 'https://r14.test/v1', apiKey: 'sk-r14', models: [{ modelId: 'gpt-r14', displayName: 'GPT R14', enabled: true }] });
+    assert.equal(p4.ok, true);
+
+    let caughtErr = null;
+    try {
+      await svc4.handleAction('dispatch-task', { title: 'Partial Edit Fail', task: 'Create partial.js', workspaceRoot: wsDir });
+    } catch (e) { caughtErr = e; }
+    assert.ok(caughtErr?.taskResult, 'Failed dispatch-task must attach taskResult with applied edits');
+    assert.equal(caughtErr.taskResult.ok, false);
+    assert.equal(caughtErr.taskResult.changedFiles.length, 1);
+    assert.equal(caughtErr.taskResult.changedFiles[0].path, 'src/partial.js');
+    assert.equal(caughtErr.taskResult.undoIds.length, 1);
+    await svc4.handleAction('undo-batch', { undoIds: caughtErr.taskResult.undoIds });
+    assert.equal(fs.existsSync(path.join(wsDir, 'src', 'partial.js')), false, 'Rollback via failed-task undoId must work');
+
+    // Parallel dispatch must surface failed subtask's changedFiles & allUndoIds
+    const parRes = await svc4.handleAction('dispatch-parallel', {
+      workspaceRoot: wsDir,
+      tasks: [{ title: 'Sub-1', task: 'Write partial.js' }],
+    });
+    assert.equal(parRes.ok, false);
+    assert.equal(parRes.results[0].changedFiles.length, 1);
+    assert.equal(parRes.allUndoIds.length, 1, 'dispatch-parallel allUndoIds must include failed subtask undoIds');
+    await svc4.handleAction('undo-batch', { undoIds: parRes.allUndoIds });
+
+    // MCP dispatch_coding_task over daemon loopback bridge must surface rollback diffs on failure with isError:true
+    bridgeSrv = new CustomModelsTaskBridgeServer({ getService: () => svc4, homeDir: tmpDir });
+    await bridgeSrv.start();
+    const mcpHandler = createMcpRequestHandler(svc4, { homeDir: tmpDir, useDaemonBridge: true });
+    const mcpFail = await mcpHandler({
+      jsonrpc: '2.0',
+      id: 41,
+      method: 'tools/call',
+      params: { name: 'dispatch_coding_task', arguments: { title: 'MCP Partial Fail', task: 'Edit then fail', workspaceRoot: wsDir } },
+    });
+    assert.equal(mcpFail.result.isError, true);
+    const mcpFailTxt = mcpFail.result.content[0].text;
+    assert.match(mcpFailTxt, /\[FAILED\]/);
+    assert.match(mcpFailTxt, /WERE ALREADY APPLIED/);
+    assert.match(mcpFailTxt, /src\/partial\.js/);
+    assert.match(mcpFailTxt, /undo_/);
+    const undoMatch = /undo_[a-z0-9-]+/i.exec(mcpFailTxt);
+    assert.ok(undoMatch, 'MCP failure markdown must include rollback undoId');
+    await svc4.handleAction('undo-batch', { undoIds: [undoMatch[0]] });
+    await bridgeSrv.stop();
+    bridgeSrv = null;
+
+    // [CAND-5] Cancellation during final tool execution must stay cancelled (never revert to running/completed)
+    const uiEvents = [];
+    let cancelledTaskId = '';
+    const svc5 = createCustomModelsService({
+      configPath: cfg4,
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      onExternalTaskEvent: (ev) => {
+        uiEvents.push(ev);
+        if (ev.type === 'start') cancelledTaskId = ev.taskId;
+        if (ev.type === 'chunk' && Array.isArray(ev.toolEvents) && ev.toolEvents.length > 0 && cancelledTaskId) {
+          const tid = cancelledTaskId;
+          cancelledTaskId = '';
+          void svc5.handleAction('cancel-dispatched-task', { taskId: tid });
+        }
+      },
+      fetchImpl: async () =>
+        makeSseResponse([
+          `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_r1","type":"function","function":{"name":"read_workspace_file","arguments":${JSON.stringify(JSON.stringify({ path: 'src/app.js' }))}}}]}}]}`,
+          'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+          'data: [DONE]',
+        ]),
+    });
+    const trackedId = { id: '' };
+    await assert.rejects(
+      () =>
+        svc5.handleAction('dispatch-task', {
+          title: 'Cancel Race',
+          task: 'Read app.js',
+          workspaceRoot: wsDir,
+          maxToolSteps: 1,
+        }),
+      /Cancelled/i
+    );
+    const startEv = uiEvents.find((e) => e.type === 'start');
+    trackedId.id = startEv.taskId;
+    const snap5 = await svc5.handleAction('get-dispatched-task', { taskId: trackedId.id, waitMs: 0 });
+    assert.equal(snap5.ok, false);
+    assert.equal(snap5.status, 'cancelled', 'Cancelled task must never revert to running or completed');
+    const nonStopDone = uiEvents.filter((e) => e.type === 'done' && !e.stopped && !e.error);
+    assert.equal(nonStopDone.length, 0, 'Cancelled task must never emit a normal completed done UI event');
+    await svc5.dispose();
+
+    // [CAND-6] 3-message [user, assistant(toolCalls), tool] compaction preserves tool pair & clips oversized tail tool
+    const msgs3 = [
+      { role: 'user', content: 'Read the huge log file' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'tc_1', name: 'read_workspace_file', args: { path: 'src/app.js' } }] },
+      { role: 'tool', toolCallId: 'tc_1', toolName: 'read_workspace_file', content: 'L'.repeat(50000) },
+    ];
+    const manualComp = await compactConversationHistory({
+      entry: { modelId: 'gpt-r14', protocol: 'openai-completions' },
+      messages: msgs3,
+      mode: 'manual',
+    });
+    assert.equal(manualComp.compacted, true);
+    for (let i = 0; i < manualComp.messages.length; i++) {
+      if (manualComp.messages[i].role === 'tool') {
+        assert.equal(manualComp.messages[i - 1]?.role, 'assistant', 'Manual compaction must never orphan a tool message');
+        assert.ok(manualComp.messages[i - 1]?.toolCalls?.length > 0);
+      }
+    }
+    const ovfComp = await compactConversationHistory({
+      entry: { modelId: 'gpt-r14', protocol: 'openai-completions' },
+      messages: msgs3,
+      mode: 'overflow',
+      aggressive: true,
+    });
+    assert.equal(ovfComp.compacted, true);
+    const toolMsg = ovfComp.messages.find((m) => m.role === 'tool');
+    assert.ok(toolMsg && toolMsg.content.length < 30000, 'Aggressive overflow compaction must clip oversized final tool message');
+    assert.equal(ovfComp.messages[ovfComp.messages.indexOf(toolMsg) - 1]?.role, 'assistant');
+
+    // [CAND-7] Unconditional synthesisFailed when preamble exists + MCP read-only PARTIAL label
+    let synthStep = 0;
+    const cand7Fetch = async () => {
+      synthStep += 1;
+      if (synthStep <= 2) {
+        return makeSseResponse([
+          `data: {"choices":[{"delta":{"content":${JSON.stringify(synthStep === 1 ? 'Inspecting src/app.js first...' : '')},"tool_calls":[{"index":0,"id":"call_s${synthStep}","type":"function","function":{"name":"read_workspace_file","arguments":${JSON.stringify(JSON.stringify({ path: 'src/app.js' }))}}}]}}]}`,
+          'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+          'data: [DONE]',
+        ]);
+      }
+      return new Response(JSON.stringify({ error: { message: 'Synthesis HTTP 400 failure' } }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const svc7 = createCustomModelsService({ configPath: cfg4, homeDir: tmpDir, fetchImpl: cand7Fetch, skipDnsLookup: true });
+    const mcp7 = createMcpRequestHandler(svc7, { useDaemonBridge: false });
+    const r7 = await mcp7({
+      jsonrpc: '2.0',
+      id: 71,
+      method: 'tools/call',
+      params: { name: 'dispatch_coding_task', arguments: { title: 'RO Synth Fail', task: 'Inspect app.js', workspaceRoot: wsDir, maxToolSteps: 2 } },
+    });
+    assert.equal(Boolean(r7.result.isError), false);
+    assert.match(r7.result.content[0].text, /\[PARTIAL — SYNTHESIS FAILED\]/, 'Read-only synthesis failure with preamble must be marked PARTIAL — SYNTHESIS FAILED');
+    await svc7.dispose();
+
+    // [CAND-8] finish_reason=length / max_tokens / incomplete with partial content sets truncated:true end-to-end
+    const oaiEntry = { id: 'm8', providerId: 'p8', protocol: 'openai-completions', baseUrl: 'https://r14.test/v1', apiKey: 'sk-r14', modelId: 'gpt-r14', enabled: true };
+    const trOai = await streamProviderChat(oaiEntry, [{ role: 'user', content: 'hi' }], {
+      skipDnsLookup: true,
+      fetchImpl: async () => makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"partial answer"}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"length"}]}',
+        'data: [DONE]',
+      ]),
+    });
+    assert.equal(trOai.truncated, true, 'OpenAI finish_reason=length with partial content must set truncated:true');
+
+    const antEntry = { id: 'm8a', providerId: 'p8a', protocol: 'anthropic-messages', baseUrl: 'https://r14.test/v1', apiKey: 'sk-r14', modelId: 'claude-opus-5-5', enabled: true };
+    const trAnt = await streamProviderChat(antEntry, [{ role: 'user', content: 'hi' }], {
+      skipDnsLookup: true,
+      fetchImpl: async () => makeSseResponse([
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial claude"}}',
+        'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","usage":{"output_tokens":77}}}',
+        'data: {"type":"message_stop"}',
+      ]),
+    });
+    assert.equal(trAnt.truncated, true, 'Anthropic stop_reason=max_tokens with partial content must set truncated:true');
+    assert.equal(trAnt.usage?.outputTokens, 77, '[CAND-13c] Anthropic delta.usage must be extracted');
+
+    const respEntry = { id: 'm8r', providerId: 'p8r', protocol: 'openai-responses', baseUrl: 'https://r14.test/v1', apiKey: 'sk-r14', modelId: 'gpt-6.2-astra', enabled: true };
+    const trResp = await streamProviderChat(respEntry, [{ role: 'user', content: 'hi' }], {
+      skipDnsLookup: true,
+      fetchImpl: async () => makeSseResponse([
+        'data: {"type":"response.output_text.delta","delta":"partial resp"}',
+        'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}',
+      ]),
+    });
+    assert.equal(trResp.truncated, true, 'Responses response.incomplete must set truncated:true');
+
+    const svc8 = createCustomModelsService({
+      configPath: cfg4,
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async () => makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"cut off midway"}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"length"}]}',
+        'data: [DONE]',
+      ]),
+    });
+    const d8 = await svc8.handleAction('dispatch-task', { title: 'Trunc Test', task: 'Write long text', workspaceRoot: wsDir });
+    assert.equal(d8.truncated, true, 'dispatch-task must propagate truncated:true');
+    await svc8.dispose();
+
+    // [CAND-9] runThinkingSalvage must NOT inherit stale thinkingBlocks onto salvaged tool_use and must reset phase out of salvaging
+    const seenAntBodies = [];
+    const observedPhases = [];
+    let antCall = 0;
+    const staleThink = 'Extensive step 1 reasoning text for salvage. '.repeat(20);
+    const r9 = await runCustomModelAgentLoop({
+      entry: antEntry,
+      messages: [{ role: 'user', content: 'Inspect app.js' }],
+      workspaceRoot: wsDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      onChunk: (c) => { if (c.phase) observedPhases.push(c.phase); },
+      fetchImpl: async (_url, init) => {
+        antCall += 1;
+        seenAntBodies.push(JSON.parse(init.body));
+        if (antCall === 1) {
+          return makeSseResponse([
+            `data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+            `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":${JSON.stringify(staleThink)}}}`,
+            `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-stale-123"}}`,
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}',
+            'data: {"type":"message_stop"}',
+          ]);
+        }
+        if (antCall === 2) {
+          return makeSseResponse([
+            `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_salv1","name":"read_workspace_file","input":{"path":"src/app.js"}}}`,
+            'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}',
+            'data: {"type":"message_stop"}',
+          ]);
+        }
+        return makeSseResponse([
+          'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"All done after salvage"}}',
+          'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}',
+          'data: {"type":"message_stop"}',
+        ]);
+      },
+    });
+    assert.equal(r9.ok, true);
+    assert.match(r9.content, /All done after salvage/);
+    assert.equal(JSON.stringify(seenAntBodies[2]).includes('sig-stale-123'), false, 'Salvaged tool turn must NOT inherit stale thinkingBlocks signature');
+    assert.ok(observedPhases.includes('salvaging'));
+    assert.equal(observedPhases[observedPhases.length - 1], 'running', 'Phase must reset out of salvaging once salvage finishes');
+
+    // [CAND-10] ReDoS guard blocks catastrophic patterns & backreferences while allowing safe alternation/optional groups
+    for (const bad of ['((a+))+$', '(a|aa)+$', '(a|a?)+$', '(a)\\1', 'a'.repeat(181)]) {
+      assert.throws(
+        () => executeReadOnlyWorkspaceTool('search_in_workspace', { query: bad, isRegex: true }, wsDir),
+        /Unsafe regex pattern/,
+        `Must reject unsafe regex: ${bad}`
+      );
+    }
+    const okAlt = executeReadOnlyWorkspaceTool('search_in_workspace', { query: '(foo|qux)', isRegex: true }, wsDir);
+    assert.match(okAlt, /src\/app\.js:1/);
+    const okOpt = executeReadOnlyWorkspaceTool('search_in_workspace', { query: '(foo)? bar', isRegex: true }, wsDir);
+    assert.match(okOpt, /src\/app\.js:1/);
+
+    // [CAND-13] Multiline SSE JSON framing + dynamic remainingLoopMs() + delta.usage
+    assert.deepEqual(
+      extractChunkUsage('anthropic-messages', { type: 'message_delta', delta: { usage: { output_tokens: 42 } } }),
+      { inputTokens: undefined, outputTokens: 42, cachedTokens: undefined, cacheWriteTokens: undefined }
+    );
+    const multiSse = await streamProviderChat(oaiEntry, [{ role: 'user', content: 'multi' }], {
+      skipDnsLookup: true,
+      fetchImpl: async () => makeSseResponse([
+        ': keepalive ping',
+        'data: {"choices":[',
+        'data: {"delta":{"content":"split "}}',
+        'data: ]}',
+        '',
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',
+        'data: [DONE]',
+      ]),
+    });
+    assert.equal(multiSse.content, 'split ok', 'Hybrid SSE parser must assemble multiline split JSON data lines');
+    assert.equal(multiSse.truncated, false);
+
+    // Dynamic wall-time enforcement: Step 0 thinks ~150ms then drops -> runThinkingSalvage hangs -> aborts within remainingLoopMs()
+    let dynCall = 0;
+    const tDyn0 = Date.now();
+    const keepLoopAlive = setInterval(() => {}, 40);
+    try {
+      await assert.rejects(
+        () =>
+          runCustomModelAgentLoop({
+            entry: oaiEntry,
+            messages: [{ role: 'user', content: 'deadline test' }],
+            workspaceRoot: wsDir,
+            homeDir: tmpDir,
+            enableTools: false,
+            maxTotalTimeoutMs: 320,
+            skipDnsLookup: true,
+            fetchImpl: async (_u, init) => {
+              dynCall += 1;
+              if (dynCall === 1) {
+                await new Promise((r) => setTimeout(r, 150));
+                return makeSseResponse([
+                  `data: {"choices":[{"delta":{"reasoning_content":${JSON.stringify('Thinking deeply about deadlines. '.repeat(35))}}}]}`,
+                ]);
+              }
+              return new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => reject(init.signal.reason || new Error('aborted')), { once: true });
+              });
+            },
+          }),
+        /timed out|max wall time|aborted/i
+      );
+    } finally {
+      clearInterval(keepLoopAlive);
+    }
+    const dynElapsed = Date.now() - tDyn0;
+    assert.ok(dynCall >= 2, 'Must have entered salvage call');
+    assert.ok(dynElapsed < 1500, `Dynamic loop deadline must bound salvage tightly (elapsed=${dynElapsed}ms)`);
+
+    // [CAND-14] sensitive-path-rules.json blocks expanded purgeable configs, atomic .tmp, and .corrupt-* backups
+    for (const p of [
+      '/tmp/obsidian-prism-config.backup.json',
+      '/tmp/obsidian-prism-proxy.json',
+      '/tmp/obsidian-prism-network-proxy.json',
+      '/tmp/obsidian-prism-drafts.json',
+      '/tmp/obsidian-prism-we-props.json',
+      '/tmp/.obsidian-prism-custom-models.json.12345.a1b2c3d4e5f6.tmp',
+      '/tmp/obsidian-prism-cm-history.json.corrupt-1734567890123',
+      '/tmp/obsidian-prism-custom-models.json.corrupt-1734567890123',
+    ]) {
+      assert.equal(isSensitiveInlineDiffPath(p), true, `Must block sensitive path: ${p}`);
+    }
+    assert.equal(isSensitiveInlineDiffPath('/repo/src/proxy.json'), false);
+    assert.equal(isSensitiveInlineDiffPath('/repo/src/drafts.js'), false);
+
+    await svc4.dispose();
+  } finally {
+    if (bridgeSrv) await bridgeSrv.stop();
+    if (prevBridgeEnv === undefined) delete process.env.PRISM_CM_BRIDGE_STATE_PATH;
+    else process.env.PRISM_CM_BRIDGE_STATE_PATH = prevBridgeEnv;
+    clearLearnedModelMaxTokens();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

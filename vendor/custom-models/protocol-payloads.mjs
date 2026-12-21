@@ -558,7 +558,7 @@ function maxPositiveInt(...vals) {
 export function extractChunkUsage(protocol, obj) {
   if (!obj || typeof obj !== 'object') return null;
   if (protocol === 'anthropic-messages') {
-    const u = obj?.message?.usage || obj?.usage;
+    const u = obj?.message?.usage || obj?.usage || obj?.delta?.usage;
     if (!u || typeof u !== 'object') return null;
     const cached = Math.max(0, Number(u.cache_read_input_tokens) || 0);
     const created = Math.max(0, Number(u.cache_creation_input_tokens) || 0);
@@ -660,7 +660,12 @@ export function handleResponsesSseEvent(obj, ctx) {
   const t = String(obj?.type || '');
   if (t === 'error' || t === 'response.failed') {
     const errObj = obj?.error || obj?.response?.error;
-    const msg = errObj?.message || (typeof errObj === 'string' ? errObj : 'Responses stream failed');
+    const incReason = obj?.response?.incomplete_details?.reason || obj?.incomplete_details?.reason || '';
+    const detail = [errObj?.code, errObj?.type, incReason].filter(Boolean).join('/');
+    const rawMsg = errObj?.message || (typeof errObj === 'string' ? errObj : '');
+    const msg = rawMsg
+      ? (detail && !rawMsg.includes(detail) ? `${rawMsg} (${detail})` : rawMsg)
+      : (detail ? `Responses stream failed (${detail})` : 'Responses stream failed');
     throw new Error(String(msg));
   }
   if (t === 'response.reasoning_summary_part.added' && Number(obj?.summary_index) > 0 && ctx.hasReasoning()) {
@@ -774,4 +779,20 @@ export function applyNonStreamJsonPayload(protocol, json, ctx) {
   }
   ctx.splitter.end();
   return finishReason;
+}
+
+export function createSseDataParser() {
+  let buf = '';
+  return (line) => {
+    const t = String(line || '').trim();
+    if (!t) { const p = buf; buf = ''; if (!p) return null; try { return { obj: JSON.parse(p) }; } catch { return null; } }
+    if (!t.startsWith('data:')) return null;
+    const after = t.slice(5), piece = after.startsWith(' ') ? after.slice(1) : after;
+    if (piece.trim() === '[DONE]') { buf = ''; return { done: true }; }
+    if (!piece && !buf) return null;
+    const cand = buf ? `${buf}\n${piece}` : piece;
+    try { const obj = JSON.parse(cand); buf = ''; return { obj }; } catch {}
+    if (buf || /^[{\[]/.test(piece.trimStart())) buf = cand.length <= 2097152 ? cand : '';
+    return null;
+  };
 }

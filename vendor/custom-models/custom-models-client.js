@@ -17,7 +17,7 @@
 
     const bridge = ex.createRpcBridge(win, BINDING_NAME);
     win.__agPrismCustomModelsBridge = G.__agPrismCustomModelsBridge = bridge;
-    const sessionVault = ex?.createSessionVault ? ex.createSessionVault(win) : null;
+    const sessionVault = ex?.createSessionVault ? ex.createSessionVault(win, bridge) : null;
     const draftStore = ex?.createDraftStore ? ex.createDraftStore(win) : null;
 
     let destroyed = false, activeThreadKey = 'global', activeStreamId = '', hostSyncLimitIdx = 0, threadEpoch = 0, deferredCascadeId = null;
@@ -44,10 +44,11 @@
       if (ex?.createUiIcon) drawerSendBtn.appendChild(ex.createUiIcon(doc, stop ? 'stopSq' : 'sendUp', 14));
       else drawerSendBtn.textContent = stop ? '■' : '↑';
     };
+    const saveCur = () => sessionVault?.save(activeThreadKey, messages);
     const showUndoSnap = (lbl, snapMsgs) => {
       if (!snapMsgs?.length || !undoBanner) return;
       undoBanner.show(lbl, getCopy(doc).undoChat || 'Undo', () => {
-        messages = snapMsgs; sessionVault?.save(activeThreadKey, messages);
+        messages = snapMsgs; saveCur();
         renderAllMessages({ preserveScroll: true }); syncComposerControls();
       });
     };
@@ -58,13 +59,14 @@
       if (!st) { st = doc.createElement('style'); st.id = STYLE_ID; st.textContent = cb.ui.CLIENT_CSS; doc.head.appendChild(st); }
     }
 
+    const isOpen = () => Boolean(drawerEl && !drawerEl.hidden);
     const getEnabledModels = () => (state.models || []).filter((m) => m && m.enabled !== false);
     const getActiveModel = () => { const en = getEnabledModels(); return en.find((m) => m.id === state.activeModelId) || en[0] || null; };
     const isScrolledNearBottom = () => !drawerBodyEl || drawerBodyEl.scrollHeight - drawerBodyEl.scrollTop - (drawerBodyEl.clientHeight || 400) < 68;
     const getSettingsUi = () => win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi;
     const focusTa = () => { try { drawerTaEl?.focus?.(); } catch {} };
     const openManagerModal = (editId) => { closePopover(); getSettingsUi()?.openModal?.({ state, editId: editId || '' }); };
-    const getHostMetaFast = () => cb.probeHostConversationMeta ? cb.probeHostConversationMeta(doc, win) : { cascadeId: '', candidateWorkspace: '', windowTitle: String(doc?.title || ''), turnCount: 0 };
+    const getHostMetaFast = () => cb.probeHostConversationMeta?.(doc, win) || { cascadeId: '', candidateWorkspace: '', windowTitle: String(doc?.title || ''), turnCount: 0 };
 
     function getHostSnapshotForSend() {
       const limit = CTX_LIMIT_STEPS[hostSyncLimitIdx] || 0;
@@ -260,7 +262,7 @@
       },
       onUndo: async (ev, ownerMsg) => {
         const r = await bridge.call('undo-edit', { undoId: ev.undoId });
-        if (r?.ok) { ev.undone = true; bumpTools(ownerMsg); sessionVault?.save(activeThreadKey, messages); }
+        if (r?.ok) { ev.undone = true; bumpTools(ownerMsg); saveCur(); }
       },
       onRelay: (txt, autoSubmit) => {
         if (cb.injectIntoHostComposer(doc, win, txt, Boolean(autoSubmit)) && !autoSubmit) toastCtl?.show(isZhDoc() ? '已填入主会话输入框' : 'Inserted into main composer', false);
@@ -271,7 +273,7 @@
         if (idx < 0) return;
         showUndoSnap(isZhDoc() ? '已回退该轮及后续消息' : 'Rewound from edited turn', messages.slice());
         messages.splice(idx); restoreUserToComposer(uMsg);
-        sessionVault?.save(activeThreadKey, messages); renderAllMessages({ preserveScroll: true }); syncComposerControls(); focusTa();
+        saveCur(); renderAllMessages({ preserveScroll: true }); syncComposerControls(); focusTa();
       },
       onInsertCode: (codeTxt) => {
         if (!drawerTaEl) return;
@@ -299,7 +301,7 @@
         if (!r?.ok) {
           if (/not found/i.test(r?.error || '') && m.streaming) {
             m.streaming = false; m.dispatchTaskId = ''; m.stopped = true;
-            patchMessageInPlace(m); sessionVault?.save(activeThreadKey, messages);
+            patchMessageInPlace(m); saveCur();
           } else {
             if (btn) btn.disabled = false;
             toastCtl?.show(r?.error || 'Cancel failed', true);
@@ -314,7 +316,7 @@
         const cnt = targetMsg.role === 'user' && messages[idx + 1]?.role === 'assistant' && !messages[idx + 1].streaming ? 2 : 1;
         messages.splice(idx, cnt);
         showUndoSnap(isZhDoc() ? '已删除该轮对话' : 'Turn deleted', snap);
-        sessionVault?.save(activeThreadKey, messages); renderAllMessages({ preserveScroll: true }); syncComposerControls();
+        saveCur(); renderAllMessages({ preserveScroll: true }); syncComposerControls();
       },
     };
 
@@ -327,16 +329,13 @@
         if (ex?.renderEmptyState) {
           ex.renderEmptyState(doc, drawerBodyEl, copy, (promptTxt, useSel) => {
             if (useSel && liveSelection) attachedQuote = liveSelection.slice(0, 8000);
-            if (drawerTaEl) { drawerTaEl.value = promptTxt; draftStore?.set(activeThreadKey, promptTxt); ex?.autoResizeTextarea?.(drawerTaEl); try { drawerTaEl.focus?.(); } catch {} }
+            if (drawerTaEl) { drawerTaEl.value = promptTxt; draftStore?.set(activeThreadKey, promptTxt); ex?.autoResizeTextarea?.(drawerTaEl); focusTa(); }
             syncComposerControls();
           });
-        } else drawerBodyEl.appendChild(mk(doc, 'div', 'ag-cm-empty', copy.emptyHint));
+        } else ap(drawerBodyEl, mk(doc, 'div', 'ag-cm-empty', copy.emptyHint));
         return;
       }
-      for (const msg of messages) {
-        const card = upsertMessageCard(doc, null, msg, copy, cachedCardCallbacks);
-        msg.__domCard = card; drawerBodyEl.appendChild(card);
-      }
+      for (const msg of messages) { msg.__domCard = upsertMessageCard(doc, null, msg, copy, cachedCardCallbacks); ap(drawerBodyEl, msg.__domCard); }
       drawerBodyEl.scrollTop = keepScroll && !nearBottom ? prevTop : drawerBodyEl.scrollHeight;
       scrollFab?.sync?.();
     }
@@ -370,6 +369,7 @@
 
     function ensureDrawer() {
       if (drawerEl && drawerEl.parentElement) return drawerEl;
+      dockCtl?.cleanup?.(); dockCtl = null;
       const copy = getCopy(doc);
       const refs = ex.mountDrawerShell({
         doc, win, copy, mk, ex, initialDraft: draftStore?.get(activeThreadKey) || '',
@@ -481,14 +481,14 @@
         if (res.usage) assistantMsg.usage = res.usage;
         if (res.compaction) ex.insertCompactionCheckpoint?.(threadMsgs, res.compaction, historyPayload.__refs || 1);
         if (res.workspaceRoot && threadKey === activeThreadKey && !getExplicitWs()) resolvedWorkspace = res.workspaceRoot;
-        if (!drawerEl || drawerEl.hidden) hasUnreadBg = true;
+        if (!isOpen()) hasUnreadBg = true;
       } else if (wasStopped) {
         assistantMsg.stopped = true;
       } else {
         const errTxt = res?.error || 'Request failed';
         assistantMsg.error = true; assistantMsg.errorText = errTxt;
         assistantMsg.content = assistantMsg.content ? `${assistantMsg.content}\n\n[Error] ${errTxt}` : `[Error] ${errTxt}`;
-        if (!drawerEl || drawerEl.hidden) hasUnreadBg = true;
+        if (!isOpen()) hasUnreadBg = true;
       }
       if (!activeStreamId) setSendBtnStop(false);
       if (messages === threadMsgs) res?.compaction ? renderAllMessages() : patchMessageInPlace(assistantMsg);
@@ -509,14 +509,12 @@
       void refreshEnvAndWorkspace(false); syncComposerControls(); focusTa();
     }
 
-    function cleanupLegacyDropdownSection() {
-      try { doc.querySelectorAll?.('[data-testid="prism-custom-models-dropdown-sec"]')?.forEach?.((n) => n.remove()); } catch {}
-    }
+    const cleanupLegacyDropdownSection = () => { try { doc.querySelectorAll?.('[data-testid="prism-custom-models-dropdown-sec"]')?.forEach?.((n) => n.remove()); } catch {} };
 
     const getPillLiveStatus = () => {
       if (messages.some((m) => m?.toolEvents?.some((e) => e.status === 'pending-approval'))) return 'approval';
       if (activeStreamId || messages.some((m) => m?.streaming)) return 'streaming';
-      if (hasUnreadBg && (!drawerEl || drawerEl.hidden)) return messages[messages.length - 1]?.error ? 'error' : 'unread';
+      if (hasUnreadBg && !isOpen()) return messages[messages.length - 1]?.error ? 'error' : 'unread';
       return '';
     };
 
@@ -563,14 +561,14 @@
       if (destroyed || (syncScheduled && !immediate)) return;
       if (immediate && domSyncTimer) { clearTimeout(domSyncTimer); domSyncTimer = 0; syncScheduled = false; }
       if (syncScheduled) return;
-      if (!immediate && cachedPillEl && cachedPillEl.isConnected !== false && cachedPillEl.parentElement && (!drawerEl || drawerEl.hidden) && !doc.getElementById?.('ag-cs-settings-sec')) return;
+      if (!immediate && cachedPillEl && cachedPillEl.isConnected !== false && cachedPillEl.parentElement && !isOpen() && !doc.getElementById?.('ag-cs-settings-sec')) return;
       syncScheduled = true;
-      const delay = immediate ? 0 : Math.max(0, (drawerEl && !drawerEl.hidden ? 900 : 180) - (Date.now() - lastDomSyncAt));
+      const delay = immediate ? 0 : Math.max(0, (isOpen() ? 900 : 180) - (Date.now() - lastDomSyncAt));
       const run = () => {
         syncScheduled = false; domSyncTimer = domSyncRaf = 0; lastDomSyncAt = Date.now();
         if (destroyed) return;
         syncPillUI();
-        if (drawerEl && !drawerEl.hidden) void refreshEnvAndWorkspace(false);
+        if (isOpen()) void refreshEnvAndWorkspace(false);
         const sec = doc.getElementById?.('ag-cs-settings-sec') || doc.getElementById?.('ag-prism-settings-sec'), ui = getSettingsUi();
         if (sec) ui?.mountInSettingsSection?.(sec, { state });
         ui?.syncDockSlot?.(doc);
@@ -594,8 +592,17 @@
 
     async function refreshFromDaemon() {
       if (!bridge.isOnline()) return state;
+      void sessionVault?.hydrateFromDaemon?.((ck) => {
+        if (destroyed || !ck?.has?.(activeThreadKey)) return;
+        const ld = sessionVault.load(activeThreadKey);
+        if (!ld.length) return;
+        if (!messages.length) messages = ld;
+        else if (ld !== messages) messages.unshift(...ld.slice(-Math.max(0, 26 - messages.length)));
+        if (drawerBodyEl) renderAllMessages();
+        syncComposerControls();
+      });
       const res = await bridge.call('get-state', {});
-      if (res && res.ok) applyState(res);
+      if (res?.ok) applyState(res);
       return state;
     }
 
@@ -616,16 +623,16 @@
       if ((ev.metaKey || ev.ctrlKey) && ev.altKey && (ev.key === 'l' || ev.key === 'L' || ev.code === 'KeyL')) {
         ev.preventDefault?.(); ev.stopPropagation?.();
         const sel = cb.readMainSelectionText(doc, win);
-        if (drawerEl && !drawerEl.hidden && doc.activeElement === drawerTaEl && !sel) return hideDrawer();
-        openWithContext({ quote: sel || '' }); return;
+        if (isOpen() && doc.activeElement === drawerTaEl && !sel) return hideDrawer();
+        return openWithContext({ quote: sel || '' });
       }
       if (ev.key === 'Escape') {
         const stop = () => { ev.preventDefault?.(); ev.stopPropagation?.(); };
         if (doc.querySelector?.('[data-testid="prism-custom-models-modal"]')) { stop(); return getSettingsUi()?.closeModal?.(); }
         if (openPopoverKind) { stop(); closePopover(); }
-        else if (drawerEl && !drawerEl.hidden) {
+        else if (isOpen()) {
           stop();
-          if (dockCtl?.isDocked?.() && doc.activeElement === drawerTaEl) { try { drawerTaEl.blur?.(); } catch {} }
+          if (dockCtl?.isDocked?.() && doc.activeElement === drawerTaEl) try { drawerTaEl.blur?.(); } catch {}
           else hideDrawer();
         }
       }
@@ -639,10 +646,10 @@
     };
     let selTimer = 0;
     const onSelectionChange = () => {
-      if (!drawerEl || drawerEl.hidden || selTimer) return;
+      if (!isOpen() || selTimer) return;
       selTimer = setTimeout(() => {
         selTimer = 0;
-        if (destroyed || !drawerEl || drawerEl.hidden) return;
+        if (destroyed || !isOpen()) return;
         const selTxt = cb.readMainSelectionText(doc, win) || '';
         if (selTxt !== liveSelection) { liveSelection = selTxt; syncComposerControls(); }
       }, 60);
@@ -674,7 +681,7 @@
       openDrawer: () => openDrawerWithModel(''), renderAll: renderAllMessages, patchOne: patchMessageInPlace,
       saveVault: (k, m) => { const tk = k || activeThreadKey; if (tk === activeThreadKey && m && m !== messages) return; sessionVault?.save(tk, m || messages); }, getCopy: () => getCopy(doc),
       onStatusChange: (kind) => {
-        if (kind === 'done' && (!drawerEl || drawerEl.hidden)) hasUnreadBg = true;
+        if (kind === 'done' && !isOpen()) hasUnreadBg = true;
         syncPillUI();
         if (kind === 'done') syncComposerControls();
       },
@@ -683,14 +690,13 @@
     return {
       sync: () => { ensureStyle(); void refreshFromDaemon(); scheduleDomSync(true); },
       applyState, getState: () => state, openDrawer: openDrawerWithModel, closeDrawer: hideDrawer, openWithContext, openManager: openManagerModal, onDispatchedTaskEvent,
-      getDebugState: () => ({ destroyed, drawerOpen: Boolean(drawerEl && !drawerEl.hidden), count: (state.models || []).length, activeModelId: state.activeModelId }),
+      getDebugState: () => ({ destroyed, drawerOpen: isOpen(), count: (state.models || []).length, activeModelId: state.activeModelId }),
       destroy: () => {
         destroyed = true; undoBanner?.hide?.();
         for (const t of [selTimer, fileTrigTimer, domSyncTimer]) if (t) clearTimeout(t);
-        selTimer = fileTrigTimer = domSyncTimer = 0;
         for (const r of [patchRaf, domSyncRaf]) if (r) win.cancelAnimationFrame?.(r);
-        patchRaf = domSyncRaf = 0;
-        pendingPatchMsgs.clear(); observer?.disconnect?.(); observer = null; dockCtl?.cleanup?.();
+        selTimer = fileTrigTimer = domSyncTimer = patchRaf = domSyncRaf = 0;
+        pendingPatchMsgs.clear(); observer?.disconnect?.(); observer = null; dockCtl?.cleanup?.(); sessionVault?.dispose?.({ flush: true });
         for (const [e, fn] of docEvs) doc.removeEventListener?.(e, fn);
         if (activeStreamId) { const s = activeStreamId; activeStreamId = ''; void bridge.call('cancel-chat', { streamId: s }); }
         bridge.dispose(); doc.getElementById?.(STYLE_ID)?.remove?.();

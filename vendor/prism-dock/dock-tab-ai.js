@@ -25,12 +25,12 @@ function render(ct,x){
   const bCard=E('section','dock-card','',{'data-dock-group':'host-thinking-bridge','data-dock-section':'host-thinking-bridge'},[E('h3','dock-card-title',t('dock.ai.hostBridgeTitle')),bBody]);
   const pCard=E('section','dock-card','',{'data-dock-group':'llm-profiles','data-dock-section':'ai-profiles-section',id:'ai-profiles-section'});
   const cmSlot=E('div','dock-cm-slot','',{'data-dock-section':'ai-custom-models','data-field-id':'customModels','data-testid':'prism-dock-cm-slot'});
-  const cmUi=gCm();if(Fn(cmUi?.mountInDock))try{cmUi.mountInDock(cmSlot,{doc:d,lang:x?.state?.lang||gCfg(x).language});}catch{}
   const fBody=E('div','dock-card-body'),fCard=E('section','dock-card','',{'data-dock-group':'ai-features','data-dock-section':'ai-bindings-section',id:'ai-bindings-section'},[E('h3','dock-card-title',t('dock.ai.featuresTitle')),fBody]);
   const prxRow=E('div','dock-shortcut-row','',{'data-dock-section':'ai-proxy-shortcut','data-field-id':'open-network-proxy'},[E('span','dock-muted',t('dock.sys.proxyTitle')),E('button','dock-btn dock-btn-sm',t('aiOpenProxyBtn'),{type:'button','data-dock-action':'open-network-proxy','data-testid':'prism-ai-open-proxy',onClick:()=>{Fn(x?.shuttle?.open)?x.shuttle.open({tab:'system',subTab:'general',fieldId:'sys-proxy-section'}):x?.switchTab?.('system','general');}})]);
   const clrB=E('button','dock-btn dock-btn-sm dock-btn-danger',t('aiClearKeysBtn'),{type:'button','data-dock-action':'clear-all-api-keys','data-field-id':'clear-all-api-keys'});
   const disB=E('button','dock-btn dock-btn-quiet',t('dock.ai.disableTab'),{type:'button','data-dock-action':'disable-ai-module',onClick:()=>{const fn=x?.disableModuleWithUndo||B?.disableModuleWithUndo;if(Fn(fn))void fn({ctx:x,moduleId:'ai',moduleLabel:t('tabAi'),fallbackTab:'appearance'});}});
   ct.appendChild(E('div','dock-tab-panel dock-tab-ai','',{'data-dock-tab':'ai'},[bCard,pCard,cmSlot,fCard,prxRow,E('div','dock-footer-quiet','',{'data-dock-group':'ai-footer','data-dock-section':'ai-footer'},[E('span','dock-muted',t('dock.ai.footerHint')),E('div','dock-footer-actions',[clrB,disB])])]));
+  const cmUi=gCm();if(Fn(cmUi?.mountInDock))try{cmUi.mountInDock(cmSlot,{doc:d,lang:x?.state?.lang||gCfg(x).language});}catch{}
 
   const st={profiles:[],bindings:defB()};
   let deg={thought:0,suggester:0,promptEnhancer:0},llmErr=null,mutSeq=0,loadSeq=0;

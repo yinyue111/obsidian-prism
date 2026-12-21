@@ -156,7 +156,7 @@ export async function runCustomModelAgentLoop({
       reasoning: aggregatedReasoning,
       toolEventsVersion,
       toolEvents: includeTools ? toolEvents.map((ev) => ({ ...ev })) : undefined,
-      usage: getUsageOut(),
+      usage: getUsageOut(), ...(currentPhase ? { phase: currentPhase } : {}),
     });
   };
 
@@ -181,7 +181,7 @@ export async function runCustomModelAgentLoop({
   let effectiveSystemPrompt = systemPrompt;
   let strippedMetaSystem = false;
   let overflowCompactCount = 0;
-  let earlySynthesisBudget = false;
+  let earlySynthesisBudget = false, currentPhase = '';
   let effectiveCacheKey =
     (typeof sessionCacheKey === 'string' && sessionCacheKey.trim()) ||
     deriveSessionCacheKey(entry?.id || entry?.modelId || 'model', sessionScopeKey || validWorkspace || 'default');
@@ -190,7 +190,7 @@ export async function runCustomModelAgentLoop({
   const baseTimeoutEffort = reasoningEffort !== undefined ? reasoningEffort : entry?.reasoningEffort;
   const hasLargeWallBudget = Number(maxTotalTimeoutMs) >= 120000;
   const loopDeadline = Number(maxTotalTimeoutMs) > 0 ? Date.now() + Number(maxTotalTimeoutMs) : 0;
-  const remainingLoopMs = () => (loopDeadline > 0 ? Math.max(1000, loopDeadline - Date.now()) : maxTotalTimeoutMs);
+  const remainingLoopMs = () => (loopDeadline > 0 ? Math.max(Math.min(1000, Number(maxTotalTimeoutMs) || 1000), loopDeadline - Date.now()) : maxTotalTimeoutMs);
   const isContentPolicyError = (err) =>
     /内容策略|内容审核|敏感词|违规|拦截|Kiro.*拒绝|request-filter|content.?policy|content.?filter|guardrail|safety.?system|blocked by.*(?:filter|policy|safety)|moderation/i.test(
       String(err?.message || '')
@@ -214,8 +214,6 @@ export async function runCustomModelAgentLoop({
     const stepEffort = keepConstantEffort
       ? reasoningEffort
       : resolveStepReasoningEffort(reasoningEffort, step, prevCallsWereReadOnly);
-    const stepMaxWallMs =
-      loopDeadline > 0 ? (hasLargeWallBudget ? Math.max(75000, remainingLoopMs()) : remainingLoopMs()) : maxTotalTimeoutMs;
 
     let stepStreamedContent = '';
     let stepStreamedReasoning = '';
@@ -226,7 +224,7 @@ export async function runCustomModelAgentLoop({
         reasoningEffort: stepEffort,
         timeoutEffort: baseTimeoutEffort,
         maxOutputTokens,
-        maxTotalTimeoutMs: stepMaxWallMs,
+        maxTotalTimeoutMs: remainingLoopMs(),
         tools: activeTools.length > 0 ? activeTools : undefined,
         signal,
         fetchImpl,
@@ -251,12 +249,13 @@ export async function runCustomModelAgentLoop({
     };
 
     const runThinkingSalvage = async (savedThinking) => {
+      currentPhase = 'salvaging'; notifyProgress(false);
       const safeThink = softenGatewayWafTerms(String(savedThinking || '').slice(-32000));
       const notice = `[System Continuation Notice: Your internal analysis below was already completed before the upstream stream interrupted:\n<completed_thinking>\n${safeThink}\n</completed_thinking>\nDo NOT repeat the thinking process. Directly output the complete final response (or required tool calls) now based on your completed analysis above.]`;
       const callSalvage = (msgs, sys, toolsOpt, tag) =>
         streamProviderChat(entry, msgs, {
           systemPrompt: sys, sessionCacheKey: deriveSessionCacheKey(effectiveCacheKey, tag),
-          reasoningEffort: 'off', timeoutEffort: baseTimeoutEffort, maxOutputTokens, maxTotalTimeoutMs: stepMaxWallMs, tools: toolsOpt,
+          reasoningEffort: 'off', timeoutEffort: baseTimeoutEffort, maxOutputTokens, maxTotalTimeoutMs: remainingLoopMs(), tools: toolsOpt,
           signal, fetchImpl, dnsLookup, skipDnsLookup,
           onChunk: (partial) => {
             aggregatedContent = stepBaseContent + (partial.content || '');
@@ -274,6 +273,8 @@ export async function runCustomModelAgentLoop({
         aggregatedContent = stepBaseContent.trimEnd();
         const contRes = await callSalvage([{ role: 'user', content: `${origTask}\n\n${notice}` }], buildSafeMinimalSystemPrompt(), undefined, `cont-safe-${step}`);
         return { ...contRes, reasoning: savedThinking };
+      } finally {
+        if (currentPhase === 'salvaging') { currentPhase = 'running'; notifyProgress(false); }
       }
     };
 
@@ -286,7 +287,7 @@ export async function runCustomModelAgentLoop({
         !signal?.aborted &&
         !stepStreamedContent.trim() &&
         stepStreamedReasoning.trim().length >= 800 &&
-        /idle-chunk timed out|disconnected prematurely|incomplete SSE EOF|terminated|fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR_|socket/i.test(String(stepErr?.message || ''))
+        /idle-chunk timed out|disconnected prematurely|incomplete SSE EOF|Responses stream failed|connection reset by peer|HTTP\/2|terminated|fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR_|socket/i.test(String(stepErr?.message || ''))
       ) {
         turnRes = await runThinkingSalvage(stepStreamedReasoning);
       } else if (!signal?.aborted && step > 0 && toolEvents.length > 0 && /timed out/i.test(String(stepErr?.message || ''))) {
@@ -418,8 +419,9 @@ export async function runCustomModelAgentLoop({
       addUsage(salvaged.usage);
       aggregatedContent = stepBaseContent + (salvaged.content || '');
       calls = Array.isArray(salvaged.toolCalls) ? salvaged.toolCalls : [];
-      turnRes = { ...turnRes, content: salvaged.content || '', toolCalls: calls, truncated: Boolean(salvaged.truncated) };
+      turnRes = salvaged;
     }
+    if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
     if (activeTools.length === 0 || calls.length === 0) {
       notifyProgress(true);
       return {
@@ -654,8 +656,9 @@ export async function runCustomModelAgentLoop({
   }
 
   // Tool budget or wall-time reserve reached: execute one final synthesis turn with tool calling disabled so the caller always receives a complete summary.
-  let synthesisFailed = false;
-  if (!signal?.aborted) {
+  if (signal?.aborted) throw signal.reason || new Error('Task cancelled');
+  let synthesisFailed = false, synthTruncated = false;
+  {
     let synthSucceeded = false;
     try {
       const synthNotice = earlySynthesisBudget
@@ -672,35 +675,30 @@ export async function runCustomModelAgentLoop({
         !keepConstantEffort && toolEvents.length >= 10 && rawSynthEffort && rawSynthEffort !== 'off' && rawSynthEffort !== 'low'
           ? 'medium'
           : rawSynthEffort;
-      const synthMaxWallMs =
-        loopDeadline > 0 ? (hasLargeWallBudget ? Math.max(180000, remainingLoopMs()) : remainingLoopMs()) : maxTotalTimeoutMs;
-      const synthFloor = resolveEffortStreamTimeouts(baseTimeoutEffort);
-      const runSynthOnce = (effOverride) =>
-        streamProviderChat(entry, synthMessages, {
-          systemPrompt: effectiveSystemPrompt,
-          sessionCacheKey: effectiveCacheKey,
-          reasoningEffort: effOverride,
-          timeoutEffort: baseTimeoutEffort,
-          maxOutputTokens,
-          ...(hasLargeWallBudget || !loopDeadline
-            ? { firstByteTimeoutMs: Math.max(300000, synthFloor.firstByteMs), idleTimeoutMs: Math.max(180000, synthFloor.idleMs) }
-            : {}),
-          maxTotalTimeoutMs: synthMaxWallMs,
-          tools: activeTools.length > 0 ? activeTools : undefined,
-          toolChoice: 'none',
-          signal,
-          fetchImpl,
-          dnsLookup,
-          skipDnsLookup,
+      const resolveSynthTimeouts = (eff) => {
+        const e = String(eff || '').trim().toLowerCase(), cap = loopDeadline > 0 ? remainingLoopMs() : 0;
+        const fb = e === 'off' || e === 'low' ? 120000 : e === 'medium' ? 150000 : resolveEffortStreamTimeouts(e).firstByteMs;
+        const idl = e === 'off' || e === 'low' ? 90000 : e === 'medium' ? 120000 : resolveEffortStreamTimeouts(e).idleMs;
+        return { firstByteTimeoutMs: cap ? Math.min(fb, cap) : fb, idleTimeoutMs: cap ? Math.min(idl, cap) : idl };
+      };
+      const runSynthOnce = (effOverride, phaseLabel = 'synthesizing') => {
+        currentPhase = phaseLabel; notifyProgress(false);
+        return streamProviderChat(entry, synthMessages, {
+          systemPrompt: effectiveSystemPrompt, sessionCacheKey: effectiveCacheKey,
+          reasoningEffort: effOverride, timeoutEffort: effOverride, maxOutputTokens,
+          ...resolveSynthTimeouts(effOverride), maxTotalTimeoutMs: remainingLoopMs(),
+          tools: activeTools.length > 0 ? activeTools : undefined, toolChoice: 'none',
+          signal, fetchImpl, dnsLookup, skipDnsLookup,
           onChunk: (partial) => {
             aggregatedContent = synthBaseContent + (partial.content || '');
             aggregatedReasoning = synthBaseReasoning + (partial.reasoning || '');
             notifyProgress(false);
           },
         });
+      };
       let synthRes;
       try {
-        synthRes = await runSynthOnce(synthEffort);
+        synthRes = await runSynthOnce(synthEffort, 'synthesizing');
       } catch (firstSynthErr) {
         if (!signal?.aborted && isContentPolicyError(firstSynthErr)) {
           effectiveSystemPrompt = buildSafeMinimalSystemPrompt();
@@ -710,13 +708,13 @@ export async function runCustomModelAgentLoop({
           }
           aggregatedContent = synthBaseContent.trimEnd();
           aggregatedReasoning = synthBaseReasoning.trimEnd();
-          synthRes = await runSynthOnce(synthEffort);
+          synthRes = await runSynthOnce(synthEffort, 'retrying');
         } else if (signal?.aborted || !/timed out/i.test(String(firstSynthErr?.message || '')) || keepConstantEffort || synthEffort === 'low' || synthEffort === 'off') {
           throw firstSynthErr;
         } else {
           aggregatedContent = synthBaseContent.trimEnd();
           aggregatedReasoning = synthBaseReasoning.trimEnd();
-          synthRes = await runSynthOnce('low');
+          synthRes = await runSynthOnce('low', 'retrying');
         }
       }
       totalLatencyMs += synthRes.latencyMs || 0;
@@ -726,24 +724,26 @@ export async function runCustomModelAgentLoop({
       const synthTriedTool = Array.isArray(synthRes.toolCalls) && synthRes.toolCalls.length > 0;
       if (synthTrim && !(synthTriedTool && synthTrim.length < 400)) {
         aggregatedContent = synthBaseContent + synthRes.content;
-        synthSucceeded = true;
+        synthSucceeded = true; synthTruncated = Boolean(synthRes.truncated);
       } else if (
         !signal?.aborted &&
         (synthTriedTool || String(synthRes.reasoning || '').trim().length >= 400)
       ) {
         const origTask = softenGatewayWafTerms(String(workingMessages.find((m) => m?.role === 'user')?.content || '').slice(0, 16000));
         const savedNotes = softenGatewayWafTerms(buildSynthesisEvidenceDigest(workingMessages, aggregatedReasoning));
-        const runToolFree = (sys, tag) =>
-          streamProviderChat(
+        const runToolFree = (sys, tag) => {
+          currentPhase = 'retrying'; notifyProgress(false);
+          return streamProviderChat(
             entry,
             [{ role: 'user', content: `${origTask}\n\n[System Final Synthesis: Tool step cap (${toolEvents.length} calls) reached. Using your completed findings below, write the complete final response now:]\n<completed_analysis>\n${savedNotes}\n</completed_analysis>` }],
             {
               systemPrompt: sys, sessionCacheKey: deriveSessionCacheKey(effectiveCacheKey, tag),
-              reasoningEffort: 'low', timeoutEffort: baseTimeoutEffort, maxOutputTokens, maxTotalTimeoutMs: synthMaxWallMs,
+              reasoningEffort: 'low', timeoutEffort: 'low', ...resolveSynthTimeouts('low'), maxOutputTokens, maxTotalTimeoutMs: remainingLoopMs(),
               signal, fetchImpl, dnsLookup, skipDnsLookup,
               onChunk: (partial) => { aggregatedContent = synthBaseContent + (partial.content || ''); notifyProgress(false); },
             }
           );
+        };
         let toolFreeRes;
         try {
           toolFreeRes = await runToolFree(effectiveSystemPrompt, 'synth-notools');
@@ -756,16 +756,16 @@ export async function runCustomModelAgentLoop({
         addUsage(toolFreeRes.usage);
         if (toolFreeRes.content && toolFreeRes.content.trim()) {
           aggregatedContent = synthBaseContent + toolFreeRes.content;
-          synthSucceeded = true;
+          synthSucceeded = true; synthTruncated = Boolean(toolFreeRes.truncated);
         }
       }
       if (!synthSucceeded) synthesisFailed = true;
       notifyProgress(true);
     } catch (synthErr) {
       if (signal?.aborted) throw synthErr;
+      if (!synthSucceeded) synthesisFailed = true;
       const errMsg = sanitizeSecretText(synthErr?.message || String(synthErr)).slice(0, 240);
-      if (!synthSucceeded && !aggregatedContent.trim()) {
-        synthesisFailed = true;
+      if (synthesisFailed && !aggregatedContent.trim()) {
         const stepsBrief = toolEvents.length
           ? `\nCompleted ${toolEvents.length} tool step(s): ${toolEvents.slice(0, 10).map((e) => `${e.name}(${e.summary || ''})`).join(', ')}`
           : '';
@@ -778,7 +778,7 @@ export async function runCustomModelAgentLoop({
   return {
     ok: true,
     stopReason: 'max_tool_steps',
-    ...(synthesisFailed ? { synthesisFailed: true } : {}),
+    ...(synthesisFailed ? { synthesisFailed: true } : {}), ...(synthTruncated ? { truncated: true } : {}),
     content: (aggregatedContent || `Reached maximum tool-call steps (${stepCap}).`).trim(),
     reasoning: aggregatedReasoning.trim(),
     toolEvents,

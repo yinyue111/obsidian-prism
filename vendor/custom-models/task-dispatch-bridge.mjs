@@ -45,9 +45,7 @@ export class CustomModelsTaskBridgeServer {
     this._starting = null;
   }
 
-  get port() {
-    return this._port;
-  }
+  get port() { return this._port; }
 
   async start() {
     if (this._server && this._port > 0) return { port: this._port, host: BRIDGE_HOST };
@@ -156,7 +154,7 @@ export class CustomModelsTaskBridgeServer {
         const badge = result.status === 'pending-approval' ? 'AWAITING USER APPROVAL IN DRAWER' : 'RUNNING IN BACKGROUND';
         const handoff = [
           `### [${badge}] ${result.title || 'Consultation'} — ${result.model} (${result.modelId}) · taskId=\`${result.taskId}\` · elapsed=${result.latencyMs}ms`,
-          `Completed tool steps so far: ${(result.toolEvents || []).length}${result.reasoning ? ` · active thinking streamed: ${String(result.reasoning).length} chars` : ''}`,
+          `Completed tool steps so far: ${(result.toolEvents || []).length}${result.phase ? ` · phase=${result.phase}` : ''}${result.reasoning ? ` · active thinking streamed: ${String(result.reasoning).length} chars` : ''}`,
           ...(result.content ? [`\n**Live Partial Output:**\n${String(result.content).slice(-1600)}`] : []),
           `\n> Next step: Call \`get_dispatched_task({ "taskId": "${result.taskId}" })\` to continue waiting for completion, or \`cancel_dispatched_task({ "taskId": "${result.taskId}" })\` to abort.`,
         ].join('\n');
@@ -165,6 +163,7 @@ export class CustomModelsTaskBridgeServer {
       return sendJson(200, result);
     } catch (err) {
       return sendJson(200, {
+        ...(err?.taskResult && typeof err.taskResult === 'object' ? err.taskResult : {}),
         __bridgeHandled: true,
         ok: false,
         error: sanitizeSecretText(err?.message || String(err)),
@@ -244,7 +243,7 @@ export async function tryForwardViaDaemonBridge(action, payload = {}, { homeDir 
     }
     const json = await res.json();
     if (json && json.__bridgeHandled && !json.ok) {
-      return { __bridgeError: json.error || 'Daemon action failed' };
+      return { ...json, __bridgeError: json.error || 'Daemon action failed' };
     }
     return json;
   } catch (err) {
@@ -307,15 +306,18 @@ function formatPendingTaskSnapshot(rec) {
     .filter((e) => e.status === 'pending-approval' && e.approvalId)
     .map((e) => e.approvalId);
   const rb = extractAppliedRollbacks(rec.toolEvents);
+  const activePhase = rec.phase && rec.phase !== 'running' ? rec.phase : '';
+  const phaseTag = activePhase ? `[phase: ${activePhase}] ` : '';
   const liveContent =
-    rec.content ||
+    (rec.content ? `${phaseTag}${rec.content}` : '') ||
     (rec.reasoning
-      ? `[Actively streaming <thinking>: ${rec.reasoning.length} chars generated so far — model is actively reasoning and NOT stalled; DO NOT call cancel_dispatched_task, call get_dispatched_task again to wait for final output]\n\n...${String(rec.reasoning).slice(-500)}`
-      : '');
+      ? `${phaseTag}[Actively streaming <thinking>: ${rec.reasoning.length} chars generated so far — model is actively reasoning and NOT stalled; DO NOT call cancel_dispatched_task, call get_dispatched_task again to wait for final output]\n\n...${String(rec.reasoning).slice(-500)}`
+      : (activePhase ? `[phase: ${activePhase}]` : ''));
   return {
     ok: true,
     asyncPending: true,
     status: rec.status,
+    ...(activePhase ? { phase: activePhase } : {}),
     taskId: rec.taskId,
     title: rec.title,
     model: rec.model,
@@ -390,7 +392,7 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   const rec = {
     taskId, title, model: target.displayName, modelId: target.modelId, reasoningEffort: effort, writeMode: mode,
     targetCascadeId: ownerCascadeId, workspaceRoot: ws.workspaceRoot,
-    status: 'running', done: false, createdAt: Date.now(), content: '', reasoning: '', toolEvents: [],
+    status: 'running', phase: '', done: false, createdAt: Date.now(), content: '', reasoning: '', toolEvents: [],
     result: null, error: null, abortController: taskAc, waiters: new Set(), donePromise: null,
   };
   store.set(taskId, rec);
@@ -433,10 +435,12 @@ export async function executeServiceDispatchTask(svc, input = {}) {
         maxTotalTimeoutMs: Number(input.maxTotalTimeoutMs) || (effort === 'max' || effort === 'xhigh' ? 1500000 : 1200000),
         signal: taskAc.signal,
         onChunk: (chunk) => {
+          if (rec.done || taskAc.signal.aborted) return;
           rec.content = chunk.content || '';
           rec.reasoning = chunk.reasoning || '';
           if (Array.isArray(chunk.toolEvents)) rec.toolEvents = chunk.toolEvents;
           if (chunk.usage) rec.usage = chunk.usage;
+          if (chunk.phase) rec.phase = chunk.phase === 'running' ? '' : String(chunk.phase);
           const awaiting = rec.toolEvents.some((e) => e.status === 'pending-approval');
           const prevStatus = rec.status;
           rec.status = awaiting ? 'pending-approval' : 'running';
@@ -454,6 +458,7 @@ export async function executeServiceDispatchTask(svc, input = {}) {
         dnsLookup: svc._dnsLookup,
         skipDnsLookup: svc._skipDnsLookup,
       });
+      if (rec.done || taskAc.signal.aborted) throw taskAc.signal.reason || new Error('Cancelled by caller');
 
       emitUi({
         type: 'done',
@@ -466,7 +471,7 @@ export async function executeServiceDispatchTask(svc, input = {}) {
       const rb = extractAppliedRollbacks(res.toolEvents);
       const finalResult = {
         ok: true, status: 'completed', stopReason: res.stopReason || 'end_turn',
-        ...(res.synthesisFailed ? { synthesisFailed: true } : {}),
+        ...(res.synthesisFailed ? { synthesisFailed: true } : {}), ...(res.truncated ? { truncated: true } : {}),
         taskId, title, model: target.displayName, modelId: target.modelId, reasoningEffort: effort,
         latencyMs: res.latencyMs, usage: res.usage, content: res.content, reasoning: res.reasoning,
         changedFiles: rb.changedFiles, undoIds: rb.undoIds, toolEvents: res.toolEvents,
@@ -483,6 +488,10 @@ export async function executeServiceDispatchTask(svc, input = {}) {
       rec.done = true;
       rec.status = taskAc.signal.aborted ? 'cancelled' : 'failed';
       rec.error = msg;
+      const rb = extractAppliedRollbacks(rec.toolEvents);
+      const failRes = { ok: false, status: rec.status, taskId, title, model: target.displayName, error: msg, changedFiles: rb.changedFiles, undoIds: rb.undoIds };
+      rec.result = failRes;
+      if (err && typeof err === 'object') err.taskResult = failRes;
       if (!rec.emittedCancelUi) emitUi({ type: 'done', error: msg });
       notifyTaskWaiters(rec);
       throw err;
@@ -530,7 +539,8 @@ export function cancelServiceDispatchedTask(svc, input = {}) {
   if (!taskId) throw new Error('taskId is required');
   const rec = store.get(taskId);
   if (!rec) return { ok: false, error: `Dispatched task not found: ${taskId}` };
-  if (!rec.done) {
+  const wasDone = Boolean(rec.done);
+  if (!wasDone) {
     rec.emittedCancelUi = true;
     rec.status = 'cancelled';
     rec.done = true;
@@ -547,7 +557,7 @@ export function cancelServiceDispatchedTask(svc, input = {}) {
     } catch {}
     notifyTaskWaiters(rec);
   }
-  return { ok: true, taskId, status: rec.status, cancelled: true };
+  return { ok: true, taskId, status: rec.status, cancelled: !wasDone, ...(wasDone ? { alreadyDone: true } : {}) };
 }
 
 export async function executeServiceAskModel(svc, input = {}) {
@@ -585,7 +595,7 @@ export async function executeServiceAskModel(svc, input = {}) {
   const rec = {
     taskId, title, model: target.displayName, modelId: target.modelId, reasoningEffort: effort, writeMode: 'readonly',
     targetCascadeId: ownerCascadeId, workspaceRoot: cleanWs,
-    status: 'running', done: false, createdAt: Date.now(), content: '', reasoning: '', toolEvents: [],
+    status: 'running', phase: '', done: false, createdAt: Date.now(), content: '', reasoning: '', toolEvents: [],
     result: null, error: null, abortController: taskAc, waiters: new Set(), donePromise: null,
   };
   store.set(taskId, rec);
@@ -624,9 +634,11 @@ export async function executeServiceAskModel(svc, input = {}) {
         },
         {
           onChunk: (chunk) => {
+            if (rec.done || taskAc.signal.aborted) return;
             rec.content = chunk.content || '';
             rec.reasoning = chunk.reasoning || '';
             if (Array.isArray(chunk.toolEvents)) rec.toolEvents = chunk.toolEvents;
+            if (chunk.phase) rec.phase = chunk.phase === 'running' ? '' : String(chunk.phase);
             emitUi({
               type: 'chunk',
               content: chunk.content,
@@ -638,6 +650,7 @@ export async function executeServiceAskModel(svc, input = {}) {
           },
         }
       );
+      if (rec.done || taskAc.signal.aborted) throw taskAc.signal.reason || new Error('Cancelled by caller');
 
       emitUi({
         type: 'done',
@@ -766,6 +779,7 @@ export async function executeServiceParallelTasks(svc, input = {}) {
   );
   const results = settled.map((item, idx) => {
     if (item.status === 'fulfilled') return item.value;
+    if (item.reason?.taskResult && typeof item.reason.taskResult === 'object') return item.reason.taskResult;
     return {
       ok: false,
       title: rawTasks[idx]?.title || `Task #${idx + 1}`,

@@ -11,8 +11,10 @@
   const DOCK_STORAGE_KEY = 'ag_prism_cm_docked';
   const MAX_SAVED_THREADS = 12;
   const MAX_HISTORY_ARCHIVES = 20;
-  const MIN_DRAWER_W = 360;
-  const MAX_DRAWER_W = 780;
+  const MIN_DRAWER_W = 360, MAX_DRAWER_W = 780;
+  const on = (e, t, f) => e?.addEventListener?.(t, f);
+  const sa = (e, k, v) => e?.setAttribute?.(k, v);
+  const ap = (p, ...cs) => { for (const c of cs) if (c) p.appendChild(c); return p; };
 
   const redactVaultTxt = (s) => String(s || '').replace(/\b(?:(?:sk|rk|pk|ak)[-_][A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{25,})\b/g, '[REDACTED]').replace(/\bBearer\s+[A-Za-z0-9._\-]{10,}\b/gi, 'Bearer [REDACTED]');
   function sanitizeMsgForStore(m, maxChars) {
@@ -50,9 +52,11 @@
     return raw.length > 44 ? `${raw.slice(0, 43)}…` : raw;
   }
 
-  function createSessionVault(win) {
-    const memThreads = new Map();
-    let archives = [];
+  function createSessionVault(win, rpcBridge = null) {
+    const memThreads = new Map(), initKeys = new Set(), clearedKeys = new Set(), localDelArch = new Set();
+    const delThreads = new Map(), delArch = new Map();
+    let archives = [], hydrated = false, hydrating = null, daemonSaveTimer = 0, disposed = false, clrArch = false, clrArchSeq = 0, pendSave = false, dirtySave = false, mutSeq = 0;
+    const normKey = (k) => String(k || 'global').trim() || 'global';
     const getStore = () => {
       try { if (win?.localStorage) return win.localStorage; } catch {}
       try { if (win?.sessionStorage) return win.sessionStorage; } catch {}
@@ -60,19 +64,11 @@
     };
 
     try {
-      const store = getStore();
-      const legacyRaw = win?.sessionStorage?.getItem?.(SESSION_STORAGE_KEY);
-      const raw = store?.getItem?.(SESSION_STORAGE_KEY) || legacyRaw;
+      const store = getStore(), legacyRaw = win?.sessionStorage?.getItem?.(SESSION_STORAGE_KEY), raw = store?.getItem?.(SESSION_STORAGE_KEY) || legacyRaw;
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          for (const [k, arr] of Object.entries(parsed)) {
-            if (Array.isArray(arr)) memThreads.set(k, arr);
-          }
-        }
-        if (legacyRaw && store && store !== win?.sessionStorage) {
-          try { store.setItem(SESSION_STORAGE_KEY, raw); win.sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch {}
-        }
+        if (parsed && typeof parsed === 'object') for (const [k, arr] of Object.entries(parsed)) if (Array.isArray(arr) && arr.length) { memThreads.set(k, arr); initKeys.add(k); }
+        if (legacyRaw && store && store !== win?.sessionStorage) try { store.setItem(SESSION_STORAGE_KEY, raw); win.sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch {}
       }
       const archRaw = store?.getItem?.(ARCHIVE_STORAGE_KEY);
       if (archRaw) {
@@ -81,88 +77,175 @@
       }
     } catch {}
 
-    const serializeVault = (maxThreads, maxMsgs, maxChars) => {
-      const serializable = {};
-      for (const k of [...memThreads.keys()].slice(-maxThreads)) {
-        serializable[k] = (memThreads.get(k) || []).slice(-maxMsgs).map((m) => sanitizeMsgForStore(m, maxChars));
+    const buildThreadsObj = (maxT, maxM, maxC) => {
+      const out = {};
+      for (const k of [...memThreads.keys()].slice(-maxT)) {
+        const arr = memThreads.get(k);
+        if (arr?.length) out[k] = arr.slice(-maxM).map((m) => sanitizeMsgForStore(m, maxC));
       }
-      return JSON.stringify(serializable);
+      return out;
+    };
+    const sliceArch = (arr, msgCap, charCap) => {
+      const s = (arr || []).slice(-msgCap);
+      if (arr?.length > msgCap && !s.some((m) => m?.compaction)) {
+        const cp = [...arr.slice(0, -msgCap)].reverse().find((m) => m?.compaction);
+        if (cp && s.length) s[0] = cp;
+      }
+      return s.map((m) => sanitizeMsgForStore(m, charCap));
+    };
+    const buildArchList = (cap, msgCap, charCap) =>
+      archives.slice(0, cap).map((a) => ({ id: a.id, title: a.title, model: a.model || '', updatedAt: a.updatedAt, messages: sliceArch(a.messages, msgCap, charCap) }));
+
+    const flushDaemonSave = () => {
+      if (daemonSaveTimer) { clearTimeout(daemonSaveTimer); daemonSaveTimer = 0; }
+      if (disposed || !dirtySave || typeof rpcBridge?.call !== 'function') return false;
+      if (typeof rpcBridge.isOnline === 'function' && !rpcBridge.isOnline()) return false;
+      dirtySave = false; pendSave = false;
+      const sentT = [...delThreads.entries()], sentA = [...delArch.entries()], sentClr = clrArchSeq;
+      const addTombs = (p) => {
+        if (sentT.length) p.deletedThreads = sentT.map(([k]) => k);
+        if (sentA.length) p.deletedArchives = sentA.map(([k]) => k);
+        if (sentClr) p.clearArchives = true;
+        return p;
+      };
+      let payload = addTombs({ threads: buildThreadsObj(MAX_SAVED_THREADS, 24, 16000), archives: buildArchList(MAX_HISTORY_ARCHIVES, 20, 12000) });
+      try {
+        if (JSON.stringify(payload).length > 520000) payload = addTombs({ threads: buildThreadsObj(8, 16, 8000), archives: buildArchList(10, 12, 6000) });
+        void Promise.resolve(rpcBridge.call('save-vault', payload)).then((res) => {
+          if (res?.ok) {
+            for (const [k, s] of sentT) if (delThreads.get(k) === s) delThreads.delete(k);
+            for (const [k, s] of sentA) if (delArch.get(k) === s) delArch.delete(k);
+            if (sentClr && clrArchSeq === sentClr) clrArchSeq = 0;
+          } else if (!disposed) dirtySave = true;
+        }).catch(() => { if (!disposed) dirtySave = true; });
+      } catch {}
+      return true;
     };
 
-    const persist = () => {
+    const scheduleDaemonSave = () => {
+      if (disposed || typeof rpcBridge?.call !== 'function') return;
+      dirtySave = true;
+      if (hydrating) { pendSave = true; return; }
+      if (daemonSaveTimer) clearTimeout(daemonSaveTimer);
+      daemonSaveTimer = setTimeout(() => { daemonSaveTimer = 0; flushDaemonSave(); }, 600);
+    };
+
+    const onUnload = () => { flushDaemonSave(); };
+    const hasUnload = typeof rpcBridge?.call === 'function' && typeof win?.addEventListener === 'function';
+    if (hasUnload) { win.addEventListener('pagehide', onUnload); win.addEventListener('beforeunload', onUnload); }
+
+    const persist = (skipDaemon = false) => {
       const store = getStore();
-      if (!store) return;
-      try {
-        let json = serializeVault(MAX_SAVED_THREADS, 26, 20000);
-        if (json.length > 900000) json = serializeVault(8, 16, 10000);
-        if (json.length > 900000) json = serializeVault(4, 10, 5000);
-        store.setItem(SESSION_STORAGE_KEY, json);
-      } catch {
-        try { store.setItem(SESSION_STORAGE_KEY, serializeVault(4, 10, 5000)); } catch {}
+      if (store) {
+        try {
+          let j = JSON.stringify(buildThreadsObj(MAX_SAVED_THREADS, 26, 20000));
+          if (j.length > 900000) j = JSON.stringify(buildThreadsObj(8, 16, 10000));
+          if (j.length > 900000) j = JSON.stringify(buildThreadsObj(4, 10, 5000));
+          store.setItem(SESSION_STORAGE_KEY, j);
+        } catch { try { store.setItem(SESSION_STORAGE_KEY, JSON.stringify(buildThreadsObj(4, 10, 5000))); } catch {} }
+        try {
+          let aj = JSON.stringify(buildArchList(MAX_HISTORY_ARCHIVES, 22, 14000));
+          if (aj.length > 500000) aj = JSON.stringify(buildArchList(10, 12, 6000));
+          store.setItem(ARCHIVE_STORAGE_KEY, aj);
+        } catch {}
       }
-      try {
-        const sliceArch = (arr, msgCap, charCap) => {
-          const s = (arr || []).slice(-msgCap);
-          if (arr?.length > msgCap && !s.some((m) => m?.compaction)) {
-            const cp = [...arr.slice(0, -msgCap)].reverse().find((m) => m?.compaction);
-            if (cp && s.length) s[0] = cp;
+      if (!skipDaemon) scheduleDaemonSave();
+    };
+
+    const hydrateFromDaemon = (onHydrated) => {
+      if (disposed || hydrated || typeof rpcBridge?.call !== 'function') return Promise.resolve(false);
+      if (typeof rpcBridge.isOnline === 'function' && !rpcBridge.isOnline()) return Promise.resolve(false);
+      if (hydrating) return hydrating;
+      const flushPending = () => { if (pendSave) { pendSave = false; scheduleDaemonSave(); } };
+      hydrating = Promise.resolve()
+        .then(() => rpcBridge.call('load-vault', {}))
+        .then((res) => {
+          hydrating = null;
+          if (disposed || !res?.ok) { flushPending(); return false; }
+          hydrated = true;
+          let changed = false;
+          const changedKeys = new Set();
+          if (res.threads && typeof res.threads === 'object') {
+            const cur = [...memThreads.entries()].filter(([, v]) => Array.isArray(v) && v.length > 0), merged = new Map();
+            for (const [k, arr] of Object.entries(res.threads)) {
+              if (clearedKeys.has(k) || !Array.isArray(arr) || !arr.length) continue;
+              const curArr = memThreads.get(k);
+              if (!curArr?.length) {
+                merged.set(k, arr); changed = true; changedKeys.add(k);
+              } else if (!initKeys.has(k)) {
+                const pre = arr.slice(-Math.max(0, 26 - curArr.length));
+                if (pre.length) { curArr.unshift(...pre); changed = true; changedKeys.add(k); pendSave = true; dirtySave = true; }
+                merged.set(k, curArr);
+              }
+            }
+            for (const [k, v] of cur) { merged.delete(k); merged.set(k, v); }
+            while (merged.size > MAX_SAVED_THREADS) merged.delete(merged.keys().next().value);
+            if (changed) { memThreads.clear(); for (const [k, v] of merged) memThreads.set(k, v); }
           }
-          return s.map((m) => sanitizeMsgForStore(m, charCap));
-        };
-        const buildArchJson = (cap, msgCap, charCap) =>
-          JSON.stringify(
-            archives.slice(0, cap).map((a) => ({
-              id: a.id, title: a.title, model: a.model || '', updatedAt: a.updatedAt,
-              messages: sliceArch(a.messages, msgCap, charCap),
-            }))
-          );
-        let archJson = buildArchJson(MAX_HISTORY_ARCHIVES, 22, 14000);
-        if (archJson.length > 500000) archJson = buildArchJson(10, 12, 6000);
-        store.setItem(ARCHIVE_STORAGE_KEY, archJson);
-      } catch {}
+          if (!clrArch && Array.isArray(res.archives) && res.archives.length) {
+            const seen = new Set(archives.map((a) => a.id));
+            let archChanged = false;
+            for (const a of res.archives) {
+              if (a?.id && Array.isArray(a.messages) && !seen.has(a.id) && !localDelArch.has(a.id)) { archives.push(a); seen.add(a.id); archChanged = changed = true; }
+            }
+            if (archChanged) { archives.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)); archives.length = Math.min(archives.length, MAX_HISTORY_ARCHIVES); }
+          }
+          if (changed) { persist(true); try { onHydrated?.(changedKeys); } catch {} }
+          flushPending();
+          return changed;
+        })
+        .catch(() => { hydrating = null; flushPending(); return false; });
+      return hydrating;
     };
 
     const pushArchiveSnapshot = (msgs) => {
-      if (!Array.isArray(msgs) || msgs.length === 0) return '';
+      if (!Array.isArray(msgs) || !msgs.length) return '';
       const cleanMsgs = msgs.filter((m) => m && (m.content || m.reasoning || m.toolEvents?.length || m.compaction));
-      if (cleanMsgs.length === 0) return '';
-      const title = deriveThreadTitle(cleanMsgs);
+      if (!cleanMsgs.length) return '';
       const lastAsst = [...cleanMsgs].reverse().find((m) => m.role === 'assistant' && m.modelLabel);
       const model = lastAsst ? String(lastAsst.modelLabel).split(' · ')[0].trim() : '';
       const id = `hist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-      archives.unshift({ id, title, model, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000)) });
+      archives.unshift({ id, title: deriveThreadTitle(cleanMsgs), model, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000)) });
       if (archives.length > MAX_HISTORY_ARCHIVES) archives.length = MAX_HISTORY_ARCHIVES;
       return id;
     };
 
     return {
-      load: (k) => memThreads.get(String(k || 'global').trim() || 'global') || [],
+      load: (k) => memThreads.get(normKey(k)) || [],
       save(threadKey, messages) {
-        const key = String(threadKey || 'global').trim() || 'global';
-        if (memThreads.has(key)) memThreads.delete(key);
-        memThreads.set(key, Array.isArray(messages) ? messages : []);
-        while (memThreads.size > MAX_SAVED_THREADS) { const oldest = memThreads.keys().next().value; if (oldest) memThreads.delete(oldest); }
+        const key = normKey(threadKey), next = Array.isArray(messages) ? messages : [];
+        if (!next.length && !(memThreads.get(key)?.length)) return;
+        if (!next.length) { clearedKeys.add(key); delThreads.set(key, ++mutSeq); memThreads.delete(key); }
+        else { clearedKeys.delete(key); delThreads.delete(key); memThreads.delete(key); memThreads.set(key, next); }
+        while (memThreads.size > MAX_SAVED_THREADS) memThreads.delete(memThreads.keys().next().value);
         persist();
       },
-      clear(threadKey) { memThreads.set(String(threadKey || 'global').trim() || 'global', []); persist(); },
+      clear(threadKey) { const key = normKey(threadKey); clearedKeys.add(key); delThreads.set(key, ++mutSeq); memThreads.delete(key); persist(); },
       archiveAndNew(threadKey, currentMessages) {
-        const snap = Array.isArray(currentMessages) ? currentMessages.slice() : [], archivedId = pushArchiveSnapshot(snap);
-        memThreads.set(String(threadKey || 'global').trim() || 'global', []);
-        persist();
+        const key = normKey(threadKey), snap = Array.isArray(currentMessages) ? currentMessages.slice() : [], archivedId = pushArchiveSnapshot(snap);
+        clearedKeys.add(key); delThreads.set(key, ++mutSeq); memThreads.delete(key); persist();
         return { archivedId, restoredMessages: snap };
       },
       listHistory: () => archives.map((a) => ({ id: a.id, title: a.title, model: a.model || '', count: a.messages.length, updatedAt: a.updatedAt })),
       loadHistory(archiveId, threadKey, currentMessages) {
         const found = archives.find((a) => a.id === archiveId);
         if (!found) return null;
-        if (Array.isArray(currentMessages) && currentMessages.length > 0) pushArchiveSnapshot(currentMessages);
+        const key = normKey(threadKey);
+        if (Array.isArray(currentMessages) && currentMessages.length) pushArchiveSnapshot(currentMessages);
         const cloned = found.messages.map((m) => ({ ...m }));
-        memThreads.set(String(threadKey || 'global').trim() || 'global', cloned);
-        persist();
+        clearedKeys.delete(key); delThreads.delete(key); initKeys.add(key); memThreads.set(key, cloned); persist();
         return cloned;
       },
-      deleteHistory(archiveId) { archives = archives.filter((a) => a.id !== archiveId); persist(); return this.listHistory(); },
-      clearAllHistory() { archives = []; persist(); return []; },
+      deleteHistory(archiveId) { const aid = String(archiveId || ''); if (aid) { localDelArch.add(aid); delArch.set(aid, ++mutSeq); } archives = archives.filter((a) => a.id !== archiveId); persist(); return this.listHistory(); },
+      clearAllHistory() { clrArch = true; clrArchSeq = ++mutSeq; delArch.clear(); archives = []; persist(); return []; },
+      hydrateFromDaemon,
+      flushDaemonSave,
+      dispose(opts) {
+        if (opts?.flush) flushDaemonSave();
+        disposed = true;
+        if (daemonSaveTimer) { clearTimeout(daemonSaveTimer); daemonSaveTimer = 0; }
+        if (hasUnload) { win.removeEventListener?.('pagehide', onUnload); win.removeEventListener?.('beforeunload', onUnload); }
+      },
     };
   }
 
@@ -216,14 +299,14 @@
       }
       const baseW = docked ? Math.min(widthPx, Math.max(MIN_DRAWER_W, vw - 360)) : widthPx;
       const yld = !drawerEl.hidden && pd.open && pd.reservePx > 0 && (pd.layout === 'pinned' || vw - pd.reservePx >= MIN_DRAWER_W + 160);
-      if (docked) drawerEl.setAttribute('data-dock', '1');
+      if (docked) sa(drawerEl, 'data-dock', '1');
       else drawerEl.removeAttribute('data-dock');
       if (yld) {
         const rx = docked ? pd.reservePx : pd.reservePx + 12;
         const effW = Math.min(baseW, Math.max(MIN_DRAWER_W, vw - rx - (docked ? 200 : 24)));
         drawerEl.style.width = `min(${effW}px, calc(100vw - ${rx + 12}px))`;
         drawerEl.style.right = `${rx}px`;
-        drawerEl.setAttribute('data-prism-dock-yield', '1');
+        sa(drawerEl, 'data-prism-dock-yield', '1');
         if (!skipBodyMargin && doc?.body?.style) doc.body.style.marginRight = '';
       } else {
         drawerEl.style.width = `min(${baseW}px, calc(100vw - 20px))`;
@@ -234,7 +317,7 @@
     };
 
     const grip = mkFn(doc, 'div', 'ag-cm-resize-grip');
-    grip.setAttribute('title', 'Drag to resize');
+    sa(grip, 'title', 'Drag to resize');
     let dragging = false, startX = 0, startW = widthPx, dragRaf = 0, activePtrId = null;
 
     const flushDragFrame = () => { dragRaf = 0; if (dragging) applyLayout(true); };
@@ -252,26 +335,27 @@
       dragRaf = 0;
       if (activePtrId !== null) { try { grip.releasePointerCapture?.(activePtrId); } catch {} activePtrId = null; }
       doc?.documentElement?.removeAttribute?.('data-ag-cs-resizing');
-      for (const [e, f] of [['pointermove', onMove], ['pointerup', finishDrag], ['pointercancel', finishDrag]]) doc?.removeEventListener?.(e, f);
+      for (const [e, f] of dragEvs) doc?.removeEventListener?.(e, f);
       applyLayout(false);
       try { win?.localStorage?.setItem?.(WIDTH_STORAGE_KEY, String(widthPx)); } catch {}
     };
-    grip.addEventListener('pointerdown', (ev) => {
+    const dragEvs = [['pointermove', onMove], ['pointerup', finishDrag], ['pointercancel', finishDrag]];
+    on(grip, 'pointerdown', (ev) => {
       if (ev.button && ev.button !== 0) return;
       ev.preventDefault?.();
       dragging = true; startX = typeof ev.clientX === 'number' ? ev.clientX : 0; startW = widthPx;
-      doc?.documentElement?.setAttribute?.('data-ag-cs-resizing', '1');
+      sa(doc?.documentElement, 'data-ag-cs-resizing', '1');
       if (typeof ev.pointerId === 'number' && typeof grip.setPointerCapture === 'function') {
         activePtrId = ev.pointerId;
         try { grip.setPointerCapture(ev.pointerId); } catch {}
       }
-      for (const [e, f] of [['pointermove', onMove], ['pointerup', finishDrag], ['pointercancel', finishDrag]]) doc?.addEventListener?.(e, f);
+      for (const [e, f] of dragEvs) on(doc, e, f);
     });
-    grip.addEventListener('lostpointercapture', finishDrag);
+    on(grip, 'lostpointercapture', finishDrag);
     const onRelayout = () => { if (!drawerEl?.hidden) applyLayout(false); };
-    win?.addEventListener?.('resize', onRelayout);
-    win?.addEventListener?.('ag-prism-dock-layout', onRelayout);
-    drawerEl.appendChild(grip);
+    on(win, 'resize', onRelayout);
+    on(win, 'ag-prism-dock-layout', onRelayout);
+    ap(drawerEl, grip);
     applyLayout(false);
 
     return {
@@ -292,71 +376,6 @@
         if (doc?.body?.style) doc.body.style.marginRight = '';
       },
     };
-  }
-
-  function downscaleDataUrlIfNeeded(dataUrl, fileName, onReady, onError) {
-    const m = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(dataUrl);
-    if (!m) return;
-    const mime = m[1].toLowerCase(), rawB64 = m[2];
-    if (rawB64.length <= 2600000 || mime === 'image/gif' || typeof Image !== 'function' || typeof document === 'undefined') {
-      if (rawB64.length > 3600000) { onError?.('Image exceeds 2.6MB limit'); return; }
-      onReady({ name: fileName, mimeType: mime, dataUrl, data: rawB64 });
-      return;
-    }
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxDim = 2048;
-        let w = img.naturalWidth || img.width || 1024, h = img.naturalHeight || img.height || 1024;
-        if (w > maxDim || h > maxDim) {
-          const scale = maxDim / Math.max(w, h);
-          w = Math.max(1, Math.round(w * scale));
-          h = Math.max(1, Math.round(h * scale));
-        }
-        const cv = document.createElement('canvas');
-        cv.width = w; cv.height = h;
-        const ctx2d = cv.getContext?.('2d');
-        if (!ctx2d) { onError?.('Canvas unavailable'); return; }
-        ctx2d.drawImage(img, 0, 0, w, h);
-        let outUrl = cv.toDataURL('image/jpeg', 0.84);
-        if (outUrl.length > 3500000) outUrl = cv.toDataURL('image/jpeg', 0.68);
-        const mm = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(outUrl);
-        if (mm && mm[2].length <= 3600000) {
-          onReady({ name: fileName.replace(/\.[a-z0-9]+$/i, '.jpg'), mimeType: mm[1].toLowerCase(), dataUrl: outUrl, data: mm[2] });
-        } else onError?.('Image still exceeds size limit after compression');
-      } catch { onError?.('Failed to compress large image'); }
-    };
-    img.onerror = () => onError?.('Failed to decode image');
-    img.src = dataUrl;
-  }
-
-  function extractImagesFromFiles(filesList, onReady, onError) {
-    if (!filesList || typeof FileReader !== 'function') return false;
-    let handled = false;
-    for (let i = 0; i < filesList.length; i++) {
-      const file = filesList[i];
-      if (!file || !/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type || '')) continue;
-      if (file.size > 16 * 1024 * 1024) { onError?.('Image exceeds 16MB maximum'); continue; }
-      handled = true;
-      const reader = new FileReader();
-      reader.onload = () => downscaleDataUrlIfNeeded(String(reader.result || ''), file.name || 'image.png', onReady, onError);
-      reader.readAsDataURL(file);
-    }
-    return handled;
-  }
-
-  function handlePasteImages(ev, onReady, onError) {
-    const items = ev?.clipboardData?.items;
-    if (!items) return false;
-    const files = [];
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].kind === 'file' && /^image\//i.test(items[i].type || '')) {
-        const f = items[i].getAsFile?.();
-        if (f) files.push(f);
-      }
-    }
-    if (files.length === 0) return false;
-    return extractImagesFromFiles(files, onReady, onError);
   }
 
   function detectComposerTrigger(taEl) {
@@ -436,6 +455,7 @@
 
   function mountComposerPopoverMenu(opts) {
     const { doc, popoverEl, kind, mk, createBrandSvg, copy, popKeyNav, closePopover } = opts;
+    const mkB = (c, tx, fn) => { const b = mk(doc, 'button', c, tx); b.type = 'button'; if (fn) on(b, 'click', fn); return b; };
     if (kind === 'model') {
       const { enabled, active, onSelectModel, onOpenManager } = opts, listWrap = mk(doc, 'div', '');
       const renderRows = (q = '') => {
@@ -448,43 +468,30 @@
           groups.get(gName).push(m);
         }
         for (const [gName, list] of groups.entries()) {
-          listWrap.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', gName));
+          ap(listWrap, mk(doc, 'div', 'ag-cm-pop-grp', gName));
           for (const m of list) {
-            const it = mk(doc, 'button', 'ag-cm-pop-item'), left = mk(doc, 'span', 'ag-cm-hd-left');
-            it.type = 'button';
-            if (active && active.id === m.id) it.setAttribute('data-active', '1');
-            left.appendChild(createBrandSvg(doc, m.brand || 'custom', 14));
-            left.appendChild(mk(doc, 'span', 'ag-cm-dd-name', m.displayName));
-            it.appendChild(left);
-            it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', m.reasoningEffort || 'high'));
-            it.addEventListener('click', () => onSelectModel(m));
-            listWrap.appendChild(it);
+            const it = mkB('ag-cm-pop-item', null, () => onSelectModel(m));
+            if (active && active.id === m.id) sa(it, 'data-active', '1');
+            ap(listWrap, ap(it, ap(mk(doc, 'span', 'ag-cm-hd-left'), createBrandSvg(doc, m.brand || 'custom', 14), mk(doc, 'span', 'ag-cm-dd-name', m.displayName)), mk(doc, 'span', 'ag-cm-dd-tag', m.reasoningEffort || 'high')));
           }
         }
       };
       if (enabled.length >= 7) {
         const fltInp = mk(doc, 'input', 'ag-cm-pop-inp');
         fltInp.placeholder = copy.modelFilterPh || 'Filter models...';
-        fltInp.addEventListener('input', () => { renderRows(fltInp.value.trim().toLowerCase()); popKeyNav?.reset?.(true); });
-        fltInp.addEventListener('keydown', (ev) => popKeyNav?.handleKeyDown?.(ev, closePopover));
-        popoverEl.appendChild(fltInp);
+        on(fltInp, 'input', () => { renderRows(fltInp.value.trim().toLowerCase()); popKeyNav?.reset?.(true); });
+        on(fltInp, 'keydown', (ev) => popKeyNav?.handleKeyDown?.(ev, closePopover));
+        ap(popoverEl, fltInp);
         setTimeout(() => { try { fltInp.focus?.(); } catch {} }, 0);
       }
       renderRows('');
-      popoverEl.appendChild(listWrap);
-      const mgrRow = mk(doc, 'button', 'ag-cm-pop-item', copy.addPrompt);
-      mgrRow.type = 'button'; mgrRow.addEventListener('click', onOpenManager);
-      popoverEl.appendChild(mgrRow);
+      ap(popoverEl, listWrap, mkB('ag-cm-pop-item', copy.addPrompt, onOpenManager));
     } else if (kind === 'effort') {
       const { effortKeys, currentEffort, onSelectEffort } = opts;
       for (const key of effortKeys) {
-        const it = mk(doc, 'button', 'ag-cm-pop-item');
-        it.type = 'button';
-        if (currentEffort === key) it.setAttribute('data-active', '1');
-        it.appendChild(mk(doc, 'span', '', copy.effLabels[key] || key));
-        it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', copy.effDescs[key] || ''));
-        it.addEventListener('click', () => onSelectEffort(key));
-        popoverEl.appendChild(it);
+        const it = mkB('ag-cm-pop-item', null, () => onSelectEffort(key));
+        if (currentEffort === key) sa(it, 'data-active', '1');
+        ap(popoverEl, ap(it, mk(doc, 'span', '', copy.effLabels[key] || key), mk(doc, 'span', 'ag-cm-dd-tag', copy.effDescs[key] || '')));
       }
     } else if (kind === 'skill') {
       const { availableSkills, getPinnedSkills, onToggleSkill } = opts;
@@ -495,50 +502,36 @@
         const pinned = getPinnedSkills(), q = String(searchInp.value || '').trim().toLowerCase();
         for (const s of availableSkills) {
           if (q && !s.name.toLowerCase().includes(q) && !s.description.toLowerCase().includes(q)) continue;
-          const it = mk(doc, 'button', 'ag-cm-pop-item'), isPinned = pinned.includes(s.name);
-          it.type = 'button'; it.title = s.description;
-          if (isPinned) it.setAttribute('data-active', '1');
-          it.appendChild(mk(doc, 'span', 'ag-cm-dd-name', `${isPinned ? '✓ ' : ''}${s.name}`));
-          it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', s.source));
-          it.addEventListener('click', () => onToggleSkill(s.name, isPinned));
-          listWrap.appendChild(it);
+          const isPinned = pinned.includes(s.name), it = mkB('ag-cm-pop-item', null, () => onToggleSkill(s.name, isPinned));
+          it.title = s.description;
+          if (isPinned) sa(it, 'data-active', '1');
+          ap(listWrap, ap(it, mk(doc, 'span', 'ag-cm-dd-name', `${isPinned ? '✓ ' : ''}${s.name}`), mk(doc, 'span', 'ag-cm-dd-tag', s.source)));
         }
         popKeyNav?.reset?.(true);
       };
-      searchInp.addEventListener('input', renderSkills);
-      searchInp.addEventListener('keydown', (ev) => popKeyNav?.handleKeyDown?.(ev, closePopover));
-      popoverEl.appendChild(searchInp); popoverEl.appendChild(listWrap);
+      on(searchInp, 'input', renderSkills);
+      on(searchInp, 'keydown', (ev) => popKeyNav?.handleKeyDown?.(ev, closePopover));
+      ap(popoverEl, searchInp, listWrap);
       renderSkills();
       setTimeout(() => { try { searchInp.focus?.(); } catch {} }, 0);
     } else if (kind === 'workspace') {
       const { explicitWorkspace, resolvedWorkspace, candidateWorkspace, onBindWorkspace } = opts;
-      popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', copy.wsPrompt || 'Workspace Root'));
+      ap(popoverEl, mk(doc, 'div', 'ag-cm-pop-grp', copy.wsPrompt || 'Workspace Root'));
       const wsInp = mk(doc, 'input', 'ag-cm-pop-inp');
-      wsInp.setAttribute('data-testid', 'prism-cm-ws-input'); wsInp.placeholder = '/path/to/project';
+      sa(wsInp, 'data-testid', 'prism-cm-ws-input'); wsInp.placeholder = '/path/to/project';
       wsInp.value = explicitWorkspace || resolvedWorkspace || candidateWorkspace || '';
-      wsInp.addEventListener('keydown', (ev) => {
+      on(wsInp, 'keydown', (ev) => {
         if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault?.(); onBindWorkspace?.(wsInp.value.trim()); }
         else if (ev.key === 'Escape') { ev.preventDefault?.(); closePopover?.(); }
       });
-      popoverEl.appendChild(wsInp);
+      ap(popoverEl, wsInp);
       for (const cPath of [...new Set([candidateWorkspace, resolvedWorkspace].filter(Boolean))]) {
-        const it = mk(doc, 'button', 'ag-cm-pop-item'); it.type = 'button';
-        const left = mk(doc, 'span', 'ag-cm-hd-left');
-        if (extrasApi.createUiIcon) left.appendChild(extrasApi.createUiIcon(doc, 'folder', 13));
-        left.appendChild(mk(doc, 'span', 'ag-cm-dd-name', cPath));
-        it.appendChild(left);
-        it.addEventListener('click', () => onBindWorkspace?.(cPath));
-        popoverEl.appendChild(it);
+        const it = mkB('ag-cm-pop-item', null, () => onBindWorkspace?.(cPath));
+        ap(popoverEl, ap(it, ap(mk(doc, 'span', 'ag-cm-hd-left'), extrasApi.createUiIcon?.(doc, 'folder', 13), mk(doc, 'span', 'ag-cm-dd-name', cPath))));
       }
-      const actRow = mk(doc, 'div', 'ag-cm-diff-acts'), saveBtn = mk(doc, 'button', 'ag-cm-btn-ok', copy.wsBindBtn || 'Bind');
-      saveBtn.type = 'button'; saveBtn.addEventListener('click', () => onBindWorkspace?.(wsInp.value.trim()));
-      actRow.appendChild(saveBtn);
-      if (explicitWorkspace) {
-        const autoBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.wsAutoBtn || 'Auto');
-        autoBtn.type = 'button'; autoBtn.addEventListener('click', () => onBindWorkspace?.(''));
-        actRow.appendChild(autoBtn);
-      }
-      popoverEl.appendChild(actRow);
+      const actRow = ap(mk(doc, 'div', 'ag-cm-diff-acts'), mkB('ag-cm-btn-ok', copy.wsBindBtn || 'Bind', () => onBindWorkspace?.(wsInp.value.trim())));
+      if (explicitWorkspace) ap(actRow, mkB('ag-cm-icon-btn', copy.wsAutoBtn || 'Auto', () => onBindWorkspace?.('')));
+      ap(popoverEl, actRow);
       setTimeout(() => { try { wsInp.focus?.(); wsInp.select?.(); } catch {} }, 0);
     } else if (kind === 'ctx') {
       extrasApi.mountCtxSyncPopover?.(doc, popoverEl, opts, mk);
@@ -676,7 +669,7 @@
 
   function findHostComposerFooter(doc) {
     const sideSel = '[data-testid="side-question-panel"],[data-side-panel-focus-scope="true"],[data-testid="subagent-tab-conversation"],[data-testid="ag-prism-dock-host"],[data-ag-prism-cm-owned="1"]';
-    for (const s of ['.agy-composer-footer', '[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]', '[data-testid="input-box-bottom-toolbar"]']) {
+    for (const s of ['.agy-composer-footer', '[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]', '[data-testid="input-box-bottom-toolbar"]', '.surface-composer-card']) {
       const list = doc.querySelectorAll?.(s) || (doc.querySelector ? [doc.querySelector(s)].filter(Boolean) : []);
       for (const f of list) {
         if (!f || f.hidden === true || f.style?.display === 'none') continue;
@@ -700,7 +693,7 @@
 
   const extrasApi = {
     createRpcBridge, createSessionVault, applyWireChunkToMsg, createDispatchedTaskTracker,
-    measurePrismDockReserve, attachDrawerResizeAndDock, extractImagesFromFiles, handlePasteImages, detectComposerTrigger,
+    measurePrismDockReserve, attachDrawerResizeAndDock, detectComposerTrigger,
     replaceComposerTrigger, autoResizeTextarea, createPopoverKeyNav, isOwnedMutationOnly,
     mountComposerPopoverMenu, findHostComposerFooter, renderPinnedSkillChips,
   };

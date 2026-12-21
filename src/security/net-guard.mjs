@@ -529,8 +529,13 @@ export function atomicWriteFileExclusiveSync(filePath, content, mode = 0o600) {
     dir,
     `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
   );
+  let fd;
   try {
-    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode, flag: 'wx' });
+    fd = fs.openSync(tmp, 'wx', mode);
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
     assertNoSymlink(resolved);
     for (let attempt = 0; ; attempt++) {
       try {
@@ -546,6 +551,9 @@ export function atomicWriteFileExclusiveSync(filePath, content, mode = 0o600) {
       }
     }
   } catch (err) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
     try {
       if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
     } catch {}
@@ -562,8 +570,13 @@ export async function atomicWriteFileExclusiveAsync(filePath, content, mode = 0o
     dir,
     `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
   );
+  let fh;
   try {
-    await fs.promises.writeFile(tmp, content, { encoding: 'utf8', mode, flag: 'wx' });
+    fh = await fs.promises.open(tmp, 'wx', mode);
+    await fh.writeFile(content, 'utf8');
+    await fh.sync();
+    await fh.close();
+    fh = undefined;
     assertNoSymlink(resolved);
     for (let attempt = 0; ; attempt++) {
       try {
@@ -577,6 +590,7 @@ export async function atomicWriteFileExclusiveAsync(filePath, content, mode = 0o
       }
     }
   } catch (err) {
+    if (fh) await fh.close().catch(() => {});
     await fs.promises.unlink(tmp).catch(() => {});
     throw err;
   }

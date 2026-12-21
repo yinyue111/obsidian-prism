@@ -321,8 +321,8 @@ function prepareWorkspaceSearch(args, workspaceRoot) {
   });
   let matcher = null;
   if (args?.isRegex) {
-    if (/\([^)]*[+*][^)]*\)[+*?{]/.test(query)) throw new Error('Unsafe nested quantifier regex pattern');
-    try { matcher = new RegExp(query.slice(0, 180), 'i'); }
+    if (query.length > 180 || /\)[+*{]|\\[1-9]/.test(query)) throw new Error('Unsafe regex pattern');
+    try { matcher = new RegExp(query, 'i'); }
     catch (err) { throw new Error(`Invalid regex pattern: ${err.message}`); }
   }
   return { query, rootReal, absPath, matcher, needle: query.toLowerCase(), hits: [] };
@@ -336,7 +336,7 @@ function collectBufferMatches(buf, rel, matcher, needle, hits) {
   if (buf.subarray(0, 512).includes(0)) return;
   const lines = buf.toString('utf8').split(/\r?\n/);
   for (let i = 0; i < lines.length && hits.length < 60; i++) {
-    if (matcher ? matcher.test(lines[i].slice(0, 4096)) : lines[i].toLowerCase().includes(needle)) {
+    if (matcher ? matcher.test(lines[i].slice(0, 1024)) : lines[i].toLowerCase().includes(needle)) {
       hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
     }
   }
