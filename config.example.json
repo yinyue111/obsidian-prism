@@ -88,5 +88,6 @@
   "codexFlow": "on",
   "sideStage": "on",
   "sideStageMiniPod": "off",
-  "nativeSkin": "on"
+  "nativeSkin": "on",
+  "customModelsModule": "on"
 }

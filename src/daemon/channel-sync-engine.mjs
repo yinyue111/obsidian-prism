@@ -28,6 +28,7 @@ import {
   recordPersistentEvalOutcome,
 } from './channel-sync-primitives.mjs';
 import { runBroadcastConfigRefresh } from './channel-broadcast-refresh.mjs';
+import { pushInitialCustomModelsStateToEntry } from './custom-models-rpc.mjs';
 
 export {
   evalFireAndForgetSafe,
@@ -42,7 +43,7 @@ export {
   runBroadcastConfigRefresh,
 };
 
-const HASH_RECONCILE_CHANNELS = new Set(['wallpaper', 'projectPartitions', 'prismDock']);
+const HASH_RECONCILE_CHANNELS = new Set(['wallpaper', 'projectPartitions', 'prismDock', 'customModels']);
 const BOOT_AFTER_CH1_YIELD_MS = 16;
 const BOOT_TIER2_STAGGER_MS = 32;
 const BOOT_TIER3_STAGGER_MS = 40;
@@ -154,7 +155,8 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
   } else if ((id === 'thought' || id === 'inlineDiff') && !afterCh1Heal) {
     await ensureChannelBinding(orch, entry, id, 2600);
   } else if (BINDING_MANAGED_SET.has(id)) {
-    await ensureChannelBinding(orch, entry, id, 2600);
+    const bound = await ensureChannelBinding(orch, entry, id, 2600);
+    if (!bound && id === 'customModels') return;
   }
 
   const activeExpr = orch.ensureChannelExpr(spec, cfg);
@@ -185,6 +187,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
     else if (id === 'inlineDiff') needsEval = !probe.hasInlineDiff || !entry.inlineDiffMounted;
     else if (id === 'wallpaper') needsEval = !probe.hasWallpaper || !probe.hasWallpaperUi || hashMismatch || !entry.wallpaperMounted;
     else if (id === 'suggester') needsEval = probe.hasSuggester === false || !entry.suggesterMounted;
+    else if (id === 'customModels') needsEval = probe.hasCustomModels === false || probe.hasCustomModelsUi === false || hashMismatch || !entry.customModelsMounted || !entry.customModelsBindingAdded;
     else needsEval = !probe[f.probeHasField] || Boolean(chHash && f.probeHashField && probe[f.probeHashField] !== chHash) || (id === 'hostPerf' && Boolean(chSig && f.sigField && entry[f.sigField] !== chSig));
   }
 
@@ -211,6 +214,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
     now,
     resetThoughtOnFail: afterCh1Heal,
   });
+  if (id === 'customModels') pushInitialCustomModelsStateToEntry(orch, entry);
 }
 
 async function applySinglePersistentChannel(orch, entry, spec, getCurrentCfg) {
@@ -230,7 +234,10 @@ async function applySinglePersistentChannel(orch, entry, spec, getCurrentCfg) {
 
   if (enabledNow) {
     if (id === 'sidebar' && !orch.services.sidebarService) await orch.ensureSidebarService().catch(() => null);
-    if (BINDING_BY_CHANNEL[id]) await ensureChannelBinding(orch, entry, id);
+    if (BINDING_BY_CHANNEL[id]) {
+      const bound = await ensureChannelBinding(orch, entry, id);
+      if (!bound && id === 'customModels') return;
+    }
     const activeExpr = id === 'omni' ? orch.getChannelExpr('omni') : orch.ensureChannelExpr(spec, cfgNow);
     if (activeExpr) {
       const chHash = orch.getChannelExprHash(spec, activeExpr);
@@ -249,6 +256,7 @@ async function applySinglePersistentChannel(orch, entry, spec, getCurrentCfg) {
         stage: 'apply',
         resetThoughtOnFail: true,
       });
+      if (id === 'customModels') pushInitialCustomModelsStateToEntry(orch, entry);
     } else if (hadBefore) {
       await cleanupChannelOnEntry(orch, entry, spec, { forceSidebarCleanup: hadBefore, timeoutMs: 0 });
     } else {

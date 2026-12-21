@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { PURGE_DATA_FILES as MANIFEST_PURGE_DATA_FILES } from '../src/platform/install-manifest.cjs';
+import {
+  PROTECTED_USER_PATHS as MANIFEST_PROTECTED_USER_PATHS,
+  PURGE_DATA_FILES as MANIFEST_PURGE_DATA_FILES,
+} from '../src/platform/install-manifest.cjs';
 import { collectNativePluginEntries, createInstallManifestPayload } from '../scripts/build-common.mjs';
 
 const require = createRequire(import.meta.url);
@@ -165,6 +168,9 @@ test('CONFIG_SCHEMA is the single source of truth for DEFAULT_CONFIG, VALIDATORS
   assert.equal(cdp.validateConfigEntry('batterySaver', 'off'), true);
   assert.equal(cdp.validateConfigEntry('batterySaver', 'on'), true);
   assert.equal(cdp.validateConfigEntry('batterySaver', 'auto'), false);
+  assert.equal(cdp.validateConfigEntry('customModelsModule', 'on'), true);
+  assert.equal(cdp.validateConfigEntry('customModelsModule', 'off'), true);
+  assert.equal(cdp.validateConfigEntry('customModelsModule', 'auto'), false);
 
   // reconcileConfigAliases handles legacy aliases cleanly
   const reconciled = cdp.reconcileConfigAliases({
@@ -191,12 +197,13 @@ test('CONFIG_SCHEMA is the single source of truth for DEFAULT_CONFIG, VALIDATORS
   assert.equal(reconciled.prismDockPinned, true);
   assert.equal(reconciled.hiddenDockTabs, 'wallpaper,ai');
 
-  const strFalse = cdp.reconcileConfigAliases({ homeRipple: 'false', sidebarRestyle: 'FALSE', sidebar: 'FALSE', inlineDiff: false, strictInputFocus: false });
+  const strFalse = cdp.reconcileConfigAliases({ homeRipple: 'false', sidebarRestyle: 'FALSE', sidebar: 'FALSE', inlineDiff: false, strictInputFocus: false, customModelsModule: false });
   assert.equal(strFalse.homeRipple, false);
   assert.equal(strFalse.sidebarRestyle, false);
   assert.equal(strFalse.sidebar, 'off');
   assert.equal(strFalse.inlineDiff, 'off');
   assert.equal(strFalse.strictInputFocus, 'off');
+  assert.equal(strFalse.customModelsModule, 'off');
 
   const wbSpec = cdp.CHANNEL_REGISTRY.find((c) => c.id === 'workbenchEnhancer');
   assert.ok(wbSpec);
@@ -236,6 +243,7 @@ test('CHANNEL_REGISTRY contract covers all 16 delayed/on-demand channels with va
     'sideStage',
     'nativeSkin',
     'themePack',
+    'customModels',
   ];
 
   const descriptors = cdp.getChannelDescriptors();
@@ -367,6 +375,9 @@ test('CHANNEL_REGISTRY contract covers all 16 delayed/on-demand channels with va
   assert.equal(cdp.findChannel('nativeSkin').build(gatedOffCfg), '');
   assert.equal(cdp.findChannel('themePack').shouldEnable(gatedOffCfg), false);
   assert.equal(cdp.findChannel('themePack').build(gatedOffCfg), '');
+  assert.equal(cdp.findChannel('customModels').shouldEnable({ ...gatedOffCfg, customModelsModule: 'off' }), false);
+  assert.equal(cdp.findChannel('customModels').build({ ...gatedOffCfg, customModelsModule: 'off' }), '');
+  assert.ok(cdp.findChannel('customModels').configKeys.includes('customModelsModule'), 'customModels channel must declare customModelsModule configKey');
 
   const offReport = cdp.getChannelBudgetReport(gatedOffCfg, { noDiskCache: true });
   assert.equal(offReport.ok, true);
@@ -420,6 +431,9 @@ test('CHANNEL_REGISTRY contract covers all 16 delayed/on-demand channels with va
 
 test('PURGE_DATA_FILES aligns 100% with src/platform/install-manifest.cjs and cdp.js Facade preserves all 151 legacy exports', () => {
   assert.deepEqual([...cdp.PURGE_DATA_FILES], [...MANIFEST_PURGE_DATA_FILES]);
+  assert.ok(MANIFEST_PROTECTED_USER_PATHS.includes('obsidian-prism-custom-models.json'), 'PROTECTED_USER_PATHS must preserve obsidian-prism-custom-models.json on upgrades');
+  assert.ok(MANIFEST_PROTECTED_USER_PATHS.includes('obsidian-prism-cm-history.json'), 'PROTECTED_USER_PATHS must preserve obsidian-prism-cm-history.json on upgrades');
+  assert.ok(MANIFEST_PURGE_DATA_FILES.includes('obsidian-prism-cm-history.json'), 'PURGE_DATA_FILES must clean obsidian-prism-cm-history.json on --purge');
 
   const missing = LEGACY_CDP_EXPORTS.filter((k) => !Object.prototype.hasOwnProperty.call(cdp, k));
   const undefs = LEGACY_CDP_EXPORTS.filter((k) => cdp[k] === undefined);
@@ -653,10 +667,10 @@ test('Phase 4D: schema.cjs, settings-panel bridge, cdp.js zombie pruning, instal
   assert.equal(rootAttrs.get('data-theme'), 'dark', 'REMOVE_EXPRESSION must NEVER delete host documentElement[data-theme]');
 });
 
-test('Native CdpClient.cs & CdpClient.swift align 100% bidirectionally with all 93 keys in src/config/schema.cjs', () => {
+test('Native CdpClient.cs & CdpClient.swift align 100% bidirectionally with all 94 keys in src/config/schema.cjs', () => {
   const schema = cdp.CONFIG_SCHEMA;
   const allSchemaKeys = Object.keys(schema).sort();
-  assert.equal(allSchemaKeys.length, 93, 'CONFIG_SCHEMA expected 93 keys');
+  assert.equal(allSchemaKeys.length, 94, 'CONFIG_SCHEMA expected 94 keys');
 
   const canonicalLangs = [...schema.language.values];
   const autoOnOff = ['auto', 'on', 'off'];
@@ -828,7 +842,7 @@ test('CONFIG_SCHEMA exclusion metadata stays 100% consistent and Ch9 + Prism Doc
     'userBubbleStyle', 'permissionIconTone', 'uiFontSize',
     'sidePanelVerticalTabs', 'customCss', 'uiFont', 'uiFontCustom',
     'terminalFont', 'terminalFontCustom', 'promptEnhancer', 'contextGuard',
-    'compactThreshold', 'telemetryMetrics', 'telemetryPassiveQuotaOnly', 'telemetrySpeedCard', 'telemetryCardOrder', 'telemetryVialMode', 'storageGuard', 'hostPerf', 'composerDrafts', 'inlineDiff', 'strictInputFocus', 'batterySaver', 'codexFlow', 'sideStage', 'sideStageMiniPod', 'nativeSkin', 'borealisHomePreset', 'themeAutoUpdate',
+    'compactThreshold', 'telemetryMetrics', 'telemetryPassiveQuotaOnly', 'telemetrySpeedCard', 'telemetryCardOrder', 'telemetryVialMode', 'storageGuard', 'hostPerf', 'composerDrafts', 'inlineDiff', 'strictInputFocus', 'batterySaver', 'codexFlow', 'sideStage', 'sideStageMiniPod', 'nativeSkin', 'borealisHomePreset', 'themeAutoUpdate', 'customModelsModule',
   ]);
 
   // Verify visualAccents channel tracks themeOverride for hot theme switching
@@ -1066,6 +1080,37 @@ test('Teardown expressions clean all Track 6C DOM nodes/globals and Ch2/Ch3 buil
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'vendor', 'prism-dock', 'dock-store.js'), 'utf8'), vm.createContext(storeSb));
   assert.equal(storeSb.__agPrismDockStore.DEFAULT_CONFIG.preAstraPalette, '');
   assert.equal(storeSb.__agPrismDockStore.normCfgVal('preAstraPalette', 'claude'), 'warm');
+
+  // [OPT-8] THEME_PACK_REMOVE_EXPRESSION strips Borealis ceramic/slot CSS from Prism Dock v3 host shadowRoot ([data-testid="ag-prism-dock-host"])
+  let removedCeramic = false;
+  let removedSlot = false;
+  let removedBrAttr = false;
+  const dockHostMock = {
+    attributes: [{ name: 'data-ag-owned' }, { name: 'data-br-dock-themed' }],
+    removeAttribute(name) { if (name === 'data-br-dock-themed') removedBrAttr = true; },
+    shadowRoot: {
+      getElementById(id) {
+        if (id === 'ag-br-dock-ceramic-css') return { remove() { removedCeramic = true; } };
+        if (id === 'ag-br-dock-slot-css') return { remove() { removedSlot = true; } };
+        return null;
+      },
+    },
+  };
+  const tpDoc = {
+    documentElement: html,
+    head,
+    body,
+    getElementById: () => null,
+    querySelectorAll: (sel) => (sel === '[data-testid="ag-prism-dock-host"]' ? [dockHostMock] : []),
+    querySelector: () => null,
+  };
+  const tpSb = { document: tpDoc };
+  tpSb.window = tpSb;
+  tpSb.globalThis = tpSb;
+  vm.runInNewContext(channelTeardowns.THEME_PACK_REMOVE_EXPRESSION, tpSb);
+  assert.equal(removedCeramic, true, 'THEME_PACK_REMOVE_EXPRESSION must remove #ag-br-dock-ceramic-css from ag-prism-dock-host shadowRoot');
+  assert.equal(removedSlot, true, 'THEME_PACK_REMOVE_EXPRESSION must remove #ag-br-dock-slot-css from ag-prism-dock-host shadowRoot');
+  assert.equal(removedBrAttr, true, 'THEME_PACK_REMOVE_EXPRESSION must strip data-br-* attributes from ag-prism-dock-host');
 });
 
 test('#449: telemetry display preference survives a fresh config store and rejects invalid setting values', (t) => {

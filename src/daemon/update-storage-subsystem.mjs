@@ -55,6 +55,7 @@ const CORE_ESM_SCAN_SUBDIRS = Object.freeze([
   ['vendor', 'thought-translator'],
   ['vendor', 'wallpaper'],
   ['vendor', 'prompt-suggester'],
+  ['vendor', 'custom-models'],
 ]);
 const CORE_DRIFT_CHECK_INTERVAL_MS = 60000;
 const ELECTRON_HOST_BIN_RE = /^(?:antigravity|electron|agy|code|cursor)(?:\.exe)?$/i;

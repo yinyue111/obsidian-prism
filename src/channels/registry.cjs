@@ -1,4 +1,4 @@
-// 声明式多通道微内核注册表（全仓 26 通道唯一真相源：CHANNEL_REGISTRY / 磁盘缓存格式 / 探针片段 / 打包清单 / 预算报表）
+// 声明式多通道微内核注册表（全仓 31 通道唯一真相源：CHANNEL_REGISTRY / 磁盘缓存格式 / 探针片段 / 打包清单 / 预算报表）
 'use strict';
 
 const { reconcileConfigAliases } = require('../config/schema.cjs');
@@ -84,6 +84,7 @@ function createChannelRegistry({ builders, readConfig, teardownMap = null }) {
     bindEntry('sideStage', builders.shouldEnableSideStage, builders.buildSideStageChannel),
     bindEntry('nativeSkin', builders.shouldEnableNativeSkin, builders.buildNativeSkinChannel),
     bindEntry('themePack', builders.shouldEnableThemePack, builders.buildThemePackChannel),
+    bindEntry('customModels', builders.shouldEnableCustomModels, builders.buildCustomModelsExpression),
   ]);
 
   const registryById = new Map(CHANNEL_REGISTRY.map((ch) => [ch.id, ch]));

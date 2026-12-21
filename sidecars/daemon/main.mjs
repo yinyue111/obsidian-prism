@@ -28,6 +28,7 @@ export const {
   WALLPAPER_BINDING,
   SUGGESTER_BINDING,
   THEME_ASSET_BINDING,
+  CUSTOM_MODELS_BINDING,
   OmniServer,
   OMNI_BINDING,
   resolveStorageGuardStatePath,

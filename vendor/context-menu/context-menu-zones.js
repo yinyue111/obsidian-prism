@@ -36,13 +36,13 @@
     return mod?.resolveLang ? mod.resolveLang(doc, win, env?.cfg) : 'en';
   }
 
-  const YIELD_TARGET_SEL = '[data-ag-prism-ctx-menu="1"], .ag-prism-share-backdrop, .ag-pe-root, [data-ag-prism-pe-owned="1"], .ces-ag-effort-row, [data-ces-panel-shell="1"], [data-ag-ext-plugin="1"], iframe, webview, [data-ag-vtabs-hole="1"], [data-browser-hole]:not([data-browser-hole="false"])';
+  const YIELD_TARGET_SEL = '[data-ag-prism-ctx-menu="1"],[data-ag-prism-cm-owned="1"],.ag-prism-share-backdrop,.ag-pe-root,[data-ag-prism-pe-owned="1"],.ces-ag-effort-row,[data-ces-panel-shell="1"],[data-ag-ext-plugin="1"],iframe,webview,[data-ag-vtabs-hole="1"],[data-browser-hole]:not([data-browser-hole="false"])';
 
   function isBrowserHoleNode(node, doc) {
     if (!node || typeof node.closest !== 'function') return false;
     const tag = String(node.tagName || '').toLowerCase();
     if (tag === 'iframe' || tag === 'webview' || tag === 'object' || tag === 'embed') return true;
-    if (node.matches?.(YIELD_TARGET_SEL) || node.closest(YIELD_TARGET_SEL)) return true;
+    if (node.closest(YIELD_TARGET_SEL)) return true;
     for (let cur = node; cur; cur = cur.parentElement || cur.parentNode) {
       if (typeof cur.getAttribute === 'function' && str(cur.getAttribute('data-testid')).startsWith('prism-prompt-enhancer-')) return true;
     }
@@ -139,7 +139,7 @@
     if (ce) {
       const draftDom = getDraftDom(win, env);
       const rawVal = (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') ? ce.value : ce.textContent;
-      const val = draftDom?.readEditorPlainText ? draftDom.readEditorPlainText(ce) : String(rawVal ?? '').trim();
+      const val = String((draftDom?.readEditorPlainText?.(ce) ?? rawVal) ?? '').trim();
       return {
         zone: 'composer', kind: 'composer', target, editor: ce,
         isLexical: ce.getAttribute?.('contenteditable') === 'true',
