@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { CustomModelsService, resolveCustomModelsConfigPath } from '../../vendor/custom-models/custom-models-service.mjs';
 import { tryForwardViaDaemonBridge } from '../../vendor/custom-models/task-dispatch-bridge.mjs';
+import { formatUsageTokenSummary } from '../../vendor/custom-models/protocol-usage.mjs';
 import { sanitizeSecretText } from '../daemon/redact.mjs';
 
 const SERVER_NAME = 'obsidian-prism-models';
@@ -41,6 +42,7 @@ export const MCP_TOOLS = Object.freeze([
         workspaceRoot: { type: 'string', description: 'Optional workspace directory for read-only file/search/skill lookup.' },
         systemPrompt: { type: 'string', description: 'Optional system instruction override.' },
         maxToolSteps: { type: 'number', description: 'Optional max read-only tool steps when workspaceRoot is provided (2 to 40, default 8).' },
+        waitTimeoutMs: { type: 'number', description: 'Optional milliseconds to wait before returning a background taskId snapshot (0 to 120000; 0 returns taskId immediately; defaults to 3000 for workspace/high-effort calls).' },
       },
       required: ['prompt'],
       additionalProperties: false,
@@ -88,6 +90,7 @@ export const MCP_TOOLS = Object.freeze([
           description: 'Allow running verification shell commands (defaults to true, or false when allowedPaths is set; explicitly forcing true is NOT path-sandboxed).',
         },
         maxToolSteps: { type: 'number', description: 'Optional max tool-calling steps before final synthesis (2 to 40, default 24).' },
+        waitTimeoutMs: { type: 'number', description: 'Optional milliseconds to wait before returning a background taskId snapshot (0 to 120000; 0 returns taskId immediately; default 3000).' },
       },
       required: ['task', 'workspaceRoot'],
       additionalProperties: false,
@@ -102,6 +105,7 @@ export const MCP_TOOLS = Object.freeze([
       properties: {
         workspaceRoot: { type: 'string', description: 'Absolute path to the shared project workspace directory.' },
         writeMode: { type: 'string', enum: ['auto', 'confirm'], description: 'Default write mode ("auto" or "confirm").' },
+        waitTimeoutMs: { type: 'number', description: 'Optional milliseconds to wait per task before returning background taskId snapshots (0 to 120000; 0 returns immediately; default 3000).' },
         tasks: {
           type: 'array',
           description: 'List of 1 to 4 parallel subtasks.',
@@ -142,14 +146,14 @@ export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'get_dispatched_task',
     description:
-      'Long-poll or inspect an asynchronous/long-running dispatched coding task (e.g. max-effort multi-step tasks or confirm-mode tasks awaiting human approval) by taskId.',
+      'Long-poll or inspect one or more asynchronous/long-running dispatched coding or consultation tasks (e.g. max-effort multi-step tasks or confirm-mode tasks awaiting human approval) by taskId or taskIds.',
     inputSchema: {
       type: 'object',
       properties: {
-        taskId: { type: 'string', description: 'The taskId returned by dispatch_coding_task.' },
+        taskId: { type: 'string', description: 'Single taskId returned by dispatch_coding_task or ask_custom_model.' },
+        taskIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of taskIds (1 to 16) to batch-poll in parallel in one call.' },
         waitMs: { type: 'number', description: 'Optional max milliseconds to long-poll for completion (0 to 125000, default 90000).' },
       },
-      required: ['taskId'],
       additionalProperties: false,
     },
   }),
@@ -167,11 +171,46 @@ export const MCP_TOOLS = Object.freeze([
   }),
 ]);
 
+function formatBatchCountSummary(results = []) {
+  const completed = results.filter((x) => x && x.ok && !x.asyncPending && !x.synthesisFailed).length;
+  const pending = results.filter((x) => x && x.ok && x.asyncPending).length;
+  const partial = results.filter((x) => x && x.ok && !x.asyncPending && x.synthesisFailed).length;
+  const cancelled = results.filter((x) => x && !x.ok && x.status === 'cancelled').length;
+  const unknown = results.filter((x) => x && !x.ok && x.notFound).length;
+  const failed = results.filter((x) => !x || (!x.ok && x.status !== 'cancelled' && !x.notFound)).length;
+  const parts = [`${completed}/${results.length} completed`];
+  if (pending) parts.push(`${pending} running`);
+  if (partial) parts.push(`${partial} partial`);
+  if (failed) parts.push(`${failed} failed`);
+  if (cancelled) parts.push(`${cancelled} cancelled`);
+  if (unknown) parts.push(`${unknown} unknown`);
+  return parts.join(', ');
+}
+
+const isRichTaskResult = (tr) =>
+  Boolean(tr && typeof tr === 'object' && (tr.fromTask || tr.taskId || tr.changedFiles?.length || tr.undoIds?.length));
+const NOT_FOUND_RE = /Dispatched task not found/i;
+
+function clampMcpWaitTimeoutMs(val, fallbackMs) {
+  if (val === undefined || val === null || val === '') return fallbackMs;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(0, Math.min(120000, Math.trunc(n))) : fallbackMs;
+}
+
 function formatTaskResultMarkdown(r) {
   if (!r || !r.ok) {
+    if (r?.notFound || (!r?.fromTask && NOT_FOUND_RE.test(String(r?.error || '')))) {
+      return `### [UNKNOWN TASK] taskId=\`${r?.taskId || '?'}\`\nError: ${sanitizeSecretText(r?.error || 'Dispatched task not found')} (expired, never existed, or owned by another PrismDaemon/MCP process)`;
+    }
+    const badge = r?.status === 'cancelled' ? 'CANCELLED' : 'FAILED';
+    const latStr = Number.isFinite(r?.latencyMs) ? ` · ${r.latencyMs}ms` : '';
+    const uStr = formatUsageTokenSummary(r?.usage);
+    const modelStr = r?.model ? ` (${r.model}${r.modelId && r.modelId !== r.model ? ` / ${r.modelId}` : ''})` : '';
+    const idStr = r?.taskId && r?.title ? ` · taskId=\`${r.taskId}\`` : '';
     const lines = [
-      `### [FAILED] ${r?.title || 'Task'} (${r?.model || 'model'})\nError: ${sanitizeSecretText(r?.error || 'Execution failed')}`,
+      `### [${badge}] ${r?.title || r?.taskId || 'Task'}${modelStr}${idStr}${latStr}${uStr}\nError: ${sanitizeSecretText(r?.error || (badge === 'CANCELLED' ? 'Cancelled by caller' : 'Execution failed'))}`,
     ];
+    if (r?.toolEvents?.length) lines.push(`Completed tool steps before ${badge === 'CANCELLED' ? 'cancellation' : 'failure'}: ${r.toolEvents.length}`);
     if (r?.changedFiles?.length || r?.undoIds?.length) {
       lines.push('> Warning: Workspace file modifications below WERE ALREADY APPLIED before the task failed. Inspect the diffs or call `undo_dispatched_edits` with these `undoIds` to roll back.');
       lines.push(
@@ -179,6 +218,8 @@ function formatTaskResultMarkdown(r) {
         ...(r.changedFiles || []).map((f) => `- \`${f.path}\` (+${f.added}/-${f.removed}) [undoId: \`${f.undoId}\`]\n\`\`\`diff\n${f.diff}\n\`\`\``)
       );
     }
+    if (r?.reasoning) lines.push(`\n<thinking>\n${String(r.reasoning).trim().slice(-4000)}\n</thinking>`);
+    if (r?.content) lines.push(`\n**Partial Output Before Failure:**\n${String(r.content).slice(-2400)}`);
     return lines.join('\n');
   }
   if (r.asyncPending) {
@@ -198,10 +239,11 @@ function formatTaskResultMarkdown(r) {
     );
     return lines.join('\n');
   }
-  const usageStr = r.usage && (r.usage.inputTokens || r.usage.outputTokens)
-    ? ` · tokens=${r.usage.inputTokens || 0}in${r.usage.cachedTokens ? `(${r.usage.cachedTokens}cached)` : ''}/${r.usage.outputTokens || 0}out`
-    : '';
-  const stepNote = r.stopReason === 'max_tool_steps' ? ' · synthesized-at-step-cap' : '';
+  const usageStr = formatUsageTokenSummary(r.usage);
+  const stepNote =
+    r.stopReason === 'max_tool_steps'
+      ? (r.synthesisCause ? ` · synthesized-at-step-cap(${r.synthesisCause})` : ' · synthesized-at-step-cap')
+      : '';
   const truncNote = r.truncated ? ' · truncated' : '';
   const statusHead = r.synthesisFailed
     ? (r.changedFiles?.length ? 'PARTIAL — EDITS APPLIED, SUMMARY TIMED OUT' : 'PARTIAL — SYNTHESIS FAILED')
@@ -236,9 +278,10 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
   const callWithDaemonPriority = async (action, payload) => {
     if (
       (action === 'get-dispatched-task' || action === 'cancel-dispatched-task') &&
-      payload?.taskId &&
       service?._dispatchedTasks instanceof Map &&
-      service._dispatchedTasks.has(payload.taskId)
+      (payload?.taskId
+        ? service._dispatchedTasks.has(payload.taskId)
+        : Array.isArray(payload?.taskIds) && payload.taskIds.length > 0 && payload.taskIds.every((id) => service._dispatchedTasks.has(id)))
     ) {
       return service.handleAction(action, payload);
     }
@@ -246,7 +289,7 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
       const viaDaemon = await tryForwardViaDaemonBridge(action, payload, { homeDir: opts.homeDir });
       if (viaDaemon?.__bridgeError) {
         const bErr = new Error(viaDaemon.__bridgeError);
-        if (viaDaemon.changedFiles?.length || viaDaemon.undoIds?.length) bErr.taskResult = viaDaemon;
+        if (isRichTaskResult(viaDaemon)) bErr.taskResult = viaDaemon;
         throw bErr;
       }
       if (viaDaemon && typeof viaDaemon === 'object' && !/Unknown custom-models action/i.test(String(viaDaemon.error || ''))) {
@@ -256,10 +299,20 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
     return service.handleAction(action, payload);
   };
 
+  const reportTiming = (toolName, receivedAt, startedAt, ok = true) => {
+    if (typeof opts.onCallTiming === 'function') {
+      const repliedAt = Date.now();
+      try { opts.onCallTiming({ toolName, receivedAt, startedAt, repliedAt, elapsedMs: Math.max(0, repliedAt - receivedAt), ok }); } catch {}
+    }
+  };
+
   return async function handleJsonRpcMessage(msg) {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return null;
     if (msg.id === undefined || msg.id === null) return null;
     const method = String(msg.method || '');
+    const receivedAt = Date.now();
+    let activeToolName = '';
+    let startedAt = receivedAt;
 
     try {
       if (method === 'initialize') {
@@ -279,6 +332,8 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
 
       if (method === 'tools/call') {
         const toolName = String(msg.params?.name || '');
+        activeToolName = toolName;
+        startedAt = Date.now();
         const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
 
         if (toolName === 'list_custom_models') {
@@ -296,6 +351,7 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
             active: m.id === state.activeModelId,
             ready: Boolean(m.hasApiKey || m.keylessAllowed),
           }));
+          reportTiming(toolName, receivedAt, startedAt, true);
           return {
             jsonrpc: '2.0',
             id: msg.id,
@@ -304,8 +360,18 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         }
 
         if (toolName === 'ask_custom_model') {
-          const res = await callWithDaemonPriority('ask-model', { waitTimeoutMs: 115000, ...args });
-          if (!res || !res.ok) throw new Error(res?.error || 'Consultation failed');
+          const effLow = args.reasoningEffort === 'off' || args.reasoningEffort === 'low' || args.reasoningEffort === 'medium';
+          const defaultWait = !args.workspaceRoot && effLow ? 15000 : 3000;
+          const waitTimeoutMs = clampMcpWaitTimeoutMs(args.waitTimeoutMs, defaultWait);
+          const res = await callWithDaemonPriority('ask-model', { ...args, waitTimeoutMs });
+          if (!res || !res.ok) {
+            if (isRichTaskResult(res)) {
+              reportTiming(toolName, receivedAt, startedAt, false);
+              return { jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
+            }
+            throw new Error(res?.error || 'Consultation failed');
+          }
+          reportTiming(toolName, receivedAt, startedAt, true);
           if (res.asyncPending) {
             return {
               jsonrpc: '2.0',
@@ -313,10 +379,14 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
               result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] },
             };
           }
-          const uTag = res.usage && (res.usage.inputTokens || res.usage.outputTokens)
-            ? ` · tokens=${res.usage.inputTokens || 0}in${res.usage.cachedTokens ? `(${res.usage.cachedTokens}cached)` : ''}/${res.usage.outputTokens || 0}out`
-            : '';
-          const header = `[${res.displayName} (${res.modelId}) · effort=${res.reasoningEffort || 'high'} · ${res.latencyMs}ms${uTag}]`;
+          const uTag = formatUsageTokenSummary(res.usage);
+          const stopTag =
+            res.stopReason && res.stopReason !== 'end_turn'
+              ? ` · stop=${res.stopReason}${res.synthesisCause ? `(${res.synthesisCause})` : ''}`
+              : '';
+          const truncTag = res.truncated ? ' · truncated' : '';
+          const synthTag = res.synthesisFailed ? ' · PARTIAL: synthesis failed' : '';
+          const header = `[${res.displayName} (${res.modelId}) · effort=${res.reasoningEffort || 'high'} · ${res.latencyMs}ms${uTag}${stopTag}${truncTag}${synthTag}]`;
           const thinkBlock = res.reasoning ? `\n<thinking>\n${res.reasoning.trim()}\n</thinking>\n` : '';
           return {
             jsonrpc: '2.0',
@@ -328,6 +398,7 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         if (toolName === 'compare_custom_models') {
           const res = await callWithDaemonPriority('compare-models', { perModelTimeoutMs: 140000, ...args });
           if (!res || !Array.isArray(res.items)) throw new Error(res?.error || 'Comparison failed');
+          reportTiming(toolName, receivedAt, startedAt, true);
           const sections = res.items.map((item) =>
             item.ok
               ? `### ${item.displayName} (${item.modelId}) — ${item.latencyMs}ms\n\n${item.content || '(empty response)'}`
@@ -337,45 +408,98 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
         }
 
         if (toolName === 'dispatch_coding_task') {
-          const res = await callWithDaemonPriority('dispatch-task', { waitTimeoutMs: 110000, ...args });
+          const waitTimeoutMs = clampMcpWaitTimeoutMs(args.waitTimeoutMs, 3000);
+          const res = await callWithDaemonPriority('dispatch-task', { ...args, waitTimeoutMs });
           if (!res || !res.ok) {
-            if (res?.changedFiles?.length || res?.undoIds?.length) {
+            reportTiming(toolName, receivedAt, startedAt, false);
+            if (isRichTaskResult(res)) {
               return { jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
             }
             throw new Error(res?.error || 'Task dispatch failed');
           }
+          reportTiming(toolName, receivedAt, startedAt, true);
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
         }
 
         if (toolName === 'dispatch_parallel_tasks') {
-          const res = await callWithDaemonPriority('dispatch-parallel', { waitTimeoutMs: 115000, ...args });
+          const waitTimeoutMs = clampMcpWaitTimeoutMs(args.waitTimeoutMs, 3000);
+          const res = await callWithDaemonPriority('dispatch-parallel', { ...args, waitTimeoutMs });
           if (!res || !Array.isArray(res.results)) throw new Error(res?.error || 'Parallel dispatch failed');
+          reportTiming(toolName, receivedAt, startedAt, true);
+          const parUndo = (res.allUndoIds || []).filter(Boolean);
+          const parSettled = res.results.every((r) => !(r && r.ok && r.asyncPending));
           const report = [
-            `## Parallel Multi-Model Dispatch Report (${res.results.filter((x) => x.ok).length}/${res.results.length} succeeded)`,
-            `All rollback undoIds: \`${JSON.stringify(res.allUndoIds || [])}\``,
+            `## Parallel Multi-Model Dispatch Report (${formatBatchCountSummary(res.results)})`,
+            ...(parUndo.length || parSettled ? [`All rollback undoIds: \`${JSON.stringify(parUndo)}\``] : []),
             ...res.results.map((r) => formatTaskResultMarkdown(r)),
           ].join('\n\n---\n\n');
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: report }] } };
         }
 
         if (toolName === 'get_dispatched_task') {
+          if (Array.isArray(args.taskIds) && args.taskIds.length > 0) {
+            const allIds = [...new Set(args.taskIds.map((id) => String(id || '').trim()).filter(Boolean))];
+            const ids = allIds.slice(0, 16);
+            const droppedIds = allIds.slice(16);
+            if (ids.length === 0) throw new Error('taskId or taskIds is required');
+            const waitPart = args.waitMs !== undefined ? { waitMs: args.waitMs } : {};
+            const asFailure = (tid, err) =>
+              err?.taskResult && typeof err.taskResult === 'object'
+                ? err.taskResult
+                : { ok: false, status: 'failed', taskId: tid, error: sanitizeSecretText(err?.message || String(err)), changedFiles: [], undoIds: [] };
+            const snapOne = (tid) =>
+              callWithDaemonPriority('get-dispatched-task', { taskId: tid, waitMs: 0 }).catch((err) => asFailure(tid, err));
+            // One any-settle call: returns at once if any task is terminal / newly awaiting approval, else on FIRST settle.
+            let results = null;
+            try {
+              const batch = await callWithDaemonPriority('get-dispatched-task', { taskIds: ids, anySettle: true, ...waitPart });
+              if (Array.isArray(batch?.results) && batch.results.length === ids.length) results = batch.results;
+            } catch {}
+            if (!results) results = await Promise.all(ids.map((tid) => snapOne(tid)));
+            results = await Promise.all(
+              results.map(async (r, i) => {
+                const tid = ids[i];
+                const missing = !r || (!r.ok && !r.fromTask && NOT_FOUND_RE.test(String(r.error || '')));
+                if (missing && service?._dispatchedTasks instanceof Map && service._dispatchedTasks.has(tid)) return snapOne(tid);
+                return missing ? { ...(r || {}), ok: false, status: 'failed', notFound: true, taskId: tid, error: r?.error || `Dispatched task not found: ${tid}` } : r;
+              })
+            );
+            reportTiming(toolName, receivedAt, startedAt, true);
+            const stillRunning = results.filter((r) => r && r.ok && r.asyncPending).map((r) => r.taskId);
+            const aggUndo = [...new Set(results.flatMap((r) => r?.undoIds || []).filter(Boolean))];
+            const footer = [`Still running taskIds: \`${JSON.stringify(stillRunning)}\``];
+            if (stillRunning.length) footer.push(`> Next: \`get_dispatched_task({ "taskIds": ${JSON.stringify(stillRunning)} })\` to wait for the rest.`);
+            if (aggUndo.length) footer.push(`Aggregated rollback undoIds: \`${JSON.stringify(aggUndo)}\``);
+            if (droppedIds.length) footer.push(`Note: only the first 16 unique taskIds were polled; truncated IDs (poll separately): \`${JSON.stringify(droppedIds)}\``);
+            const report = [
+              `## Batch Dispatched Task Report (${formatBatchCountSummary(results)})`,
+              ...results.map((r) => formatTaskResultMarkdown(r)),
+              footer.join('\n'),
+            ].join('\n\n---\n\n');
+            return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: report }] } };
+          }
+          if (!String(args.taskId || '').trim()) throw new Error('taskId or taskIds is required');
           const res = await callWithDaemonPriority('get-dispatched-task', args);
           if (!res || !res.ok) {
-            if (res?.changedFiles?.length || res?.undoIds?.length) {
+            reportTiming(toolName, receivedAt, startedAt, false);
+            if (isRichTaskResult(res)) {
               return { jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
             }
             throw new Error(res?.error || 'Task failed');
           }
+          reportTiming(toolName, receivedAt, startedAt, true);
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: formatTaskResultMarkdown(res) }] } };
         }
 
         if (toolName === 'cancel_dispatched_task') {
           const res = await callWithDaemonPriority('cancel-dispatched-task', args);
+          reportTiming(toolName, receivedAt, startedAt, true);
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } };
         }
 
         if (toolName === 'undo_dispatched_edits') {
           const res = await callWithDaemonPriority('undo-batch', args);
+          reportTiming(toolName, receivedAt, startedAt, true);
           return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] } };
         }
 
@@ -384,11 +508,9 @@ export function createMcpRequestHandler(service = new CustomModelsService(), opt
 
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${method}` } };
     } catch (err) {
+      if (activeToolName) reportTiming(activeToolName, receivedAt, startedAt, false);
       const tr = err?.taskResult;
-      const errText =
-        tr && (tr.changedFiles?.length || tr.undoIds?.length)
-          ? formatTaskResultMarkdown(tr)
-          : sanitizeSecretText(err?.message || String(err));
+      const errText = isRichTaskResult(tr) ? formatTaskResultMarkdown(tr) : sanitizeSecretText(err?.message || String(err));
       return {
         jsonrpc: '2.0',
         id: msg.id,

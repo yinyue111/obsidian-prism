@@ -12,6 +12,9 @@ export const MAX_VAULT_THREADS = 12;
 export const MAX_VAULT_MSGS_PER_THREAD = 24;
 export const MAX_VAULT_ARCHIVES = 24;
 export const MAX_VAULT_BYTES = 600 * 1024;
+export const DEFAULT_VAULT_CONTENT_CHARS = 32768;
+export const DEFAULT_VAULT_REASONING_CHARS = 16384;
+export const DEFAULT_VAULT_TOOL_EVENTS = 24;
 const MAX_READ_BYTES = 1024 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DATA_IMAGE_RE = /data:image\/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+/gi;
@@ -31,11 +34,11 @@ function cleanText(val, maxLen) {
   return sanitizeSecretText(stripped.slice(0, maxLen));
 }
 
-function sanitizeToolEvents(list, maxChars = 16000) {
+function sanitizeToolEvents(list, maxChars = DEFAULT_VAULT_CONTENT_CHARS, maxToolEvents = DEFAULT_VAULT_TOOL_EVENTS) {
   if (!Array.isArray(list)) return [];
   const scale = Math.max(0.05, Math.min(1, maxChars / 16000));
-  const maxEv = Math.max(2, Math.round(10 * scale));
-  const dropVerbose = maxChars <= 1000;
+  const maxEv = Math.max(2, Math.min(maxToolEvents, Math.round(maxToolEvents * scale)));
+  const dropVerbose = maxChars <= 1024;
   return list.slice(-maxEv).map((e) => {
     if (!e || typeof e !== 'object') return null;
     const out = {
@@ -56,7 +59,7 @@ function sanitizeToolEvents(list, maxChars = 16000) {
   }).filter(Boolean);
 }
 
-function sanitizeMessage(m, maxChars) {
+function sanitizeMessage(m, maxChars, maxReasoning = Math.floor(maxChars / 2), maxToolEvents = DEFAULT_VAULT_TOOL_EVENTS) {
   if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
   const role = String(m.role || '').trim().toLowerCase();
   if (role !== 'user' && role !== 'assistant' && role !== 'system') return null;
@@ -64,8 +67,8 @@ function sanitizeMessage(m, maxChars) {
   const out = {
     role,
     content: cleanText(m.content, maxChars),
-    reasoning: cleanText(m.reasoning, Math.floor(maxChars / 2)),
-    toolEvents: sanitizeToolEvents(m.toolEvents, maxChars),
+    reasoning: cleanText(m.reasoning, maxReasoning),
+    toolEvents: sanitizeToolEvents(m.toolEvents, maxChars, maxToolEvents),
   };
   if (typeof m.modelLabel === 'string' && m.modelLabel) out.modelLabel = cleanText(m.modelLabel, 120);
   if (typeof m.effort === 'string' && m.effort) out.effort = m.effort.slice(0, 24);
@@ -75,8 +78,11 @@ function sanitizeMessage(m, maxChars) {
     for (const k of ['inputTokens', 'outputTokens', 'contextTokens', 'cachedTokens', 'cacheWriteTokens']) {
       if (Number.isFinite(m.usage[k])) u[k] = m.usage[k];
     }
+    if (m.usage.unknownOutputTokens === true) u.unknownOutputTokens = true;
+    if (m.usage.partialOutputTokens === true) u.partialOutputTokens = true;
     if (Object.keys(u).length) out.usage = u;
   }
+  if (m.fromTask) out.fromTask = true;
   if (m.error) out.error = true;
   if (m.stopped) out.stopped = true;
   if (m.errorText) out.errorText = cleanText(m.errorText, Math.max(200, Math.round(1200 * scale)));
@@ -94,21 +100,23 @@ function sanitizeMessage(m, maxChars) {
   return out;
 }
 
-function sliceMessagesWithCompaction(arr, msgCap, charCap) {
+function sliceMessagesWithCompaction(arr, msgCap, charCap, reasonCap, toolCap) {
   if (!Array.isArray(arr)) return [];
   const sliced = arr.slice(-msgCap);
   if (arr.length > msgCap && !sliced.some((m) => m?.compaction)) {
     const cp = [...arr.slice(0, -msgCap)].reverse().find((m) => m?.compaction);
     if (cp && sliced.length) sliced[0] = cp;
   }
-  return sliced.map((m) => sanitizeMessage(m, charCap)).filter(Boolean);
+  return sliced.map((m) => sanitizeMessage(m, charCap, reasonCap, toolCap)).filter(Boolean);
 }
 
 export function sanitizeVaultData(input = {}, limits = {}) {
   const maxThreads = Math.min(MAX_VAULT_THREADS, Math.max(1, Number(limits.maxThreads) || MAX_VAULT_THREADS));
   const maxMsgs = Math.min(MAX_VAULT_MSGS_PER_THREAD, Math.max(1, Number(limits.maxMsgs) || MAX_VAULT_MSGS_PER_THREAD));
   const maxArchives = Math.min(MAX_VAULT_ARCHIVES, Math.max(1, Number(limits.maxArchives) || MAX_VAULT_ARCHIVES));
-  const maxChars = Math.max(500, Number(limits.maxChars) || 16000);
+  const maxChars = Math.max(500, Number(limits.maxChars) || DEFAULT_VAULT_CONTENT_CHARS);
+  const maxReasoning = Math.max(250, Number(limits.maxReasoning) || Math.floor(maxChars / 2));
+  const maxToolEvents = Math.max(2, Math.min(DEFAULT_VAULT_TOOL_EVENTS, Number(limits.maxToolEvents) || DEFAULT_VAULT_TOOL_EVENTS));
 
   const threads = Object.create(null);
   const rawThreads = input?.threads && typeof input.threads === 'object' && !Array.isArray(input.threads) ? input.threads : {};
@@ -116,7 +124,7 @@ export function sanitizeVaultData(input = {}, limits = {}) {
   for (const k of keys) {
     const cleanKey = cleanText(k, 160).trim();
     if (!cleanKey || FORBIDDEN_KEYS.has(cleanKey)) continue;
-    const arr = sliceMessagesWithCompaction(rawThreads[k], maxMsgs, maxChars);
+    const arr = sliceMessagesWithCompaction(rawThreads[k], maxMsgs, maxChars, maxReasoning, maxToolEvents);
     if (arr.length > 0) threads[cleanKey] = arr;
   }
 
@@ -124,7 +132,7 @@ export function sanitizeVaultData(input = {}, limits = {}) {
   const archives = [];
   for (const a of rawArch.slice(0, maxArchives)) {
     if (!a || typeof a !== 'object' || !a.id || !Array.isArray(a.messages)) continue;
-    const msgs = sliceMessagesWithCompaction(a.messages, maxMsgs, maxChars);
+    const msgs = sliceMessagesWithCompaction(a.messages, maxMsgs, maxChars, maxReasoning, maxToolEvents);
     if (!msgs.length) continue;
     archives.push({
       id: cleanText(a.id, 80),
@@ -258,12 +266,18 @@ export function saveCustomModelsVault(payload = {}, opts = {}) {
     return { ok: false, error: 'vault_read_failed' };
   }
   const merged = mergeVaultWithDisk(payload, existingDisk);
+  const full = { maxMsgs: MAX_VAULT_MSGS_PER_THREAD, maxChars: DEFAULT_VAULT_CONTENT_CHARS, maxReasoning: DEFAULT_VAULT_REASONING_CHARS, maxToolEvents: DEFAULT_VAULT_TOOL_EVENTS };
+  // Drop oldest threads/archives at full fidelity first, so delta saves never ratchet down
+  // per-message quality on untouched active threads before the LRU tail is trimmed.
   const tiers = [
-    { maxThreads: MAX_VAULT_THREADS, maxMsgs: MAX_VAULT_MSGS_PER_THREAD, maxArchives: MAX_VAULT_ARCHIVES, maxChars: 16000 },
-    { maxThreads: 10, maxMsgs: 16, maxArchives: 16, maxChars: 8000 },
-    { maxThreads: 6, maxMsgs: 12, maxArchives: 10, maxChars: 4000 },
-    { maxThreads: 4, maxMsgs: 8, maxArchives: 6, maxChars: 2000 },
-    { maxThreads: 2, maxMsgs: 4, maxArchives: 3, maxChars: 1000 },
+    { maxThreads: MAX_VAULT_THREADS, maxArchives: MAX_VAULT_ARCHIVES, ...full },
+    { maxThreads: 8, maxArchives: 12, ...full },
+    { maxThreads: 4, maxArchives: 6, ...full },
+    { maxThreads: MAX_VAULT_THREADS, maxMsgs: 20, maxArchives: 20, maxChars: 16384, maxReasoning: 8192, maxToolEvents: 14 },
+    { maxThreads: 10, maxMsgs: 16, maxArchives: 16, maxChars: 8192, maxReasoning: 4096, maxToolEvents: 10 },
+    { maxThreads: 6, maxMsgs: 12, maxArchives: 10, maxChars: 4096, maxReasoning: 2048, maxToolEvents: 6 },
+    { maxThreads: 4, maxMsgs: 8, maxArchives: 6, maxChars: 2048, maxReasoning: 1024, maxToolEvents: 4 },
+    { maxThreads: 2, maxMsgs: 4, maxArchives: 3, maxChars: 1024, maxReasoning: 512, maxToolEvents: 2 },
   ];
   let json = '';
   for (const tier of tiers) {

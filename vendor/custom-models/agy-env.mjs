@@ -291,7 +291,8 @@ export function discoverLocalMcpServers({ homeDir = os.homedir(), forceRefresh =
 
 const MAX_MCP_STDIO_BUFFER_BYTES = 16 * 1024 * 1024;
 
-export async function callLocalStdioMcpServer({ serverName, action = 'list', toolName = '', toolArgs = {}, homeDir = os.homedir() } = {}) {
+export async function callLocalStdioMcpServer({ serverName, action = 'list', toolName = '', toolArgs = {}, homeDir = os.homedir(), signal } = {}) {
+  if (signal?.aborted) throw signal.reason || new Error('MCP call aborted');
   const servers = discoverLocalMcpServers({ homeDir });
   if (action === 'list' && !serverName) {
     if (servers.length === 0) return 'No local stdio MCP servers configured.';
@@ -329,29 +330,44 @@ export async function callLocalStdioMcpServer({ serverName, action = 'list', too
   }
 
   return new Promise((resolve, reject) => {
+    const useGroup = process.platform !== 'win32';
     const child = spawn(srv.command, srv.args, {
       cwd: srv.cwd,
       env: { ...process.env, ...srv.env },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: useGroup,
     });
+    // Server may close stdin/exit right after initialize: swallow async EPIPE instead of crashing.
+    child.stdin?.on?.('error', () => {});
+    // Kill the whole process group (npx/uvx grandchildren) on POSIX; fall back to the direct child.
+    const killTree = (sig) => {
+      if (useGroup && child.pid) { try { process.kill(-child.pid, sig); return; } catch {} }
+      try { child.kill(sig); } catch {}
+    };
     let finished = false;
     let rawBuf = Buffer.alloc(0);
     let useHeaderFraming = false;
 
+    const onAbort = () => done(signal?.reason || new Error(`MCP server "${srv.name}" call aborted`));
     const done = (err, val) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      if (signal) { try { signal.removeEventListener('abort', onAbort); } catch {} }
       try { child.stdin?.end?.(); } catch {}
-      try { child.kill(); } catch {}
-      const kt = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1000);
+      killTree('SIGTERM');
+      const kt = setTimeout(() => killTree('SIGKILL'), 1000);
       if (typeof kt.unref === 'function') kt.unref();
       if (err) reject(err);
       else resolve(sanitizeSecretText(String(val ?? '')));
     };
     const timer = setTimeout(() => done(new Error(`MCP server "${srv.name}" timed out after 25s`)), 25000);
     if (typeof timer.unref === 'function') timer.unref();
+    if (signal) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const sendRpc = (obj) => {
       const json = JSON.stringify(obj);
@@ -367,12 +383,24 @@ export async function callLocalStdioMcpServer({ serverName, action = 'list', too
     const handleParsedMsg = (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.id === 1) {
+        if (msg.error) {
+          done(new Error(sanitizeSecretText(msg.error?.message || JSON.stringify(msg.error) || 'MCP initialize failed')));
+          return;
+        }
         sendRpc({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
         if (action === 'list') sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
         else sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: toolArgs || {} } });
       } else if (msg.id === 2) {
         if (msg.error) done(new Error(sanitizeSecretText(msg.error.message || JSON.stringify(msg.error))));
-        else done(null, sanitizeSecretText(JSON.stringify(msg.result, null, 2)).slice(0, 48000));
+        else if (msg.result?.isError === true) {
+          const textParts = Array.isArray(msg.result?.content)
+            ? msg.result.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).filter(Boolean).join('\n')
+            : '';
+          const detail = sanitizeSecretText(textParts || JSON.stringify(msg.result)).slice(0, 12000);
+          const mcpErr = new Error(`MCP tool returned error: ${detail.slice(0, 320)}`);
+          mcpErr.toolOutput = detail;
+          done(mcpErr);
+        } else done(null, sanitizeSecretText(JSON.stringify(msg.result, null, 2)).slice(0, 48000));
       }
     };
 

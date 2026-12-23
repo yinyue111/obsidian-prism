@@ -20,6 +20,7 @@ import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'out', 'coverage', 'target', '.nuxt', '.svelte-kit', '.turbo', '.venv', 'venv', '__pycache__', '.bundle-cache', '.cache']);
 
 const MAX_READ_BYTES = 512 * 1024;
+const MAX_READ_TOOL_OUTPUT_CHARS = 48000;
 const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_UNDO_ENTRIES = 40;
 const MAX_TERMINAL_OUTPUT_CHARS = 32000;
@@ -161,22 +162,12 @@ export const WORKSPACE_TOOL_DEFINITIONS = Object.freeze([
   }),
 ]);
 
-export const READ_ONLY_WORKSPACE_TOOLS = new Set([
-  'list_workspace_files',
-  'search_in_workspace',
-  'read_workspace_file',
-]);
+export const READ_ONLY_WORKSPACE_TOOLS = new Set(['list_workspace_files', 'search_in_workspace', 'read_workspace_file']);
+export const MUTATING_WORKSPACE_TOOLS = new Set(['edit_workspace_file', 'write_workspace_file', 'delete_workspace_file']);
 
-export const MUTATING_WORKSPACE_TOOLS = new Set([
-  'edit_workspace_file',
-  'write_workspace_file',
-  'delete_workspace_file',
-]);
-
-function normCmp(p) {
-  const r = path.resolve(p);
-  return process.platform === 'win32' ? r.toLowerCase() : r;
-}
+function normCmp(p) { const r = path.resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; }
+function sha256Utf8(text) { return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex'); }
+function countOccurrences(haystack, needle) { return needle ? haystack.split(needle).length - 1 : 0; }
 
 function stripFileUri(rawInput) {
   const trimmed = String(rawInput || '').trim();
@@ -194,14 +185,6 @@ function stripFileUri(rawInput) {
       return /^\/[A-Za-z]:[\\/]/.test(fallback) ? fallback.slice(1) : fallback;
     }
   }
-}
-
-function sha256Utf8(text) {
-  return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
-}
-
-function countOccurrences(haystack, needle) {
-  return needle ? haystack.split(needle).length - 1 : 0;
 }
 
 export function validateWorkspaceRoot(rawRoot) {
@@ -405,10 +388,22 @@ export function executeReadOnlyWorkspaceTool(toolName, args = {}, workspaceRoot)
     if (!st.isFile()) throw new Error(`Not a regular file: ${relPath}`);
     if (st.size > MAX_READ_BYTES * 2) throw new Error(`File too large (${st.size} B): ${relPath}`);
     const allLines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
-    const start = Math.max(1, Number(args.startLine) || 1);
-    const end = Math.min(allLines.length, Math.max(start, Number(args.endLine) || start + 599));
+    const start = Math.max(1, Math.trunc(Number(args.startLine) || 1));
+    const rawEnd = Math.trunc(Number(args.endLine) || start + 599);
+    if (allLines.length > 0 && start > allLines.length) return `File: ${relPath} has only ${allLines.length} lines (requested startLine=${start}).`;
+    const end = Math.min(allLines.length, Math.max(start, rawEnd));
     const slice = allLines.slice(start - 1, Math.min(end, start + 799));
-    return `File: ${relPath} (lines ${start}-${start + slice.length - 1} of ${allLines.length})\n${slice.map((l, idx) => `${start + idx}: ${l}`).join('\n')}`;
+    const kept = [];
+    let usedChars = 0, truncatedByChars = false;
+    for (let idx = 0; idx < slice.length; idx += 1) {
+      const formatted = `${start + idx}: ${slice[idx]}`;
+      if (kept.length > 0 && usedChars + formatted.length + 1 > MAX_READ_TOOL_OUTPUT_CHARS) { truncatedByChars = true; break; }
+      if (kept.length === 0 && formatted.length > MAX_READ_TOOL_OUTPUT_CHARS) { kept.push(`${formatted.slice(0, MAX_READ_TOOL_OUTPUT_CHARS)}...[line truncated]`); truncatedByChars = true; break; }
+      kept.push(formatted); usedChars += formatted.length + 1;
+    }
+    const shownEnd = start + Math.max(0, kept.length - 1);
+    const hint = truncatedByChars ? `\n...[output capped at ~${MAX_READ_TOOL_OUTPUT_CHARS} chars; pass startLine=${Math.min(allLines.length, shownEnd + 1)} and endLine to read more]...` : '';
+    return `File: ${relPath} (lines ${start}-${shownEnd} of ${allLines.length})\n${kept.join('\n')}${hint}`;
   }
 
   throw new Error(`Unsupported read-only tool: ${toolName}`);

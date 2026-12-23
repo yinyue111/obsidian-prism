@@ -12,6 +12,22 @@ import { normalizeReasoningEffort } from './providers-catalog.mjs';
 import { composeAntigravitySystemPrompt } from './agy-env.mjs';
 import { resolveOwnerCascadeForTask } from './context-reader.mjs';
 import { runCustomModelAgentLoop } from './agent-loop.mjs';
+import {
+  extractAppliedRollbacks,
+  finalizeCancelledToolEvents,
+  resolveWaitWindow,
+  formatPendingTaskSnapshot,
+  buildTaskFailureSnapshot,
+  formatLegacyAsyncHandoff,
+  buildTaskErrorUiEvent,
+  summarizeParallelTaskResults,
+  notifyTaskWaiters,
+  waitForTaskSettleOrWindow,
+  pendingApprovalSig,
+  hasUnreportedApproval,
+  snapshotDispatchedTask,
+  pollDispatchedTaskBatchAnySettle,
+} from './cm-task-result.mjs';
 
 const BRIDGE_HOST = '127.0.0.1';
 const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
@@ -151,14 +167,7 @@ export class CustomModelsTaskBridgeServer {
       }
       const result = await svc.handleAction(action, actionPayload);
       if (isLegacySyncAsk && result && result.asyncPending) {
-        const badge = result.status === 'pending-approval' ? 'AWAITING USER APPROVAL IN DRAWER' : 'RUNNING IN BACKGROUND';
-        const handoff = [
-          `### [${badge}] ${result.title || 'Consultation'} — ${result.model} (${result.modelId}) · taskId=\`${result.taskId}\` · elapsed=${result.latencyMs}ms`,
-          `Completed tool steps so far: ${(result.toolEvents || []).length}${result.phase ? ` · phase=${result.phase}` : ''}${result.reasoning ? ` · active thinking streamed: ${String(result.reasoning).length} chars` : ''}`,
-          ...(result.content ? [`\n**Live Partial Output:**\n${String(result.content).slice(-1600)}`] : []),
-          `\n> Next step: Call \`get_dispatched_task({ "taskId": "${result.taskId}" })\` to continue waiting for completion, or \`cancel_dispatched_task({ "taskId": "${result.taskId}" })\` to abort.`,
-        ].join('\n');
-        return sendJson(200, { ...result, displayName: result.model || result.modelId, content: handoff });
+        return sendJson(200, formatLegacyAsyncHandoff(result));
       }
       return sendJson(200, result);
     } catch (err) {
@@ -263,76 +272,6 @@ function ensureTaskStore(svc) {
   return svc._dispatchedTasks;
 }
 
-function notifyTaskWaiters(rec) {
-  if (!rec?.waiters) return;
-  for (const resolve of [...rec.waiters]) {
-    rec.waiters.delete(resolve);
-    try { resolve(); } catch {}
-  }
-}
-
-function waitForTaskSettleOrWindow(rec, waitMs) {
-  if (!rec || rec.done || waitMs <= 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    const onWake = () => {
-      clearTimeout(timer);
-      rec.waiters.delete(onWake);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      rec.waiters.delete(onWake);
-      resolve();
-    }, waitMs);
-    rec.waiters.add(onWake);
-  });
-}
-
-function extractAppliedRollbacks(toolEvents = []) {
-  const applied = (toolEvents || []).filter((e) => e.relPath && e.status === 'applied');
-  return {
-    changedFiles: applied.map((e) => ({
-      path: e.relPath,
-      added: e.addedLines || 0,
-      removed: e.removedLines || 0,
-      undoId: e.undoId,
-      diff: e.diffText,
-    })),
-    undoIds: applied.map((e) => e.undoId).filter(Boolean),
-  };
-}
-
-function formatPendingTaskSnapshot(rec) {
-  const pendingApprovalIds = (rec.toolEvents || [])
-    .filter((e) => e.status === 'pending-approval' && e.approvalId)
-    .map((e) => e.approvalId);
-  const rb = extractAppliedRollbacks(rec.toolEvents);
-  const activePhase = rec.phase && rec.phase !== 'running' ? rec.phase : '';
-  const phaseTag = activePhase ? `[phase: ${activePhase}] ` : '';
-  const liveContent =
-    (rec.content ? `${phaseTag}${rec.content}` : '') ||
-    (rec.reasoning
-      ? `${phaseTag}[Actively streaming <thinking>: ${rec.reasoning.length} chars generated so far — model is actively reasoning and NOT stalled; DO NOT call cancel_dispatched_task, call get_dispatched_task again to wait for final output]\n\n...${String(rec.reasoning).slice(-500)}`
-      : (activePhase ? `[phase: ${activePhase}]` : ''));
-  return {
-    ok: true,
-    asyncPending: true,
-    status: rec.status,
-    ...(activePhase ? { phase: activePhase } : {}),
-    taskId: rec.taskId,
-    title: rec.title,
-    model: rec.model,
-    modelId: rec.modelId,
-    reasoningEffort: rec.reasoningEffort,
-    latencyMs: Math.max(1, Date.now() - rec.createdAt),
-    content: liveContent,
-    reasoning: rec.reasoning || '',
-    toolEvents: rec.toolEvents || [],
-    pendingApprovalIds,
-    changedFiles: rb.changedFiles,
-    undoIds: rb.undoIds,
-  };
-}
-
 export async function executeServiceDispatchTask(svc, input = {}) {
   if (svc._disposed) throw new Error('Service disposed');
   const taskPrompt = String(input.task || input.prompt || '').trim();
@@ -405,6 +344,7 @@ export async function executeServiceDispatchTask(svc, input = {}) {
     promptPreview: `${dispatchPrefix} ${title}\n\n${taskPrompt.slice(0, 1200)}`,
     modelLabel: target.displayName,
     effort,
+    fromTask: true,
   });
 
   rec.donePromise = (async () => {
@@ -443,8 +383,13 @@ export async function executeServiceDispatchTask(svc, input = {}) {
           if (chunk.phase) rec.phase = chunk.phase === 'running' ? '' : String(chunk.phase);
           const awaiting = rec.toolEvents.some((e) => e.status === 'pending-approval');
           const prevStatus = rec.status;
+          const prevSig = rec.approvalSig || '';
           rec.status = awaiting ? 'pending-approval' : 'running';
-          if (awaiting && prevStatus !== 'pending-approval') notifyTaskWaiters(rec);
+          rec.approvalSig = awaiting ? pendingApprovalSig(rec) : '';
+          // Wake pollers on entering pending-approval, a NEW approval set, or leaving pending-approval.
+          if (awaiting ? prevStatus !== 'pending-approval' || rec.approvalSig !== prevSig : prevStatus === 'pending-approval') {
+            notifyTaskWaiters(rec);
+          }
           emitUi({
             type: 'chunk',
             content: chunk.content,
@@ -467,14 +412,18 @@ export async function executeServiceDispatchTask(svc, input = {}) {
         toolEvents: res.toolEvents,
         latencyMs: res.latencyMs,
         usage: res.usage,
+        fromTask: true,
       });
       const rb = extractAppliedRollbacks(res.toolEvents);
       const finalResult = {
         ok: true, status: 'completed', stopReason: res.stopReason || 'end_turn',
+        ...(res.synthesisCause ? { synthesisCause: res.synthesisCause } : {}),
+        ...(typeof res.modelSteps === 'number' ? { modelSteps: res.modelSteps } : {}),
+        ...(typeof res.toolCallsCount === 'number' ? { toolCallsCount: res.toolCallsCount } : {}),
         ...(res.synthesisFailed ? { synthesisFailed: true } : {}), ...(res.truncated ? { truncated: true } : {}),
         taskId, title, model: target.displayName, modelId: target.modelId, reasoningEffort: effort,
         latencyMs: res.latencyMs, usage: res.usage, content: res.content, reasoning: res.reasoning,
-        changedFiles: rb.changedFiles, undoIds: rb.undoIds, toolEvents: res.toolEvents,
+        changedFiles: rb.changedFiles, undoIds: rb.undoIds, toolEvents: res.toolEvents, fromTask: true,
       };
       if (rec.status !== 'cancelled') {
         rec.done = true;
@@ -488,11 +437,11 @@ export async function executeServiceDispatchTask(svc, input = {}) {
       rec.done = true;
       rec.status = taskAc.signal.aborted ? 'cancelled' : 'failed';
       rec.error = msg;
-      const rb = extractAppliedRollbacks(rec.toolEvents);
-      const failRes = { ok: false, status: rec.status, taskId, title, model: target.displayName, error: msg, changedFiles: rb.changedFiles, undoIds: rb.undoIds };
+      if (rec.status === 'cancelled') rec.toolEvents = finalizeCancelledToolEvents(rec.toolEvents);
+      const failRes = buildTaskFailureSnapshot(rec, { error: msg, status: rec.status });
       rec.result = failRes;
       if (err && typeof err === 'object') err.taskResult = failRes;
-      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: msg });
+      if (!rec.emittedCancelUi) emitUi(buildTaskErrorUiEvent(failRes, msg));
       notifyTaskWaiters(rec);
       throw err;
     }
@@ -500,37 +449,40 @@ export async function executeServiceDispatchTask(svc, input = {}) {
   // Prevent unhandled rejection when async polling returns early before donePromise settles
   rec.donePromise.catch(() => {});
 
-  const rawWaitMs = Number(input.waitTimeoutMs) || 0;
-  const waitTimeoutMs = rawWaitMs > 0 ? Math.min(120000, rawWaitMs) : 0;
-  if (waitTimeoutMs > 0) {
-    await waitForTaskSettleOrWindow(rec, waitTimeoutMs);
+  const waitWin = resolveWaitWindow(input);
+  if (waitWin.bounded) {
+    if (waitWin.ms > 0) await waitForTaskSettleOrWindow(rec, waitWin.ms);
     if (!rec.done) return formatPendingTaskSnapshot(rec);
   }
   return await rec.donePromise;
 }
 
 export async function getServiceDispatchedTask(svc, input = {}) {
+  if (Array.isArray(input.taskIds) && input.taskIds.length > 0) {
+    const ids = [...new Set(input.taskIds.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 16);
+    if (ids.length === 0) throw new Error('taskId or taskIds is required');
+    if (input.anySettle === true) {
+      const waitAny = Math.min(125000, Math.max(0, Number(input.waitMs ?? 90000) || 0));
+      const results = await pollDispatchedTaskBatchAnySettle(ensureTaskStore(svc), ids, waitAny);
+      return { ok: results.every((r) => r && r.ok && !r.asyncPending && !r.synthesisFailed), results };
+    }
+    const results = await Promise.all(
+      ids.map((tid) =>
+        getServiceDispatchedTask(svc, { taskId: tid, waitMs: input.waitMs }).catch((err) => ({
+          ok: false, status: 'failed', taskId: tid, error: sanitizeSecretText(err?.message || String(err)), changedFiles: [], undoIds: [],
+        }))
+      )
+    );
+    return { ok: results.every((r) => r && r.ok && !r.asyncPending && !r.synthesisFailed), results };
+  }
   const taskId = String(input.taskId || '').trim();
   if (!taskId) throw new Error('taskId is required');
   const rec = ensureTaskStore(svc).get(taskId);
   if (!rec) throw new Error(`Dispatched task not found: ${taskId}`);
   const waitMs = Math.min(125000, Math.max(0, Number(input.waitMs ?? 90000)));
-  if (!rec.done && waitMs > 0 && rec.status !== 'pending-approval') {
-    await waitForTaskSettleOrWindow(rec, waitMs);
-  }
-  if (!rec.done) return formatPendingTaskSnapshot(rec);
-  if (rec.result) return rec.result;
-  const rb = extractAppliedRollbacks(rec.toolEvents);
-  return {
-    ok: false,
-    status: rec.status,
-    taskId: rec.taskId,
-    title: rec.title,
-    model: rec.model,
-    error: rec.error || `Task ${rec.status}`,
-    changedFiles: rb.changedFiles,
-    undoIds: rb.undoIds,
-  };
+  // pending-approval: report a NEW approval set immediately; once reported, block until settle/status change/timeout (no busy-spin).
+  if (!rec.done && waitMs > 0 && !hasUnreportedApproval(rec)) await waitForTaskSettleOrWindow(rec, waitMs);
+  return snapshotDispatchedTask(rec);
 }
 
 export function cancelServiceDispatchedTask(svc, input = {}) {
@@ -545,14 +497,14 @@ export function cancelServiceDispatchedTask(svc, input = {}) {
     rec.status = 'cancelled';
     rec.done = true;
     rec.error = 'Cancelled by caller';
+    rec.toolEvents = finalizeCancelledToolEvents(rec.toolEvents);
+    rec.result = buildTaskFailureSnapshot(rec, { error: 'Cancelled by caller', status: 'cancelled' });
     try { rec.abortController.abort(new Error('Cancelled by caller')); } catch {}
     try {
       svc._liveBroadcaster?.({
-        taskId,
-        targetCascadeId: rec.targetCascadeId || '',
-        workspaceRoot: rec.workspaceRoot || '',
-        type: 'done',
-        stopped: true,
+        taskId, targetCascadeId: rec.targetCascadeId || '', workspaceRoot: rec.workspaceRoot || '',
+        type: 'done', stopped: true, latencyMs: rec.result.latencyMs, toolEvents: rec.toolEvents,
+        ...(rec.usage ? { usage: rec.usage } : {}), fromTask: true,
       });
     } catch {}
     notifyTaskWaiters(rec);
@@ -573,8 +525,7 @@ export async function executeServiceAskModel(svc, input = {}) {
   const hasWs = Boolean(typeof input.workspaceRoot === 'string' && input.workspaceRoot.trim());
   const effort = normalizeReasoningEffort(input.reasoningEffort, target.reasoningEffort || 'high');
   const maxTotalTimeoutMs = Number(input.maxTotalTimeoutMs) || (effort === 'max' || effort === 'xhigh' ? 1500000 : 1200000);
-  const rawWaitMs = Number(input.waitTimeoutMs) || 0;
-  const waitTimeoutMs = rawWaitMs > 0 ? Math.min(120000, rawWaitMs) : 0;
+  const waitWin = resolveWaitWindow(input);
 
   const store = ensureTaskStore(svc);
   while (store.size >= MAX_TRACKED_TASKS) {
@@ -608,6 +559,7 @@ export async function executeServiceAskModel(svc, input = {}) {
     promptPreview: `${consultPrefix} ${title}\n\n${prompt.slice(0, 1200)}`,
     modelLabel: target.displayName,
     effort,
+    fromTask: true,
   });
 
   const onAbortCancel = () => {
@@ -638,6 +590,7 @@ export async function executeServiceAskModel(svc, input = {}) {
             rec.content = chunk.content || '';
             rec.reasoning = chunk.reasoning || '';
             if (Array.isArray(chunk.toolEvents)) rec.toolEvents = chunk.toolEvents;
+            if (chunk.usage) rec.usage = chunk.usage;
             if (chunk.phase) rec.phase = chunk.phase === 'running' ? '' : String(chunk.phase);
             emitUi({
               type: 'chunk',
@@ -659,6 +612,7 @@ export async function executeServiceAskModel(svc, input = {}) {
         toolEvents: res.toolEvents,
         latencyMs: res.latencyMs,
         usage: res.usage,
+        fromTask: true,
       });
 
       const finalResult = {
@@ -674,6 +628,7 @@ export async function executeServiceAskModel(svc, input = {}) {
         reasoningEffort: res.reasoningEffort || effort,
         changedFiles: [],
         undoIds: [],
+        fromTask: true,
       };
       if (rec.status !== 'cancelled') {
         rec.done = true;
@@ -687,7 +642,11 @@ export async function executeServiceAskModel(svc, input = {}) {
       rec.done = true;
       rec.status = taskAc.signal.aborted ? 'cancelled' : 'failed';
       rec.error = msg;
-      if (!rec.emittedCancelUi) emitUi({ type: 'done', error: msg });
+      if (rec.status === 'cancelled') rec.toolEvents = finalizeCancelledToolEvents(rec.toolEvents);
+      const failRes = buildTaskFailureSnapshot(rec, { error: msg, status: rec.status });
+      rec.result = failRes;
+      if (err && typeof err === 'object') err.taskResult = failRes;
+      if (!rec.emittedCancelUi) emitUi(buildTaskErrorUiEvent(failRes, msg));
       notifyTaskWaiters(rec);
       throw err;
     } finally {
@@ -696,8 +655,8 @@ export async function executeServiceAskModel(svc, input = {}) {
   })();
   rec.donePromise.catch(() => {});
 
-  if (waitTimeoutMs > 0) {
-    await waitForTaskSettleOrWindow(rec, waitTimeoutMs);
+  if (waitWin.bounded) {
+    if (waitWin.ms > 0) await waitForTaskSettleOrWindow(rec, waitWin.ms);
     if (!rec.done) return formatPendingTaskSnapshot(rec);
   }
   return await rec.donePromise;
@@ -757,11 +716,11 @@ export async function executeServiceParallelTasks(svc, input = {}) {
   if (rawTasks.length === 0) throw new Error('tasks array (1 to 4 items) is required');
   const sharedWs = input.workspaceRoot || '';
   const sharedMode = input.writeMode === 'confirm' ? 'confirm' : 'auto';
-  const rawWaitMs = Number(input.waitTimeoutMs) || 0;
-  const waitTimeoutMs = rawWaitMs > 0 ? Math.min(120000, rawWaitMs) : 0;
+  const waitWin = resolveWaitWindow(input);
+  const waitPass = waitWin.bounded ? { waitTimeoutMs: waitWin.ms } : {};
   const settled = await Promise.allSettled(
     rawTasks.map(async (t, idx) => {
-      if (idx > 0) await new Promise((r) => setTimeout(r, idx * 220));
+      if (idx > 0 && !(waitWin.bounded && waitWin.ms === 0)) await new Promise((r) => setTimeout(r, idx * 220));
       return executeServiceDispatchTask(svc, {
         workspaceRoot: t.workspaceRoot || sharedWs,
         writeMode: t.writeMode || sharedMode,
@@ -772,7 +731,7 @@ export async function executeServiceParallelTasks(svc, input = {}) {
         reasoningEffort: t.reasoningEffort,
         allowTerminal: t.allowTerminal,
         maxToolSteps: t.maxToolSteps,
-        waitTimeoutMs,
+        ...waitPass,
         autoOpenDrawer: input.autoOpenDrawer !== false,
       });
     })
@@ -782,16 +741,14 @@ export async function executeServiceParallelTasks(svc, input = {}) {
     if (item.reason?.taskResult && typeof item.reason.taskResult === 'object') return item.reason.taskResult;
     return {
       ok: false,
+      status: 'failed',
       title: rawTasks[idx]?.title || `Task #${idx + 1}`,
       model: rawTasks[idx]?.model || 'auto',
       error: sanitizeSecretText(item.reason?.message || String(item.reason)),
       changedFiles: [],
       undoIds: [],
+      fromTask: true,
     };
   });
-  return {
-    ok: results.every((r) => r.ok),
-    results,
-    allUndoIds: results.flatMap((r) => r.undoIds || []),
-  };
+  return summarizeParallelTaskResults(results);
 }

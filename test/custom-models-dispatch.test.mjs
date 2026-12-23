@@ -2486,8 +2486,12 @@ test('Round-12 Joint Audit (v1.0.9 TUN Fake-IP + OPT-1..4 & OPT-9): TUN guard, b
       { isTrustedHostContext: () => true, resolveTrustedBroadcastContextId: () => ({ ok: true, contextId: 1 }) }
     );
     assert.equal(rpcOut.ok, false);
+    const chunkIdx = evals.findIndex((ex) => ex.includes('__agPrismCustomModelsOnChunk'));
+    const resolveIdx = evals.findIndex((ex) => ex.includes('__agPrismCustomModelsResolve'));
+    assert.ok(chunkIdx >= 0 && resolveIdx > chunkIdx, 'Final 32ms tail chunk must flush in finally BEFORE error resolve');
+    const evalsAtResolve = evals.length;
     await new Promise((r) => setTimeout(r, 65));
-    assert.equal(evals.some((ex) => ex.includes('__agPrismCustomModelsOnChunk')), false, 'throttledTimer must be cleared on chat-stream throw');
+    assert.equal(evals.length, evalsAtResolve, 'throttledTimer must be cleared on chat-stream throw with zero post-resolve leaks');
 
     let abortCleaned = false;
     let approvalResolved = null;
@@ -2573,9 +2577,9 @@ test('Round-13 Copilot Failure Hardening [A1..A5]: Responses detail + HTTP/2 sal
     }
 
     // 4) [A3] Synthesis timeouts derive from effOverride (not baseTimeoutEffort) and emit phase='synthesizing' -> 'retrying' + surface phase in pending snapshot
-    const loopSrc = fs.readFileSync(path.join(ROOT, 'vendor', 'custom-models', 'agent-loop.mjs'), 'utf8');
-    assert.match(loopSrc, /timeoutEffort:\s*effOverride/);
-    assert.equal(/Math\.max\(300000,\s*synthFloor\.firstByteMs\)/.test(loopSrc), false, 'Must not force 300s floor on low/medium synthesis');
+    const synthSrc = fs.readFileSync(path.join(ROOT, 'vendor', 'custom-models', 'agent-synthesis.mjs'), 'utf8');
+    assert.match(synthSrc, /timeoutEffort:\s*effOverride/);
+    assert.equal(/Math\.max\(300000,\s*synthFloor\.firstByteMs\)/.test(synthSrc), false, 'Must not force 300s floor on low/medium synthesis');
 
     let synthCall = 0;
     const synthPhases = [];
@@ -3571,6 +3575,893 @@ test('Round-15 v1.1.1+Ch31 Audit Optimizations [OPT-1..4, 6, 9, 10, 11 & EMP-1-F
     else process.env.PRISM_CM_BRIDGE_STATE_PATH = prevBridgeEnv;
     if (mockSrv) await new Promise((r) => mockSrv.close(r));
     clearLearnedModelMaxTokens();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Round-16 Backend Deep Optimizations [OPT-1, OPT-2/6, OPT-3, OPT-4, OPT-5, OPT-9, OPT-10]: MCP fast-return & batch poll, delta vault 32k/16k/24, secondary-call recovery, read cap/dedup, synthesis extraction/prompt/gate, terminal/MCP error + cancel cleanup & Anthropic usage merge', async () => {
+  const { MCP_TOOLS, createMcpRequestHandler } = await import('../sidecars/mcp/custom-models-mcp.mjs');
+  const { loadCustomModelsVault, saveCustomModelsVault, MAX_VAULT_BYTES } = await import('../vendor/custom-models/cm-history-store.mjs');
+  const { buildFoldedTurnMessages } = await import('../vendor/custom-models/context-compactor.mjs');
+  const { extractChunkUsage, mergeStreamUsage, formatUsageTokenSummary } = await import('../vendor/custom-models/protocol-usage.mjs');
+  const { extractChunkUsage: reExportedExtract, mergeStreamUsage: reExportedMerge } = await import('../vendor/custom-models/protocol-payloads.mjs');
+  const { extractLatestRealUserPrompt } = await import('../vendor/custom-models/agent-synthesis.mjs');
+  const { callLocalStdioMcpServer } = await import('../vendor/custom-models/agy-env.mjs');
+  const { executeReadOnlyWorkspaceTool } = await import('../vendor/custom-models/workspace-tools.mjs');
+  const { finalizeCancelledToolEvents } = await import('../vendor/custom-models/cm-task-result.mjs');
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r16-')));
+  const wsDir = path.join(tmpDir, 'ws');
+  fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'src', 'a.js'), 'export const alpha = 1;\n', 'utf8');
+  fs.writeFileSync(
+    path.join(wsDir, 'src', 'big.txt'),
+    Array.from({ length: 1200 }, (_, i) => `LINE_${i + 1}_${'X'.repeat(90)}`).join('\n'),
+    'utf8'
+  );
+
+  try {
+    // 1) [OPT-10] protocol-usage extraction + complementary Anthropic merge + unknown outputTokens (?)
+    assert.strictEqual(extractChunkUsage, reExportedExtract);
+    assert.strictEqual(mergeStreamUsage, reExportedMerge);
+    const mergedAnt = extractChunkUsage('anthropic-messages', {
+      type: 'message_delta',
+      message: { usage: { input_tokens: 1000, cache_read_input_tokens: 400 } },
+      usage: { cache_creation_input_tokens: 100 },
+      delta: { usage: { completion_tokens: 250 } },
+    });
+    assert.deepEqual(mergedAnt, {
+      inputTokens: 1500,
+      outputTokens: 250,
+      cachedTokens: 400,
+      cacheWriteTokens: 100,
+    });
+    const startZeroOut = extractChunkUsage('anthropic-messages', {
+      type: 'message_start',
+      message: { usage: { input_tokens: 820382, output_tokens: 0 } },
+    });
+    assert.equal(startZeroOut.inputTokens, 820382);
+    assert.equal(startZeroOut.outputTokens, undefined, 'message_start placeholder output_tokens:0 must stay undefined');
+    const uUnreported = mergeStreamUsage(null, startZeroOut);
+    assert.equal(uUnreported.inputTokens, 820382);
+    assert.equal(uUnreported.outputTokens, undefined, 'mergeStreamUsage must not coerce missing outputTokens to 0');
+    assert.equal(formatUsageTokenSummary({ inputTokens: 820382, unknownOutputTokens: true }), ' · tokens=820382in/?out');
+    assert.equal(formatUsageTokenSummary({ inputTokens: 1000, cachedTokens: 600, outputTokens: 120 }), ' · tokens=1000in(600cached)/120out');
+
+    // 2) [OPT-1] MCP schemas, waitTimeoutMs:0 instant return, taskIds batch poll, parallel accounting & direct ask badges
+    for (const name of ['ask_custom_model', 'dispatch_coding_task', 'dispatch_parallel_tasks']) {
+      const schema = MCP_TOOLS.find((t) => t.name === name)?.inputSchema;
+      assert.ok(schema?.properties?.waitTimeoutMs, `${name} must expose waitTimeoutMs in schema`);
+    }
+    const getSchema = MCP_TOOLS.find((t) => t.name === 'get_dispatched_task')?.inputSchema;
+    assert.ok(getSchema?.properties?.taskIds, 'get_dispatched_task must expose taskIds batch schema');
+    assert.equal(Array.isArray(getSchema?.required) && getSchema.required.includes('taskId'), false, 'taskId must not block taskIds-only calls');
+
+    const releaseMap = new Map();
+    const timings = [];
+    const cfg1 = path.join(tmpDir, 'cm-r16.json');
+    let askMode = 'slow';
+    let askFailStep = 0;
+    const svc1 = createCustomModelsService({
+      configPath: cfg1,
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const userTxt = String(body?.messages?.at(-1)?.content || '');
+        if (askMode === 'ant-unknown-out') {
+          return makeSseResponse([
+            'data: {"type":"message_start","message":{"usage":{"input_tokens":820382,"output_tokens":0}}}',
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Cut off reply"}}',
+            'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}',
+            'data: {"type":"message_stop"}',
+          ]);
+        }
+        if (askMode === 'fail-after-chunk') {
+          askFailStep += 1;
+          if (askFailStep === 1) {
+            return makeSseResponse([
+              'data: {"choices":[{"delta":{"content":"Partial before drop","tool_calls":[{"index":0,"id":"c_ask_r1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"src/a.js\\"}"}}]}}],"usage":{"prompt_tokens":321,"completion_tokens":12}}',
+              'data: [DONE]',
+            ]);
+          }
+          return new Response(JSON.stringify({ error: { message: 'Hard upstream 400 after step 1' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        const key = userTxt.includes('Task B') ? 'B' : 'A';
+        await new Promise((resolve, reject) => {
+          releaseMap.set(key, resolve);
+          init?.signal?.addEventListener('abort', () => reject(init.signal.reason || new Error('Aborted')), { once: true });
+        });
+        return makeSseResponse([
+          `data: {"choices":[{"delta":{"content":"Completed ${key}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":10}}`,
+          'data: [DONE]',
+        ]);
+      },
+    });
+    svc1.saveProvider({
+      name: 'R16',
+      protocol: 'openai-completions',
+      baseUrl: 'https://r16.test/v1',
+      apiKey: 'sk-r16',
+      models: [{ id: 'm-r16', modelId: 'gpt-r16', displayName: 'GPT R16', enabled: true }],
+    });
+    svc1.saveProvider({
+      name: 'R16Ant',
+      protocol: 'anthropic-messages',
+      baseUrl: 'https://r16-ant.test/v1',
+      apiKey: 'sk-r16-ant',
+      models: [{ id: 'm-r16-ant', modelId: 'claude-opus-5-5', displayName: 'claude-opus-5-5', enabled: true }],
+    });
+    const mcp1 = createMcpRequestHandler(svc1, { useDaemonBridge: false, onCallTiming: (t) => timings.push(t) });
+
+    // waitTimeoutMs:0 returns pending snapshot immediately without blocking on donePromise
+    const tZero0 = Date.now();
+    const parZero = await mcp1({
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'tools/call',
+      params: {
+        name: 'dispatch_parallel_tasks',
+        arguments: {
+          workspaceRoot: wsDir,
+          waitTimeoutMs: 0,
+          tasks: [
+            { title: 'Job A', model: 'GPT R16', task: 'Task A' },
+            { title: 'Job B', model: 'GPT R16', task: 'Task B' },
+          ],
+        },
+      },
+    });
+    assert.ok(Date.now() - tZero0 < 1000, 'waitTimeoutMs:0 must return immediately without blocking on donePromise');
+    const parTxt = parZero.result.content[0].text;
+    assert.match(parTxt, /0\/2 completed, 2 running/, 'Parallel report must NOT count asyncPending tasks as completed successes');
+    const parIds = [...parTxt.matchAll(/taskId=`(dispatch-[a-z0-9-]+)`/g)].map((m) => m[1]);
+    assert.equal(parIds.length, 2);
+
+    // Release both background tasks & batch-poll with taskIds in ONE MCP call
+    setTimeout(() => { releaseMap.get('A')?.(); releaseMap.get('B')?.(); }, 20);
+    const batchPoll = await mcp1({
+      jsonrpc: '2.0',
+      id: 102,
+      method: 'tools/call',
+      params: { name: 'get_dispatched_task', arguments: { taskIds: parIds, waitMs: 2000 } },
+    });
+    const batchTxt = batchPoll.result.content[0].text;
+    assert.match(batchTxt, /2\/2 completed/);
+    assert.match(batchTxt, /Completed A/);
+    assert.match(batchTxt, /Completed B/);
+    assert.ok(timings.length >= 2 && timings[0].receivedAt <= timings[0].startedAt && timings[0].startedAt <= timings[0].repliedAt);
+
+    // Direct ask_custom_model shows ?out and truncated badge when Anthropic output_tokens is unreported
+    askMode = 'ant-unknown-out';
+    const askTrunc = await mcp1({
+      jsonrpc: '2.0',
+      id: 103,
+      method: 'tools/call',
+      params: { name: 'ask_custom_model', arguments: { model: 'claude-opus-5-5', prompt: 'Direct badge test' } },
+    });
+    const askTxt = askTrunc.result.content[0].text;
+    assert.match(askTxt, /820382in\/\?out/, 'Unreported Anthropic outputTokens must render ?out instead of 0out');
+    assert.match(askTxt, /truncated/, 'Direct ask_custom_model must include truncated badge');
+
+    // 3) [OPT-3] Ask catch populates rec.result + latencyMs + usage + partial content + toolEvents + fromTask
+    askMode = 'fail-after-chunk';
+    askFailStep = 0;
+    const askUiEvents = [];
+    svc1.setLiveUiBroadcaster((ev) => askUiEvents.push(ev));
+    let askFailErr = null;
+    try {
+      await svc1.handleAction('ask-model', { model: 'GPT R16', workspaceRoot: wsDir, prompt: 'Trigger drop' });
+    } catch (e) { askFailErr = e; }
+    assert.ok(askFailErr?.taskResult, 'Failed ask-model must populate taskResult snapshot');
+    assert.equal(askFailErr.taskResult.ok, false);
+    assert.equal(askFailErr.taskResult.status, 'failed');
+    assert.equal(askFailErr.taskResult.fromTask, true);
+    assert.ok(askFailErr.taskResult.latencyMs >= 1, 'Failed ask-model must record non-null latencyMs');
+    assert.equal(askFailErr.taskResult.content, 'Partial before drop');
+    assert.equal(askFailErr.taskResult.usage?.inputTokens, 321);
+    assert.equal(askFailErr.taskResult.toolEvents?.length, 1);
+    const doneFailEv = askUiEvents.find((e) => e.type === 'done' && e.error);
+    assert.ok(doneFailEv && doneFailEv.latencyMs >= 1 && doneFailEv.fromTask === true && doneFailEv.usage?.inputTokens === 321);
+
+    // 4) [OPT-2 + OPT-6 + OPT-8] Delta vault merge, Tier-0 32k/16k/24 caps & fromTask preservation
+    const deltaVaultPath = path.join(tmpDir, 'vault-r16.json');
+    const longContent = 'C'.repeat(30000);
+    const longReason = 'R'.repeat(15000);
+    const events24 = Array.from({ length: 24 }, (_, i) => ({ name: `tool_${i}`, summary: `s${i}`, status: 'done' }));
+    const s1 = saveCustomModelsVault(
+      {
+        threads: {
+          't-win1': [{ role: 'assistant', content: longContent, reasoning: longReason, toolEvents: events24, fromTask: true, usage: { inputTokens: 900, unknownOutputTokens: true } }],
+        },
+        archives: [
+          { id: 'arch-keep', title: 'Keep', updatedAt: 100, messages: [{ role: 'user', content: 'k' }] },
+          { id: 'arch-del', title: 'Del', updatedAt: 110, messages: [{ role: 'user', content: 'd' }] },
+        ],
+      },
+      { historyPath: deltaVaultPath }
+    );
+    assert.equal(s1.ok, true);
+    assert.ok(s1.bytes <= MAX_VAULT_BYTES);
+    // Window 1 deletes arch-del
+    saveCustomModelsVault({ delta: true, threads: {}, archives: [], deletedArchives: ['arch-del'] }, { historyPath: deltaVaultPath });
+    // Window 2 sends delta containing ONLY t-win2 and newly added arch-w2 (must NOT clobber t-win1 or resurrect arch-del)
+    saveCustomModelsVault(
+      {
+        delta: true,
+        threads: { 't-win2': [{ role: 'user', content: 'from window 2' }] },
+        archives: [{ id: 'arch-w2', title: 'W2', updatedAt: 200, messages: [{ role: 'user', content: 'w2' }] }],
+      },
+      { historyPath: deltaVaultPath }
+    );
+    const vLoaded = loadCustomModelsVault({ historyPath: deltaVaultPath });
+    assert.equal(vLoaded.ok, true);
+    assert.equal(vLoaded.threads['t-win1'][0].content.length, 30000, 'Tier-0 vault must preserve up to 32768 content chars');
+    assert.equal(vLoaded.threads['t-win1'][0].reasoning.length, 15000, 'Tier-0 vault must preserve up to 16384 reasoning chars');
+    assert.equal(vLoaded.threads['t-win1'][0].toolEvents.length, 24, 'Tier-0 vault must preserve up to 24 toolEvents');
+    assert.equal(vLoaded.threads['t-win1'][0].fromTask, true, 'Vault sanitization must preserve fromTask:true');
+    assert.equal(vLoaded.threads['t-win1'][0].usage?.unknownOutputTokens, true);
+    assert.equal(vLoaded.threads['t-win2'][0].content, 'from window 2');
+    assert.deepEqual(vLoaded.archives.map((a) => a.id), ['arch-w2', 'arch-keep'], 'Delta merge must preserve disk archives without resurrecting deleted archives');
+
+    // 5) [OPT-4] LOOP_FOLD_MIN_TOTAL_CHARS=120000, window-aware folding, duplicate read dedup & read_workspace_file ~48k cap
+    const loopSource = fs.readFileSync(path.join(ROOT, 'vendor', 'custom-models', 'agent-loop.mjs'), 'utf8');
+    assert.match(loopSource, /LOOP_FOLD_MIN_TOTAL_CHARS\s*=\s*120000/);
+    const bigRead = executeReadOnlyWorkspaceTool('read_workspace_file', { path: 'src/big.txt', startLine: 1, endLine: 800 }, wsDir);
+    assert.ok(bigRead.length <= 50000, `read_workspace_file must cap output around 48k chars (got ${bigRead.length})`);
+    assert.match(bigRead, /output capped at ~48000 chars; pass startLine=\d+ and endLine/);
+
+    const readPayload = `File: src/dup.js (lines 1-50 of 50)\n${'const x = 1;\n'.repeat(60)}`;
+    const dupMsgs = [
+      { role: 'user', content: 'Inspect dup.js' },
+      { role: 'tool', toolCallId: 'r1', toolName: 'read_workspace_file', content: readPayload },
+      { role: 'assistant', content: 'checking again' },
+      { role: 'tool', toolCallId: 'r2', toolName: 'read_workspace_file', content: readPayload },
+    ];
+    const deduped = buildFoldedTurnMessages(dupMsgs, { minTotalChars: 120000, keepVerbatimTail: 10 });
+    assert.match(deduped[1].content, /Duplicate earlier read of src\/dup\.js/, 'Earlier identical read must be deduplicated');
+    assert.equal(deduped[3].content, readPayload, 'Latest identical read must stay verbatim');
+    assert.equal(dupMsgs[1].content, readPayload, 'Duplicate read dedup must not mutate caller messages');
+
+    // Window-aware folding folds earlier for small-window Ollama models (65K window -> ~48k char cap)
+    const smallWinMsgs = [
+      { role: 'user', content: 'Check' },
+      { role: 'tool', toolCallId: 't1', content: 'Z'.repeat(55000) },
+      ...Array.from({ length: 8 }, (_, i) => ({ role: 'assistant', content: `note ${i}` })),
+    ];
+    const foldedOllama = buildFoldedTurnMessages(smallWinMsgs, { minTotalChars: 120000, keepVerbatimTail: 6, windowTokens: 65536 });
+    assert.match(foldedOllama[1].content, /\[folded /, 'Small context window must lower folding threshold below 120k');
+
+    // 6) [OPT-5 + OPT-3] extractLatestRealUserPrompt ignores <context_summary>, pre-exec readonly 36-call gate, synthTriedTool rejection & secondary LLM ETIMEDOUT recovery
+    assert.equal(
+      extractLatestRealUserPrompt([
+        { role: 'user', content: '[Conversation Context Summary — Earlier 4 messages]\n<context_summary>\nold\n</context_summary>' },
+        { role: 'assistant', content: 'Context summary loaded.' },
+        { role: 'user', content: 'Old user question' },
+        { role: 'assistant', content: 'Old answer' },
+        { role: 'user', content: 'CURRENT REAL USER PROMPT' },
+      ]),
+      'CURRENT REAL USER PROMPT'
+    );
+
+    // Pre-execution MAX_READONLY_TOTAL_CALLS=36 gate on a 40-call batch + synthTriedTool>=400 chars rejected -> tool-free fallback uses LATEST prompt
+    const oaiEntry = { id: 'm5', providerId: 'p5', protocol: 'openai-completions', baseUrl: 'https://r16.test/v1', apiKey: 'sk-r16', modelId: 'gpt-r16', enabled: true };
+    let gateStep = 0;
+    let toolFreePromptSeen = '';
+    const batch40 = Array.from({ length: 40 }, (_, i) => ({
+      index: i,
+      id: `call_ro_${i}`,
+      type: 'function',
+      function: { name: 'read_workspace_file', arguments: JSON.stringify({ path: 'src/a.js' }) },
+    }));
+    const gateRes = await runCustomModelAgentLoop({
+      entry: oaiEntry,
+      messages: [
+        { role: 'user', content: '<context_summary>stale anchor</context_summary>' },
+        { role: 'assistant', content: 'Loaded.' },
+        { role: 'user', content: 'First old prompt' },
+        { role: 'assistant', content: 'First answer' },
+        { role: 'user', content: 'LATEST_SPECIFIC_AUDIT_PROMPT' },
+      ],
+      workspaceRoot: wsDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      maxToolSteps: 6,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        gateStep += 1;
+        const body = JSON.parse(String(init?.body || '{}'));
+        if (gateStep === 1) {
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"tool_calls":${JSON.stringify(batch40)}}}]}`,
+            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (gateStep === 2) {
+          // Verify all 40 tool_calls received paired tool messages, with the last 4 budget-exhausted
+          const toolMsgs = body.messages.filter((m) => m.role === 'tool');
+          assert.equal(toolMsgs.length, 40, 'Every tool_call in batch must have a paired role=tool result');
+          assert.match(toolMsgs[39].content, /Read-only tool call budget \(36\) exhausted/);
+          // Emit >=400 chars preamble PLUS a tool call: must be REJECTED (not accepted as final synthesis!)
+          return makeSseResponse([
+            `data: {"choices":[{"delta":{"content":${JSON.stringify('Let me inspect one more thing. '.repeat(20))},"tool_calls":[{"index":0,"id":"call_sneaky","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"src/a.js\\"}"}}]}}]}`,
+            'data: [DONE]',
+          ]);
+        }
+        toolFreePromptSeen = String(body.messages?.[body.messages.length - 1]?.content || '');
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Genuine tool-free final answer."},"finish_reason":"stop"}]}',
+          'data: [DONE]',
+        ]);
+      },
+    });
+    assert.equal(gateRes.stopReason, 'max_tool_steps');
+    assert.equal(gateRes.synthesisCause, 'readonly_call_budget');
+    assert.equal(gateRes.toolEvents.length, 36, 'Pre-execution gate must strictly cap executed readonly toolEvents at 36');
+    assert.equal(gateRes.toolCallsCount, 36);
+    assert.equal(gateRes.modelSteps, 1);
+    const taskPrefix = toolFreePromptSeen.split('[System Final Synthesis:')[0];
+    assert.match(taskPrefix, /LATEST_SPECIFIC_AUDIT_PROMPT/, 'Tool-free synthesis fallback must use LATEST real user prompt');
+    assert.equal(taskPrefix.includes('First old prompt'), false, 'Task prefix must NOT grab earlier user turn');
+    assert.equal(taskPrefix.includes('stale anchor'), false, 'Task prefix must NOT grab <context_summary> anchor');
+    assert.match(gateRes.content, /Genuine tool-free final answer/);
+
+    // Secondary LLM call (policy retry) hitting ETIMEDOUT mid-loop recovers to synthesis instead of crashing
+    let secStep = 0;
+    const secRecovered = await runCustomModelAgentLoop({
+      entry: oaiEntry,
+      messages: [{ role: 'user', content: 'Audit a.js' }],
+      workspaceRoot: wsDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        secStep += 1;
+        const bodyStr = String(init?.body || '');
+        if (secStep === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_sec1","function":{"name":"read_workspace_file","arguments":"{\\"path\\":\\"src/a.js\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (secStep === 2) {
+          return new Response(JSON.stringify({ error: { message: 'Kiro内容策略拒绝了本次请求' } }), { status: 400 });
+        }
+        if (bodyStr.includes('Read/time reserve reached')) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"Recovered from secondary retry ETIMEDOUT."},"finish_reason":"stop"}]}',
+            'data: [DONE]',
+          ]);
+        }
+        if (secStep >= 3) {
+          throw new Error('read ETIMEDOUT during policy retry');
+        }
+        throw new Error('Unexpected fetch call');
+      },
+    });
+    assert.equal(secRecovered.ok, true);
+    assert.equal(secRecovered.synthesisCause, 'mid_loop_network_error');
+    assert.match(secRecovered.content, /Recovered from secondary retry ETIMEDOUT/);
+
+    // 7) [OPT-9] Non-zero terminal exit code -> status='error', MCP result.isError + AbortSignal, and cancel pending-approval cleanup
+    let termStep = 0;
+    const termRes = await runCustomModelAgentLoop({
+      entry: oaiEntry,
+      messages: [{ role: 'user', content: 'Run failing command' }],
+      workspaceRoot: wsDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      allowTerminal: true,
+      writeMode: 'auto',
+      skipDnsLookup: true,
+      fetchImpl: async () => {
+        termStep += 1;
+        if (termStep === 1) {
+          return makeSseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_term1","function":{"name":"run_terminal_command","arguments":"{\\"command\\":\\"exit 2\\"}"}}]}}]}',
+            'data: [DONE]',
+          ]);
+        }
+        return makeSseResponse(['data: {"choices":[{"delta":{"content":"Observed non-zero exit."},"finish_reason":"stop"}]}', 'data: [DONE]']);
+      },
+    });
+    assert.equal(termRes.toolEvents[0].status, 'error', 'Non-zero [Exit code: 2] must mark toolEvent status as error');
+    assert.match(termRes.toolEvents[0].error || '', /Exit code: 2/);
+
+    // MCP result.isError=true rejects + AbortSignal cancels hanging stdio MCP child immediately (<1.5s)
+    const mcpHome = path.join(tmpDir, 'mcp-home');
+    fs.mkdirSync(path.join(mcpHome, '.gemini', 'config'), { recursive: true });
+    const mockMcpScript = path.join(tmpDir, 'mock-mcp-srv.mjs');
+    fs.writeFileSync(
+      mockMcpScript,
+      `process.stdin.setEncoding('utf8');
+let buf = '';
+process.stdin.on('data', (c) => {
+  buf += c;
+  for (const line of buf.split('\\n')) {
+    if (!line.trim()) continue;
+    let m; try { m = JSON.parse(line); } catch { continue; }
+    if (m.id === 1) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { capabilities: {} } }) + '\\n');
+    else if (m.id === 2 && m.params?.name === 'err_tool') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { isError: true, content: [{ type: 'text', text: 'boom from mcp tool' }] } }) + '\\n');
+    }
+    // hang_tool intentionally never replies so AbortSignal kills child immediately
+  }
+  buf = '';
+});
+`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(mcpHome, '.gemini', 'config', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { 'mock-srv': { command: process.execPath, args: [mockMcpScript] } } }),
+      'utf8'
+    );
+    await assert.rejects(
+      () => callLocalStdioMcpServer({ serverName: 'mock-srv', action: 'call', toolName: 'err_tool', homeDir: mcpHome }),
+      /MCP tool returned error: boom from mcp tool/
+    );
+    const mcpAc = new AbortController();
+    setTimeout(() => mcpAc.abort(new Error('Cancelled MCP')), 80);
+    const tMcp0 = Date.now();
+    await assert.rejects(
+      () => callLocalStdioMcpServer({ serverName: 'mock-srv', action: 'call', toolName: 'hang_tool', homeDir: mcpHome, signal: mcpAc.signal }),
+      /Cancelled MCP/
+    );
+    assert.ok(Date.now() - tMcp0 < 3000, 'AbortSignal must abort hanging stdio MCP call immediately instead of waiting 25s');
+
+    // cancelServiceDispatchedTask finalizes pending-approval toolEvents and broadcasts them in done event
+    const finalized = finalizeCancelledToolEvents([
+      { id: '1', name: 'read_workspace_file', status: 'done' },
+      { id: '2', name: 'edit_workspace_file', status: 'pending-approval', approvalId: 'apr-123' },
+    ]);
+    assert.equal(finalized[0].status, 'done');
+    assert.equal(finalized[1].status, 'rejected');
+    assert.equal(finalized[1].approvalId, undefined);
+
+    const cancelUi = [];
+    const svcCancel = createCustomModelsService({
+      configPath: cfg1,
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async () =>
+        makeSseResponse([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_apr1","function":{"name":"write_workspace_file","arguments":"{\\"path\\":\\"src/need-apr.js\\",\\"content\\":\\"export const x = 1;\\\\n\\"}"}}]}}]}',
+          'data: [DONE]',
+        ]),
+    });
+    svcCancel.setLiveUiBroadcaster((ev) => cancelUi.push(ev));
+    svcCancel.hasLiveApprover = () => true;
+    const pendingApr = await svcCancel.handleAction('dispatch-task', {
+      workspaceRoot: wsDir,
+      model: 'GPT R16',
+      writeMode: 'confirm',
+      task: 'Write file needing approval',
+      waitTimeoutMs: 2000,
+    });
+    assert.equal(pendingApr.status, 'pending-approval');
+    assert.equal(pendingApr.pendingApprovalIds.length, 1);
+    const cancelOut = await svcCancel.handleAction('cancel-dispatched-task', { taskId: pendingApr.taskId });
+    assert.equal(cancelOut.cancelled, true);
+    const cancelDoneEv = cancelUi.find((e) => e.type === 'done' && e.stopped === true);
+    assert.ok(cancelDoneEv && Array.isArray(cancelDoneEv.toolEvents), 'Cancel done broadcast must include finalized toolEvents');
+    assert.equal(cancelDoneEv.toolEvents.some((e) => e.status === 'pending-approval'), false);
+    assert.equal(cancelDoneEv.toolEvents[0].status, 'rejected');
+    assert.equal(cancelDoneEv.toolEvents[0].approvalId, undefined);
+
+    await svc1.dispose();
+    await svcCancel.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Round-17 Deep Adversarial Hardening (backend + MCP/protocol/RPC): MCP init-error EPIPE, host-context strip, synthesis accept/retry/restore, truncated_turn, partial out tokens, read EOF, vault LRU-first tiers, rich failure snapshots, anySettle batch, approval poll, half-open SSE \u0026 orphan stream cancel', async () => {
+  const { stripHostContextPrefix } = await import('../vendor/custom-models/agent-synthesis.mjs');
+  const { callLocalStdioMcpServer } = await import('../vendor/custom-models/agy-env.mjs');
+  const { formatUsageTokenSummary } = await import('../vendor/custom-models/protocol-usage.mjs');
+  const { loadCustomModelsVault, saveCustomModelsVault } = await import('../vendor/custom-models/cm-history-store.mjs');
+  const { streamProviderChat } = await import('../vendor/custom-models/protocol-adapters.mjs');
+  const { handleCustomModelsBinding } = await import('../src/daemon/custom-models-rpc.mjs');
+
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-r17-')));
+  const wsDir = path.join(tmpDir, 'ws');
+  fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'src', 'a.js'), 'export const alpha = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'src', 'three.txt'), 'one\ntwo\nthree', 'utf8');
+  const uncaught = [];
+  const onUncaught = (err) => uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+  const sse = (obj) => `data: ${JSON.stringify(obj)}`;
+  const toolCallChunk = (id, name, args) =>
+    sse({ choices: [{ delta: { tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }] });
+
+  try {
+    // 1) agy-env: initialize error + immediate stdin close rejects cleanly with ZERO uncaught EPIPE
+    const mcpHome = path.join(tmpDir, 'mcp-home');
+    fs.mkdirSync(path.join(mcpHome, '.gemini', 'config'), { recursive: true });
+    const initErrScript = path.join(tmpDir, 'mcp-init-err.mjs');
+    fs.writeFileSync(
+      initErrScript,
+      `process.stdin.once('data', () => {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { message: 'Unsupported protocol' } }) + '\\n', () => { process.stdin.destroy(); process.exit(0); });
+});
+`,
+      'utf8'
+    );
+    const exitAfterInitScript = path.join(tmpDir, 'mcp-exit-after-init.mjs');
+    fs.writeFileSync(
+      exitAfterInitScript,
+      `process.stdin.once('data', () => {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { capabilities: {} } }) + '\\n', () => { process.stdin.destroy(); process.exit(0); });
+});
+`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(mcpHome, '.gemini', 'config', 'mcp_config.json'),
+      JSON.stringify({
+        mcpServers: {
+          'init-err': { command: process.execPath, args: [initErrScript] },
+          'exit-after-init': { command: process.execPath, args: [exitAfterInitScript] },
+        },
+      }),
+      'utf8'
+    );
+    const bigArgs = { blob: 'E'.repeat(200 * 1024) };
+    await assert.rejects(
+      () => callLocalStdioMcpServer({ serverName: 'init-err', action: 'call', toolName: 'x', toolArgs: bigArgs, homeDir: mcpHome }),
+      /Unsupported protocol/
+    );
+    await assert.rejects(
+      () => callLocalStdioMcpServer({ serverName: 'exit-after-init', action: 'call', toolName: 'x', toolArgs: bigArgs, homeDir: mcpHome }),
+      /exited early|EPIPE|closed/i
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(uncaught.map((e) => String(e?.message || e)), [], 'MCP stdin EPIPE must never surface as an uncaught exception');
+
+    // 2) stripHostContextPrefix keeps the real user question after a huge host-context prefix
+    const hostCtx = `<active_antigravity_conversation_context>\n${'H'.repeat(60000)}\n</active_antigravity_conversation_context>\n`;
+    assert.equal(stripHostContextPrefix(`${hostCtx}REAL_QUESTION_R17`, 16000), 'REAL_QUESTION_R17');
+    assert.equal(stripHostContextPrefix(`${hostCtx}${hostCtx}Q2`), 'Q2', 'Repeated host-context blocks must all be stripped');
+    assert.equal(stripHostContextPrefix(`${'Z'.repeat(20000)}TAIL_Q`, 16000).endsWith('TAIL_Q'), true, 'Over-limit text must keep the tail');
+    assert.equal(stripHostContextPrefix('plain question'), 'plain question');
+
+    // 3) Final synthesis gate: complete answer + stray tool call accepted; short preamble retried; failed/empty retry restores first synthesis
+    const oaiEntry = { id: 'm17', providerId: 'p17', protocol: 'openai-completions', baseUrl: 'https://r17.test/v1', apiKey: 'sk-r17', modelId: 'gpt-r17', enabled: true };
+    const completeAnswer = `## Final Audit Report\n${'The module is sound and every path was verified against the evidence gathered. '.repeat(18)}`;
+    assert.ok(completeAnswer.length >= 1200);
+    const preamble620 = 'Let me inspect one more thing. '.repeat(20);
+    const runSynthScenario = async (synthReply, toolFreeReply) => {
+      const calls = { synth: 0, toolFree: 0, toolFreePrompt: '' };
+      const res = await runCustomModelAgentLoop({
+        entry: oaiEntry,
+        messages: [{ role: 'user', content: `${hostCtx}REAL_QUESTION_R17: audit a.js` }],
+        workspaceRoot: wsDir,
+        homeDir: tmpDir,
+        enableTools: true,
+        readOnlyToolsOnly: true,
+        maxToolSteps: 2,
+        skipDnsLookup: true,
+        fetchImpl: async (_u, init) => {
+          const body = JSON.parse(String(init?.body || '{}'));
+          const lastUser = String([...(body.messages || [])].reverse().find((m) => m.role === 'user')?.content || '');
+          if (lastUser.includes('[System Final Synthesis:')) {
+            calls.toolFree += 1;
+            calls.toolFreePrompt = lastUser;
+            return toolFreeReply();
+          }
+          if (/step budget|reserve reached/i.test(lastUser)) {
+            calls.synth += 1;
+            return makeSseResponse([
+              sse({ choices: [{ delta: { content: synthReply } }] }),
+              toolCallChunk('c_stray', 'read_workspace_file', { path: 'src/a.js' }),
+              'data: [DONE]',
+            ]);
+          }
+          return makeSseResponse([toolCallChunk(`c_rd_${Math.random().toString(36).slice(2, 8)}`, 'read_workspace_file', { path: 'src/a.js' }), 'data: [DONE]']);
+        },
+      });
+      return { res, calls };
+    };
+    const okSse = (text) => () => makeSseResponse([sse({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }), 'data: [DONE]']);
+
+    const acc = await runSynthScenario(completeAnswer, okSse('SHOULD_NOT_RUN'));
+    assert.equal(acc.calls.synth, 1);
+    assert.equal(acc.calls.toolFree, 0, 'Complete (>=1200 chars, non-preamble) synthesis with a stray tool call must NOT be re-run tool-free');
+    assert.ok(acc.res.content.includes('## Final Audit Report'));
+    assert.equal(acc.res.content.includes('SHOULD_NOT_RUN'), false);
+    assert.ok(!acc.res.synthesisFailed);
+
+    const retried = await runSynthScenario(preamble620, okSse('Genuine R17 tool-free answer.'));
+    assert.equal(retried.calls.toolFree, 1, 'Short preamble + tool call must still trigger the tool-free retry');
+    assert.match(retried.res.content, /Genuine R17 tool-free answer\./);
+    const tfTask = retried.calls.toolFreePrompt.split('[System Final Synthesis:')[0];
+    assert.match(tfTask, /REAL_QUESTION_R17/, 'Tool-free prompt must keep the real question after stripping host context');
+    assert.equal(tfTask.includes('<active_antigravity_conversation_context>'), false);
+    assert.ok(tfTask.length < 2000, 'Host-context prefix must not consume the tool-free prompt budget');
+
+    const emptyRetry = await runSynthScenario(preamble620, () =>
+      makeSseResponse([sse({ choices: [{ delta: {}, finish_reason: 'stop' }] }), 'data: [DONE]'])
+    );
+    assert.equal(emptyRetry.calls.toolFree, 1);
+    assert.ok(emptyRetry.res.content.includes(preamble620.trim()), 'Empty tool-free retry must restore firstSynthContent');
+    assert.ok(!emptyRetry.res.synthesisFailed, 'Restored first synthesis must not be flagged synthesisFailed');
+
+    const failedRetry = await runSynthScenario(preamble620, () =>
+      new Response(JSON.stringify({ error: { message: 'Bad request: upstream R17 rejected' } }), { status: 400, headers: { 'content-type': 'application/json' } })
+    );
+    assert.ok(failedRetry.calls.toolFree >= 1);
+    assert.ok(failedRetry.res.content.includes(preamble620.trim()), 'Failed tool-free retry must restore firstSynthContent');
+    assert.ok(!failedRetry.res.synthesisFailed);
+
+    // 4) agent-loop: truncated stream at step>0 with toolEvents -> early synthesis; mixed known/unknown outputTokens -> partialOutputTokens
+    let trStep = 0;
+    const trRes = await runCustomModelAgentLoop({
+      entry: oaiEntry,
+      messages: [{ role: 'user', content: 'Audit a.js then more' }],
+      workspaceRoot: wsDir,
+      homeDir: tmpDir,
+      enableTools: true,
+      readOnlyToolsOnly: true,
+      skipDnsLookup: true,
+      fetchImpl: async () => {
+        trStep += 1;
+        if (trStep === 1) {
+          return makeSseResponse([
+            toolCallChunk('c_tr1', 'read_workspace_file', { path: 'src/a.js' }),
+            sse({ choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 100, completion_tokens: 500 } }),
+            'data: [DONE]',
+          ]);
+        }
+        if (trStep === 2) {
+          return makeSseResponse([
+            toolCallChunk('c_tr2', 'read_workspace_file', { path: 'src/three.txt' }),
+            sse({ choices: [{ delta: {}, finish_reason: 'length' }], usage: { prompt_tokens: 120 } }),
+            'data: [DONE]',
+          ]);
+        }
+        return makeSseResponse([sse({ choices: [{ delta: { content: 'Synthesized after truncated turn.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 130 } }), 'data: [DONE]']);
+      },
+    });
+    assert.equal(trRes.ok, true, 'Truncated later turn must not throw away completed tool evidence');
+    assert.equal(trRes.synthesisCause, 'truncated_turn');
+    assert.equal(trRes.toolEvents.length, 1, 'Truncated turn tool calls must never execute');
+    assert.match(trRes.content, /Synthesized after truncated turn\./);
+    assert.equal(trRes.usage?.outputTokens, 500);
+    assert.equal(trRes.usage?.partialOutputTokens, true, 'Mixed known + unknown outputTokens must flag partialOutputTokens');
+    assert.match(formatUsageTokenSummary(trRes.usage), /\/500\+\?out$/);
+    assert.equal(formatUsageTokenSummary({ inputTokens: 10, outputTokens: 500, partialOutputTokens: true }), ' · tokens=10in/500+?out');
+
+    // 5) workspace-tools: startLine past EOF and fractional startLine
+    assert.match(
+      executeReadOnlyWorkspaceTool('read_workspace_file', { path: 'src/three.txt', startLine: 5000 }, wsDir),
+      /^File: src\/three\.txt has only 3 lines \(requested startLine=5000\)\.$/
+    );
+    const fracRead = executeReadOnlyWorkspaceTool('read_workspace_file', { path: 'src/three.txt', startLine: 2.7, endLine: 3.9 }, wsDir);
+    assert.match(fracRead, /^File: src\/three\.txt \(lines 2-3 of 3\)\n2: two\n3: three$/);
+    assert.equal(fracRead.includes('2.7'), false);
+
+    // 6) cm-history-store: over-budget delta save drops oldest threads/archives before lowering per-message caps
+    const vaultPath = path.join(tmpDir, 'vault-r17.json');
+    const fatMsg = (tag, extra = {}) => ({ role: 'assistant', content: `${tag}:${'C'.repeat(32000)}`, reasoning: 'R'.repeat(16000), ...extra });
+    const diskThreads = {};
+    for (let i = 0; i < 6; i += 1) diskThreads[`t-old-${i}`] = [fatMsg(`old${i}`, i === 5 ? { usage: { inputTokens: 10, outputTokens: 500, partialOutputTokens: true } } : {})];
+    assert.equal(saveCustomModelsVault({ threads: diskThreads, archives: [] }, { historyPath: vaultPath }).ok, true);
+    const fatArchives = Array.from({ length: 8 }, (_, i) => ({ id: `arch-${i}`, title: `A${i}`, updatedAt: 1000 + i, messages: [fatMsg(`arch${i}`)] }));
+    const overSave = saveCustomModelsVault({ delta: true, threads: { 't-new': [{ role: 'user', content: 'small new thread' }] }, archives: fatArchives }, { historyPath: vaultPath });
+    assert.equal(overSave.ok, true);
+    const vOver = loadCustomModelsVault({ historyPath: vaultPath });
+    const keptKeys = Object.keys(vOver.threads);
+    assert.ok(keptKeys.includes('t-new') && keptKeys.includes('t-old-5'), 'Newest threads must survive');
+    assert.equal(keptKeys.includes('t-old-0'), false, 'Oldest disk thread must be dropped first');
+    assert.equal(vOver.threads['t-old-5'][0].content.length, 'old5:'.length + 32000, 'Surviving untouched threads must keep full 32k fidelity (no maxChars ratchet)');
+    assert.equal(vOver.threads['t-old-5'][0].reasoning.length, 16000);
+    assert.equal(vOver.threads['t-old-5'][0].usage?.partialOutputTokens, true, 'Vault must persist partialOutputTokens');
+    assert.deepEqual(vOver.archives.map((a) => a.id).slice(0, 2), ['arch-7', 'arch-6'], 'Newest archives must survive');
+    assert.equal(vOver.archives.some((a) => a.id === 'arch-0'), false, 'Oldest archive must be dropped first');
+    assert.equal(vOver.archives[0].messages[0].content.length, 'arch7:'.length + 32000);
+
+    // 7) MCP: rich failure snapshots, anySettle batch poll, [CANCELLED]/[UNKNOWN TASK] labels & footer
+    const releaseMap = new Map();
+    let failMode = '';
+    let failStep = 0;
+    const svc = createCustomModelsService({
+      configPath: path.join(tmpDir, 'cm-r17.json'),
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async (_u, init) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const msgs = body.messages || [];
+        const firstUser = String(msgs.find((m) => m.role === 'user')?.content || '');
+        const hasToolResult = msgs.some((m) => m.role === 'tool');
+        if (failMode && !/Task (?:A|B)\b/.test(firstUser)) {
+          failStep += 1;
+          if (failStep === 1) {
+            return makeSseResponse([
+              sse({ choices: [{ delta: { content: 'Partial R17 before drop' } }] }),
+              toolCallChunk('c_fail1', 'read_workspace_file', { path: 'src/a.js' }),
+              sse({ choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 77, completion_tokens: 7 } }),
+              'data: [DONE]',
+            ]);
+          }
+          return new Response(JSON.stringify({ error: { message: `Hard upstream 400 (${failMode})` } }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        const key = firstUser.includes('Task B') ? 'B' : 'A';
+        if (hasToolResult) return makeSseResponse([sse({ choices: [{ delta: { content: `Completed ${key}` }, finish_reason: 'stop' }] }), 'data: [DONE]']);
+        await new Promise((resolve, reject) => {
+          releaseMap.set(key, resolve);
+          init?.signal?.addEventListener('abort', () => reject(init.signal.reason || new Error('Aborted')), { once: true });
+        });
+        return makeSseResponse([
+          toolCallChunk(`c_w_${key}`, 'write_workspace_file', { path: `src/out-${key}.js`, content: `export const ${key} = 1;\n` }),
+          'data: [DONE]',
+        ]);
+      },
+    });
+    svc.saveProvider({
+      name: 'R17',
+      protocol: 'openai-completions',
+      baseUrl: 'https://r17.test/v1',
+      apiKey: 'sk-r17',
+      models: [{ id: 'm-r17', modelId: 'gpt-r17', displayName: 'GPT R17', enabled: true }],
+    });
+    const mcp = createMcpRequestHandler(svc, { useDaemonBridge: false });
+    const callTool = (id, name, args) => mcp({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+    const replyText = (r) => r?.result?.content?.[0]?.text || r?.error?.message || '';
+
+    failMode = 'ask';
+    failStep = 0;
+    const askFail = await callTool(201, 'ask_custom_model', { model: 'GPT R17', workspaceRoot: wsDir, prompt: 'Trigger ask drop' });
+    const askFailTxt = replyText(askFail);
+    assert.match(askFailTxt, /### \[FAILED\]/, 'Failed ask_custom_model must render the rich failure snapshot');
+    assert.match(askFailTxt, /Hard upstream 400 \(ask\)/);
+    assert.match(askFailTxt, / · \d+ms/, 'Failure snapshot must include latencyMs');
+    assert.match(askFailTxt, /Completed tool steps before failure: 1/);
+    assert.match(askFailTxt, /Partial Output Before Failure:\*\*\nPartial R17 before drop/);
+
+    failMode = 'dispatch';
+    failStep = 0;
+    const dispFail = await callTool(202, 'dispatch_coding_task', { model: 'GPT R17', workspaceRoot: wsDir, task: 'Trigger dispatch drop', writeMode: 'auto' });
+    const dispFailTxt = replyText(dispFail);
+    assert.match(dispFailTxt, /### \[FAILED\]/, 'Failed dispatch_coding_task with empty changedFiles/undoIds must keep the rich snapshot');
+    assert.match(dispFailTxt, /Hard upstream 400 \(dispatch\)/);
+    assert.match(dispFailTxt, /Completed tool steps before failure: 1/);
+    assert.match(dispFailTxt, /Partial R17 before drop/);
+    assert.equal(/Warning: Workspace file modifications/.test(dispFailTxt), false, 'No rollback warning when nothing was changed');
+    failMode = '';
+
+    const par = await callTool(203, 'dispatch_parallel_tasks', {
+      workspaceRoot: wsDir,
+      writeMode: 'auto',
+      waitTimeoutMs: 0,
+      tasks: [
+        { title: 'Job A', model: 'GPT R17', task: 'Task A' },
+        { title: 'Job B', model: 'GPT R17', task: 'Task B' },
+      ],
+    });
+    const [idA, idB] = [...replyText(par).matchAll(/taskId=`(dispatch-[a-z0-9-]+)`/g)].map((m) => m[1]);
+    assert.ok(idA && idB);
+    for (let i = 0; i < 50 && releaseMap.size < 2; i += 1) await new Promise((r) => setTimeout(r, 10));
+    setTimeout(() => releaseMap.get('A')?.(), 60);
+    const tAny0 = Date.now();
+    const any1 = replyText(await callTool(204, 'get_dispatched_task', { taskIds: [idA, idB, 'dispatch-r17-ghost'], waitMs: 8000 }));
+    const anyMs = Date.now() - tAny0;
+    assert.ok(anyMs < 4000, `anySettle batch poll must return promptly once the first task settles (took ${anyMs}ms)`);
+    assert.match(any1, /## Batch Dispatched Task Report \(1\/3 completed, 1 running, 1 unknown\)/);
+    assert.match(any1, /Completed A/);
+    assert.match(any1, /### \[UNKNOWN TASK\] taskId=`dispatch-r17-ghost`/);
+    const ghostBlock = any1.split('---').find((b) => b.includes('dispatch-r17-ghost') && b.includes('UNKNOWN')) || '';
+    assert.equal(/\((?:undefined|null|model)?\)/.test(ghostBlock), false, 'Unknown task label must not render a (model) suffix');
+    assert.ok(any1.includes(`Still running taskIds: \`${JSON.stringify([idB])}\``));
+    assert.match(any1, /Aggregated rollback undoIds: `\["[^"]+"\]`/, 'Batch footer must aggregate rollback undoIds');
+
+    const cancelOut = replyText(await callTool(205, 'cancel_dispatched_task', { taskId: idB }));
+    assert.match(cancelOut, /"cancelled": true/);
+    const any2 = replyText(await callTool(206, 'get_dispatched_task', { taskIds: [idA, idB], waitMs: 3000 }));
+    assert.match(any2, /### \[CANCELLED\] Job B/, 'Cancelled tasks must be labelled [CANCELLED], not [FAILED]');
+    assert.match(any2, /1 cancelled/);
+    assert.ok(any2.includes('Still running taskIds: `[]`'));
+
+    // 8) task-dispatch-bridge: pending-approval poll returns at once on first observation, then waits on repeat poll
+    const aprSvc = createCustomModelsService({
+      configPath: path.join(tmpDir, 'cm-r17.json'),
+      homeDir: tmpDir,
+      skipDnsLookup: true,
+      fetchImpl: async () =>
+        makeSseResponse([toolCallChunk('c_apr17', 'write_workspace_file', { path: 'src/need-apr17.js', content: 'export const y = 1;\n' }), 'data: [DONE]']),
+    });
+    aprSvc.setLiveUiBroadcaster(() => {});
+    aprSvc.hasLiveApprover = () => true;
+    const aprTask = await aprSvc.handleAction('dispatch-task', { workspaceRoot: wsDir, model: 'GPT R17', writeMode: 'confirm', task: 'Write needing approval', waitTimeoutMs: 2000 });
+    assert.equal(aprTask.status, 'pending-approval');
+    const tFirst = Date.now();
+    const firstPoll = await aprSvc.handleAction('get-dispatched-task', { taskId: aprTask.taskId, waitMs: 5000 });
+    assert.ok(Date.now() - tFirst < 1000, 'First observation of an approvalId must return immediately');
+    assert.equal(firstPoll.status, 'pending-approval');
+    assert.equal(firstPoll.pendingApprovalIds.length, 1);
+    const tRepeat = Date.now();
+    const repeatPoll = await aprSvc.handleAction('get-dispatched-task', { taskId: aprTask.taskId, waitMs: 300 });
+    assert.ok(Date.now() - tRepeat >= 250, 'Repeat poll of an already-reported approval must block until waitMs (no busy-spin)');
+    assert.equal(repeatPoll.status, 'pending-approval');
+    setTimeout(() => aprSvc.handleAction('cancel-dispatched-task', { taskId: aprTask.taskId }), 80);
+    const tChange = Date.now();
+    const changedPoll = await aprSvc.handleAction('get-dispatched-task', { taskId: aprTask.taskId, waitMs: 5000 });
+    assert.ok(Date.now() - tChange < 2000, 'Repeat poll must wake as soon as the status changes');
+    assert.equal(changedPoll.status, 'cancelled');
+
+    // 9) protocol-adapters: half-open stream (finish_reason stop + content, then stall) resolves with received content
+    // (stream watchdog timers are unref'd; keep the test event loop alive like a real daemon would)
+    const loopKeepAlive = setInterval(() => {}, 20);
+    let halfOpenGuard = null;
+    const halfOpen = await Promise.race([
+      new Promise((_r, reject) => { halfOpenGuard = setTimeout(() => reject(new Error('Half-open stream hung instead of resolving after terminal finish_reason')), 6000); }),
+      streamProviderChat(
+        { protocol: 'openai-completions', baseUrl: 'https://r17.test/v1', apiKey: 'sk-r17', modelId: 'gpt-r17' },
+        [{ role: 'user', content: 'Half-open' }],
+        {
+          idleTimeoutMs: 40,
+          firstByteTimeoutMs: 400,
+          skipDnsLookup: true,
+          fetchImpl: async (_u, init) => {
+            const enc = new TextEncoder();
+            const body = new ReadableStream({
+              start(ctl) {
+                ctl.enqueue(enc.encode(`${sse({ choices: [{ delta: { content: 'Half-open complete answer' }, finish_reason: 'stop' }] })}\n\n`));
+                init.signal.addEventListener('abort', () => { try { ctl.error(init.signal.reason); } catch {} }, { once: true });
+              },
+            });
+            return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+          },
+        }
+      ),
+    ]).finally(() => { clearTimeout(halfOpenGuard); clearInterval(loopKeepAlive); });
+    assert.equal(halfOpen.content, 'Half-open complete answer');
+    assert.equal(halfOpen.truncated, false);
+
+    // 10) custom-models-rpc: chat-stream cancels the orphaned stream once entry.session.closed flips during onChunk
+    const cancelCalls = [];
+    const rpcEntry = {
+      session: { closed: false, send: async () => ({}) },
+      contextFrames: new Map([[1, { frameId: 'MF', isDefault: true, type: 'default', docGen: 1 }]]),
+      sidebarDocument: 1,
+    };
+    const fakeRpc = {
+      sessionRegistry: { sessions: new Map() },
+      channelOrchestrator: {
+        services: { _customModelsStopped: false, _disposing: false },
+        ensureCustomModelsService: async () => ({
+          setLiveUiBroadcaster: () => {},
+          cancelStream: (p) => { cancelCalls.push(p); return { ok: true, cancelled: 1 }; },
+          handleAction: async (_a, _p, hooks) => {
+            hooks.onChunk({ content: 'a' });
+            rpcEntry.session.closed = true;
+            hooks.onChunk({ content: 'ab' });
+            hooks.onChunk({ content: 'abc' });
+            return { ok: true, content: 'abc' };
+          },
+        }),
+      },
+    };
+    await handleCustomModelsBinding(
+      fakeRpc,
+      rpcEntry,
+      JSON.stringify({ id: 77, action: 'chat-stream', payload: { streamId: 'st-r17' } }),
+      1,
+      { isTrustedHostContext: () => true, resolveTrustedBroadcastContextId: () => ({ ok: true, contextId: 1 }) }
+    );
+    assert.deepEqual(cancelCalls, [{ streamId: 'st-r17' }], 'Closed renderer session must cancel the orphaned stream exactly once');
+
+    await svc.dispose();
+    await aprSvc.dispose();
+  } finally {
+    process.removeListener('uncaughtException', onUncaught);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

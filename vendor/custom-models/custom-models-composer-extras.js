@@ -17,28 +17,33 @@
   const ap = (p, ...cs) => { for (const c of cs) if (c) p.appendChild(c); return p; };
 
   const redactVaultTxt = (s) => String(s || '').replace(/\b(?:(?:sk|rk|pk|ak)[-_][A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{25,})\b/g, '[REDACTED]').replace(/\bBearer\s+[A-Za-z0-9._\-]{10,}\b/gi, 'Bearer [REDACTED]');
+  const te = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+  const utf8Len = (s) => (te ? te.encode(s).length : s.length * 3);
   function sanitizeMsgForStore(m, maxChars) {
+    const rc = (s, n) => redactVaultTxt(String(s || '').slice(0, n));
+    const maxEv = Math.max(4, Math.min(24, Math.round((24 * maxChars) / 32768)));
     return {
       role: m.role, modelLabel: m.modelLabel, effort: m.effort,
-      content: redactVaultTxt(String(m.content || '').slice(0, maxChars)),
-      reasoning: redactVaultTxt(String(m.reasoning || '').slice(0, Math.floor(maxChars / 2))),
+      content: rc(m.content, maxChars),
+      reasoning: rc(m.reasoning, Math.floor(maxChars / 2)),
       latencyMs: m.latencyMs, usage: m.usage, error: m.error, stopped: m.stopped,
-      errorText: m.errorText ? redactVaultTxt(String(m.errorText).slice(0, 1200)) : undefined,
+      fromTask: m.fromTask ? true : undefined,
+      errorText: m.errorText ? rc(m.errorText, 1200) : undefined,
       compaction: m.compaction && typeof m.compaction === 'object'
         ? {
             mode: m.compaction.mode, compactedCount: m.compaction.compactedCount, keptTailCount: m.compaction.keptTailCount,
             beforeTokens: m.compaction.beforeTokens, afterTokens: m.compaction.afterTokens,
-            summary: redactVaultTxt(String(m.compaction.summary || '').slice(0, 8000)),
-            anchorContent: redactVaultTxt(String(m.compaction.anchorContent || '').slice(0, 9000)),
+            summary: rc(m.compaction.summary, 8000),
+            anchorContent: rc(m.compaction.anchorContent, 9000),
           }
         : undefined,
       toolEvents: Array.isArray(m.toolEvents)
-        ? m.toolEvents.slice(-10).map((e) => ({
-            name: e.name, summary: redactVaultTxt(String(e.summary || '').slice(0, 240)), relPath: e.relPath, status: e.status === 'pending-approval' ? 'rejected' : e.status,
+        ? m.toolEvents.slice(-maxEv).map((e) => ({
+            name: e.name, summary: rc(e.summary, 240), relPath: e.relPath, status: e.status === 'pending-approval' ? 'rejected' : e.status,
             durationMs: e.durationMs, addedLines: e.addedLines, removedLines: e.removedLines, undoId: e.undoId,
-            diffText: e.diffText ? redactVaultTxt(String(e.diffText).slice(0, 3200)) : undefined,
+            diffText: e.diffText ? rc(e.diffText, 3200) : undefined,
             commandPreview: e.commandPreview ? redactVaultTxt(e.commandPreview) : undefined,
-            outputPreview: e.outputPreview ? redactVaultTxt(String(e.outputPreview).slice(0, 500)) : undefined,
+            outputPreview: e.outputPreview ? rc(e.outputPreview, 500) : undefined,
             undone: e.undone,
           }))
         : [],
@@ -54,9 +59,9 @@
 
   function createSessionVault(win, rpcBridge = null) {
     const memThreads = new Map(), initKeys = new Set(), clearedKeys = new Set(), localDelArch = new Set();
-    const delThreads = new Map(), delArch = new Map();
-    let archives = [], hydrated = false, hydrating = null, daemonSaveTimer = 0, disposed = false, clrArch = false, clrArchSeq = 0, pendSave = false, dirtySave = false, mutSeq = 0;
-    const normKey = (k) => String(k || 'global').trim() || 'global';
+    const dirtyT = new Map(), dirtyA = new Map(), delThreads = new Map(), delArch = new Map();
+    let archives = [], hydrated = false, hydTried = false, hydCb = null, hydrating = null, daemonSaveTimer = 0, disposed = false, clrArch = false, clrArchSeq = 0, pendSave = false, mutSeq = 0, loadedArr = null, loadedTail = null, loadedId = '';
+    const canRpc = typeof rpcBridge?.call === 'function', normKey = (k) => String(k || 'global').trim() || 'global';
     const getStore = () => {
       try { if (win?.localStorage) return win.localStorage; } catch {}
       try { if (win?.sessionStorage) return win.sessionStorage; } catch {}
@@ -77,14 +82,6 @@
       }
     } catch {}
 
-    const buildThreadsObj = (maxT, maxM, maxC) => {
-      const out = {};
-      for (const k of [...memThreads.keys()].slice(-maxT)) {
-        const arr = memThreads.get(k);
-        if (arr?.length) out[k] = arr.slice(-maxM).map((m) => sanitizeMsgForStore(m, maxC));
-      }
-      return out;
-    };
     const sliceArch = (arr, msgCap, charCap) => {
       const s = (arr || []).slice(-msgCap);
       if (arr?.length > msgCap && !s.some((m) => m?.compaction)) {
@@ -93,68 +90,87 @@
       }
       return s.map((m) => sanitizeMsgForStore(m, charCap));
     };
-    const buildArchList = (cap, msgCap, charCap) =>
-      archives.slice(0, cap).map((a) => ({ id: a.id, title: a.title, model: a.model || '', updatedAt: a.updatedAt, messages: sliceArch(a.messages, msgCap, charCap) }));
+    const buildThreadsObj = (maxT, maxM, maxC, onlyKeys) => {
+      const out = {};
+      const keys = onlyKeys ? [...memThreads.keys()].filter((k) => onlyKeys.has(k)) : [...memThreads.keys()];
+      for (const k of keys.slice(-maxT)) {
+        const arr = memThreads.get(k);
+        if (arr?.length) out[k] = sliceArch(arr, maxM, maxC);
+      }
+      return out;
+    };
+    const buildArchList = (cap, msgCap, charCap, onlyIds) =>
+      (onlyIds ? archives.filter((a) => onlyIds.has(a.id)) : archives)
+        .slice(0, cap)
+        .map((a) => ({ id: a.id, title: a.title, model: a.model || '', updatedAt: a.updatedAt, messages: sliceArch(a.messages, msgCap, charCap) }));
 
+    // F-P1-1: unacked entries stay dirty until their mutSeq is acked, so re-sending is idempotent; failures retry in 5s.
+    const retrySave = () => { if (!disposed && !daemonSaveTimer) { daemonSaveTimer = setTimeout(flushDaemonSave, 5000); daemonSaveTimer.unref?.(); } };
     const flushDaemonSave = () => {
       if (daemonSaveTimer) { clearTimeout(daemonSaveTimer); daemonSaveTimer = 0; }
-      if (disposed || !dirtySave || typeof rpcBridge?.call !== 'function') return false;
-      if (typeof rpcBridge.isOnline === 'function' && !rpcBridge.isOnline()) return false;
-      dirtySave = false; pendSave = false;
-      const sentT = [...delThreads.entries()], sentA = [...delArch.entries()], sentClr = clrArchSeq;
-      const addTombs = (p) => {
-        if (sentT.length) p.deletedThreads = sentT.map(([k]) => k);
-        if (sentA.length) p.deletedArchives = sentA.map(([k]) => k);
-        if (sentClr) p.clearArchives = true;
-        return p;
-      };
-      let payload = addTombs({ threads: buildThreadsObj(MAX_SAVED_THREADS, 24, 16000), archives: buildArchList(MAX_HISTORY_ARCHIVES, 20, 12000) });
+      if (disposed || !canRpc) return false;
+      // F-P1-3: after a failed/in-flight load-vault, never let a fresh local thread clobber unseen daemon history.
+      const hold = hydTried && !hydrated, sentD = [...dirtyT].filter(([k]) => !hold || initKeys.has(k)), sentDA = [...dirtyA], sentT = [...delThreads], sentA = [...delArch], sentClr = clrArchSeq;
+      if (sentD.length < dirtyT.size) { retrySave(); void hydrateFromDaemon(hydCb); }
+      if (!sentD.length && !sentDA.length && !sentT.length && !sentA.length && !sentClr) return false;
+      if (typeof rpcBridge.isOnline === 'function' && !rpcBridge.isOnline()) return retrySave(), false;
+      pendSave = false;
+      let payload;
       try {
-        if (JSON.stringify(payload).length > 520000) payload = addTombs({ threads: buildThreadsObj(8, 16, 8000), archives: buildArchList(10, 12, 6000) });
+        for (const [mt, mm, mc, ma, am] of [[12, 24, 32768, 20, 20], [10, 16, 16000, 16, 16], [6, 12, 8000, 10, 12], [4, 8, 4000, 6, 8]]) {
+          payload = { delta: true, threads: sentD.length ? buildThreadsObj(mt, mm, mc, new Map(sentD)) : {}, archives: sentDA.length ? buildArchList(ma, am, mc, dirtyA) : [] };
+          if (sentT.length) payload.deletedThreads = sentT.map(([k]) => k);
+          if (sentA.length) payload.deletedArchives = sentA.map(([k]) => k);
+          if (sentClr) payload.clearArchives = true;
+          const j = JSON.stringify(payload);
+          if (j.length <= 193000 || utf8Len(j) <= 580000) break;
+        }
         void Promise.resolve(rpcBridge.call('save-vault', payload)).then((res) => {
           if (res?.ok) {
-            for (const [k, s] of sentT) if (delThreads.get(k) === s) delThreads.delete(k);
-            for (const [k, s] of sentA) if (delArch.get(k) === s) delArch.delete(k);
+            for (const [m, arr] of [[dirtyT, sentD], [dirtyA, sentDA], [delThreads, sentT], [delArch, sentA]]) {
+              for (const [k, s] of arr) if (m.get(k) === s) m.delete(k);
+            }
             if (sentClr && clrArchSeq === sentClr) clrArchSeq = 0;
-          } else if (!disposed) dirtySave = true;
-        }).catch(() => { if (!disposed) dirtySave = true; });
-      } catch {}
+          } else retrySave();
+        }).catch(retrySave);
+      } catch { retrySave(); }
       return true;
     };
 
     const scheduleDaemonSave = () => {
-      if (disposed || typeof rpcBridge?.call !== 'function') return;
-      dirtySave = true;
+      if (disposed || !canRpc) return;
       if (hydrating) { pendSave = true; return; }
       if (daemonSaveTimer) clearTimeout(daemonSaveTimer);
       daemonSaveTimer = setTimeout(() => { daemonSaveTimer = 0; flushDaemonSave(); }, 600);
     };
 
-    const onUnload = () => { flushDaemonSave(); };
-    const hasUnload = typeof rpcBridge?.call === 'function' && typeof win?.addEventListener === 'function';
-    if (hasUnload) { win.addEventListener('pagehide', onUnload); win.addEventListener('beforeunload', onUnload); }
+    const onUnload = () => { flushDaemonSave(); }, vDoc = win?.document;
+    const onVisHide = () => { if (vDoc?.visibilityState === 'hidden') flushDaemonSave(); };
+    const hasUnload = canRpc && typeof win?.addEventListener === 'function';
+    if (hasUnload) { win.addEventListener('pagehide', onUnload); win.addEventListener('beforeunload', onUnload); vDoc?.addEventListener?.('visibilitychange', onVisHide); }
 
     const persist = (skipDaemon = false) => {
       const store = getStore();
       if (store) {
         try {
-          let j = JSON.stringify(buildThreadsObj(MAX_SAVED_THREADS, 26, 20000));
-          if (j.length > 900000) j = JSON.stringify(buildThreadsObj(8, 16, 10000));
+          let j = JSON.stringify(buildThreadsObj(MAX_SAVED_THREADS, 26, 32768));
+          if (j.length > 900000) j = JSON.stringify(buildThreadsObj(8, 16, 16000));
           if (j.length > 900000) j = JSON.stringify(buildThreadsObj(4, 10, 5000));
           store.setItem(SESSION_STORAGE_KEY, j);
         } catch { try { store.setItem(SESSION_STORAGE_KEY, JSON.stringify(buildThreadsObj(4, 10, 5000))); } catch {} }
         try {
-          let aj = JSON.stringify(buildArchList(MAX_HISTORY_ARCHIVES, 22, 14000));
+          let aj = JSON.stringify(buildArchList(MAX_HISTORY_ARCHIVES, 22, 32768));
           if (aj.length > 500000) aj = JSON.stringify(buildArchList(10, 12, 6000));
           store.setItem(ARCHIVE_STORAGE_KEY, aj);
-        } catch {}
+        } catch { try { store.removeItem(ARCHIVE_STORAGE_KEY); } catch {} } // F-P2-8: never leave a stale blob that resurrects deleted archives
       }
       if (!skipDaemon) scheduleDaemonSave();
     };
 
     const hydrateFromDaemon = (onHydrated) => {
-      if (disposed || hydrated || typeof rpcBridge?.call !== 'function') return Promise.resolve(false);
+      if (disposed || hydrated || !canRpc) return Promise.resolve(false);
       if (hydrating) return hydrating;
+      hydTried = true; if (onHydrated) hydCb = onHydrated;
       const flushPending = () => { if (pendSave) { pendSave = false; scheduleDaemonSave(); } };
       hydrating = Promise.resolve()
         .then(() => rpcBridge.call('load-vault', {}))
@@ -173,7 +189,7 @@
                 merged.set(k, arr); changed = true; changedKeys.add(k);
               } else if (!initKeys.has(k)) {
                 const pre = curArr.length < 26 ? arr.slice(curArr.length - 26) : [];
-                if (pre.length) { curArr.unshift(...pre); changed = true; changedKeys.add(k); pendSave = true; dirtySave = true; }
+                if (pre.length) { curArr.unshift(...pre); changed = true; changedKeys.add(k); dirtyT.set(k, ++mutSeq); pendSave = true; }
                 merged.set(k, curArr);
               }
             }
@@ -204,46 +220,57 @@
       const lastAsst = [...cleanMsgs].reverse().find((m) => m.role === 'assistant' && m.modelLabel);
       const model = lastAsst ? String(lastAsst.modelLabel).split(' · ')[0].trim() : '';
       const id = `hist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-      archives.unshift({ id, title: deriveThreadTitle(cleanMsgs), model, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 16000)) });
+      archives.unshift({ id, title: deriveThreadTitle(cleanMsgs), model, updatedAt: Date.now(), messages: cleanMsgs.map((m) => sanitizeMsgForStore(m, 32768)) });
+      dirtyA.set(id, ++mutSeq);
       if (archives.length > MAX_HISTORY_ARCHIVES) archives.length = MAX_HISTORY_ARCHIVES;
       return id;
     };
 
+    // F-P2-9: an untouched thread just loaded from history is already archived; do not archive it again.
+    // Appends/retries change the tail; every other client-side mutation ends in save(), which clears loadedArr.
+    const sameAsLoaded = (m) => loadedArr && m === loadedArr && m[m.length - 1] === loadedTail && archives.some((a) => a.id === loadedId);
+    const dropT = (k) => { clearedKeys.add(k); dirtyT.delete(k); delThreads.set(k, ++mutSeq); memThreads.delete(k); };
+    const putT = (k, arr) => {
+      clearedKeys.delete(k); delThreads.delete(k); memThreads.delete(k); memThreads.set(k, arr); dirtyT.set(k, ++mutSeq);
+      while (memThreads.size > MAX_SAVED_THREADS) { const o = memThreads.keys().next().value; memThreads.delete(o); dirtyT.delete(o); }
+    };
+
     return {
       load: (k) => memThreads.get(normKey(k)) || [],
-      save(threadKey, messages) {
-        const key = normKey(threadKey), next = Array.isArray(messages) ? messages : [];
-        if (!next.length && !(memThreads.get(key)?.length)) return;
-        if (!next.length) { clearedKeys.add(key); delThreads.set(key, ++mutSeq); memThreads.delete(key); }
-        else { clearedKeys.delete(key); delThreads.delete(key); memThreads.delete(key); memThreads.set(key, next); }
-        while (memThreads.size > MAX_SAVED_THREADS) memThreads.delete(memThreads.keys().next().value);
+      save(tk, msgs) {
+        const key = normKey(tk), next = Array.isArray(msgs) ? msgs : [];
+        if (!next.length && !memThreads.has(key)) return;
+        if (next === loadedArr) loadedArr = null;
+        if (!next.length) dropT(key);
+        else putT(key, next);
         persist();
       },
-      clear(threadKey) { const key = normKey(threadKey); clearedKeys.add(key); delThreads.set(key, ++mutSeq); memThreads.delete(key); persist(); },
-      archiveAndNew(threadKey, currentMessages) {
-        const key = normKey(threadKey), snap = Array.isArray(currentMessages) ? currentMessages.slice() : [], archivedId = pushArchiveSnapshot(snap);
-        clearedKeys.add(key); delThreads.set(key, ++mutSeq); memThreads.delete(key); persist();
+      clear(tk) { dropT(normKey(tk)); persist(); },
+      archiveAndNew(tk, cur) {
+        const snap = Array.isArray(cur) ? cur.slice() : [], archivedId = sameAsLoaded(cur) ? '' : pushArchiveSnapshot(snap);
+        dropT(normKey(tk)); persist();
         return { archivedId, restoredMessages: snap };
       },
       listHistory: () => archives.map((a) => ({ id: a.id, title: a.title, model: a.model || '', count: a.messages.length, updatedAt: a.updatedAt })),
-      loadHistory(archiveId, threadKey, currentMessages) {
-        const found = archives.find((a) => a.id === archiveId);
+      loadHistory(aid, tk, cur) {
+        const found = archives.find((a) => a.id === aid);
         if (!found) return null;
-        const key = normKey(threadKey);
-        if (Array.isArray(currentMessages) && currentMessages.length) pushArchiveSnapshot(currentMessages);
+        const key = normKey(tk);
+        if (Array.isArray(cur) && cur.length && !sameAsLoaded(cur)) pushArchiveSnapshot(cur);
         const cloned = found.messages.map((m) => ({ ...m }));
-        clearedKeys.delete(key); delThreads.delete(key); initKeys.add(key); memThreads.set(key, cloned); persist();
+        loadedArr = cloned; loadedTail = cloned[cloned.length - 1]; loadedId = found.id;
+        initKeys.add(key); putT(key, cloned); persist();
         return cloned;
       },
-      deleteHistory(archiveId) { const aid = String(archiveId || ''); if (aid) { localDelArch.add(aid); delArch.set(aid, ++mutSeq); } archives = archives.filter((a) => a.id !== archiveId); persist(); return this.listHistory(); },
-      clearAllHistory() { clrArch = true; clrArchSeq = ++mutSeq; delArch.clear(); archives = []; persist(); return []; },
+      deleteHistory(id) { const aid = String(id || ''); if (aid) { dirtyA.delete(aid); localDelArch.add(aid); delArch.set(aid, ++mutSeq); } archives = archives.filter((a) => a.id !== id); persist(); return this.listHistory(); },
+      clearAllHistory() { clrArch = true; clrArchSeq = ++mutSeq; dirtyA.clear(); delArch.clear(); archives = []; persist(); return []; },
       hydrateFromDaemon,
       flushDaemonSave,
       dispose(opts) {
         if (opts?.flush) flushDaemonSave();
         disposed = true;
         if (daemonSaveTimer) { clearTimeout(daemonSaveTimer); daemonSaveTimer = 0; }
-        if (hasUnload) { win.removeEventListener?.('pagehide', onUnload); win.removeEventListener?.('beforeunload', onUnload); }
+        if (hasUnload) { win.removeEventListener?.('pagehide', onUnload); win.removeEventListener?.('beforeunload', onUnload); vDoc?.removeEventListener?.('visibilitychange', onVisHide); }
       },
     };
   }
@@ -555,7 +582,7 @@
         const id = seq++, timeoutMs = opts.timeoutMs || (action === 'chat-stream' ? 1500000 : 30000), item = { resolve: resolvePromise, timer: 0, arm: null };
         let raw;
         try { raw = JSON.stringify({ id, action, payload }); } catch (err) { return resolvePromise({ ok: false, error: String(err?.message || err) }); }
-        if (raw.length > 1350000 && new TextEncoder().encode(raw).length > 4150000) {
+        if (raw.length > 1350000 && utf8Len(raw) > 4150000) {
           return resolvePromise({ ok: false, error: 'Payload exceeds 4 MB RPC limit (reduce images or run /compact)' });
         }
         item.arm = () => { if (item.timer) clearTimeout(item.timer); item.timer = setTimeout(() => { pending.delete(id); streamHandlers.delete(id); resolvePromise({ ok: false, error: 'RPC request timed out' }); }, timeoutMs); };
@@ -634,9 +661,9 @@
         const th = resolveThreadForStart(ev);
         const msgs = th.msgs, tag = getCopy?.()?.dispatchedTag || 'Task';
         msgs.push({ role: 'user', content: ev.promptPreview || `[Dispatched] ${ev.title || ''}` });
-        const msg = { role: 'assistant', dispatchTaskId: ev.taskId, modelLabel: `${ev.modelLabel || 'Worker'} · ${tag}`, effort: ev.effort || 'high', content: '', reasoning: '', toolEvents: [], streaming: true };
+        const msg = { role: 'assistant', fromTask: true, dispatchTaskId: ev.taskId, modelLabel: `${ev.modelLabel || 'Worker'} · ${tag}`, effort: ev.effort || 'high', content: '', reasoning: '', toolEvents: [], streaming: true };
         msgs.push(msg);
-        const entry = { msg, key: th.key, msgs, lastSavedAt: Date.now() };
+        const entry = { msg, key: th.key, msgs };
         activeMap.set(ev.taskId, entry);
         saveVault?.(entry.key, entry.msgs);
         if (th.isCurrent) {
@@ -672,10 +699,7 @@
         activeMap.delete(ev.taskId);
         saveVault?.(entry.key, entry.msgs);
         if (visible) { patchOne(targetMsg); onStatusChange?.('done', targetMsg); }
-      } else {
-        if (!visible && Date.now() - entry.lastSavedAt > 1800) { entry.lastSavedAt = Date.now(); saveVault?.(entry.key, entry.msgs); }
-        if (visible) { patchOne(targetMsg); onStatusChange?.('chunk', targetMsg); }
-      }
+      } else if (visible) { patchOne(targetMsg); onStatusChange?.('chunk', targetMsg); }
     };
     fn.getLiveThreadMsgs = (k) => {
       for (const v of activeMap.values()) if (v.key === k) return v.msgs;
@@ -684,40 +708,16 @@
     return fn;
   }
 
-  function findHostComposerFooter(doc) {
-    const sideSel = '[data-testid="side-question-panel"],[data-side-panel-focus-scope="true"],[data-testid="subagent-tab-conversation"],[data-testid="ag-prism-dock-host"],[data-ag-prism-cm-owned="1"]';
-    for (const s of ['.agy-composer-footer', '[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]', '[data-testid="input-box-bottom-toolbar"]', '.surface-composer-card']) {
-      const list = doc.querySelectorAll?.(s) || (doc.querySelector ? [doc.querySelector(s)].filter(Boolean) : []);
-      for (const f of list) {
-        if (!f || f.hidden === true || f.style?.display === 'none') continue;
-        if (!f.closest?.(sideSel)) return f;
-      }
-    }
-    return null;
-  }
-
-  function renderPinnedSkillChips(doc, wrap, pinnedSkills, mk, onUnpin) {
-    const pSig = pinnedSkills.join('\x1f');
-    if (wrap.__sig === pSig) return;
-    wrap.__sig = pSig; wrap.replaceChildren();
-    for (const sName of pinnedSkills) {
-      const c = mk(doc, 'button', 'ag-cm-chip', `/${sName} ×`);
-      c.type = 'button'; c.setAttribute('data-on', '1');
-      c.addEventListener('click', () => onUnpin(sName));
-      wrap.appendChild(c);
-    }
-  }
-
   const extrasApi = {
     createRpcBridge, createSessionVault, applyWireChunkToMsg, createDispatchedTaskTracker,
     measurePrismDockReserve, attachDrawerResizeAndDock, detectComposerTrigger,
     replaceComposerTrigger, autoResizeTextarea, createPopoverKeyNav, isOwnedMutationOnly,
-    mountComposerPopoverMenu, findHostComposerFooter, renderPinnedSkillChips,
+    mountComposerPopoverMenu,
   };
 
   G.__agPrismCustomModelsComposerExtras = extrasApi;
   if (typeof require === 'function') {
-    try { Object.assign(extrasApi, require('./custom-models-ux-pro.js')); } catch {}
+    for (const m of ['./custom-models-ui-kit.js', './custom-models-ux-pro.js']) try { Object.assign(extrasApi, require(m)); } catch {}
   }
   if (typeof module === 'object' && module.exports) module.exports = extrasApi;
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);

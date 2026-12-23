@@ -7,6 +7,7 @@
 
   const TOOLBAR_SEL = '[data-testid="cascade-system-message-toolbar"]';
   const TURN_SCOPE_SEL = '[data-testid="conversation-turn"], [data-turn-index], [data-ag-cf-turn="1"], [data-message-id]';
+  const TURN_MSG_SEL = '[data-testid="user-message-bubble"], [data-testid="user-message"], [data-testid="planner-response-text"], [data-testid="agent-response"], [data-testid="assistant-message"]';
   const PORTAL_ID = 'ag-prism-overlay-portal';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const NO_TR = [['translate', 'no'], ['data-no-translate', 'true'], ['data-ag-localization-skip', 'true'], ['data-agy-no-translate', 'true'], ['data-antigravity-zh-skip', '1'], ['data-ag-no-i18n', '1'], ['data-agi18n-ignore', 'true'], ['data-ag-owned', '1']];
@@ -78,9 +79,11 @@
     const turnEl = toolbarEl?.closest?.(TURN_SCOPE_SEL) || toolbarEl?.parentElement;
     const turns = [];
     let currentIdx = -1;
-    const nodes = scope?.querySelectorAll?.('[data-testid="user-message-bubble"], [data-testid="user-message"], [data-testid="planner-response-text"], [data-testid="agent-response"], [data-testid="assistant-message"]') || [];
+    const nodes = scope?.querySelectorAll?.(TURN_MSG_SEL) || [];
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i], tid = String(n.getAttribute?.('data-testid') || '');
+      // 2.43+ nests planner-response-text inside agent-response: keep only the innermost message node.
+      if (n.querySelector?.(TURN_MSG_SEL)) continue;
       const text = String(n.textContent || '').trim();
       if (!text) continue;
       const role = tid.includes('user') ? 'user' : 'assistant';
@@ -104,7 +107,7 @@
     const getLang = isFn(opts.getLang) ? opts.getLang : () => (i18n?.resolveLang ? i18n.resolveLang(doc, win, opts.config) : 'en');
     const tr = (k, v) => (i18n?.t ? i18n.t(getLang(), k, v) : k);
     const onToast = isFn(opts.onToast) ? opts.onToast : () => {};
-    const triggerBtw = isFn(opts.triggerBtw) ? opts.triggerBtw : (txt) => win?.__agPrismContextMenu?.triggerBtw?.(txt);
+    const triggerBtw = isFn(opts.triggerBtw) ? opts.triggerBtw : (txt, el) => win?.__agPrismContextMenu?.triggerBtw?.(txt, el);
 
     let dead = false, observer = null, busUnsub = null, syncTimer = 0, syncRaf = 0;
     let pendingHiddenSync = false, fullScanPending = false, visBound = false;
@@ -183,7 +186,7 @@
         try { await win?.navigator?.clipboard?.writeText?.(md); onToast(tr('exportedMdToast'), 'ok'); }
         catch { onToast(tr('copyFailedToast'), 'warn'); }
       });
-      addRow('btwTurn', 'btw', tr('btwTurn'), () => { triggerBtw(curTurn?.text?.slice(0, 1200) || ''); });
+      addRow('btwTurn', 'btw', tr('btwTurn'), () => { triggerBtw(curTurn?.text?.slice(0, 1200) || '', toolbarEl); });
 
       const ar = triggerBtn.getBoundingClientRect?.() || { left: 120, top: 400, right: 146, bottom: 426 };
       portal.appendChild(menu);

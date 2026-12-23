@@ -492,7 +492,33 @@
     return { drawerEl, dockCtl, scrollFab, undoBanner, toastCtl, wsBtnEl, agyChipEl, dockBtnEl, histBtnEl, drawerBodyEl, popoverEl, ctxChipEl, skillBtnEl, pinnedSkillsWrap, quoteChipEl, tokBadgeEl, imgBarEl, drawerTaEl, modelPillBtn, effortPillBtn, modePillBtn, drawerSendBtn };
   }
 
+  function findHostComposerFooter(doc) {
+    const sideSel = '[data-testid="side-question-panel"],[data-side-panel-focus-scope="true"],[data-testid="subagent-tab-conversation"],[data-testid="ag-prism-dock-host"],[data-ag-prism-cm-owned="1"]';
+    for (const s of ['.agy-composer-footer', '[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]', '[data-testid="input-box-bottom-toolbar"]', '.surface-composer-card']) {
+      const list = doc.querySelectorAll?.(s) || (doc.querySelector ? [doc.querySelector(s)].filter(Boolean) : []);
+      for (const f of list) {
+        if (!f || f.hidden === true || f.style?.display === 'none') continue;
+        if (!f.closest?.(sideSel)) return f;
+      }
+    }
+    return null;
+  }
+
+  function renderPinnedSkillChips(doc, wrap, pinnedSkills, mk, onUnpin) {
+    const pSig = pinnedSkills.join('\x1f');
+    if (wrap.__sig === pSig) return;
+    wrap.__sig = pSig; wrap.replaceChildren();
+    for (const sName of pinnedSkills) {
+      const c = mk(doc, 'button', 'ag-cm-chip', `/${sName} ×`);
+      c.type = 'button'; c.setAttribute('data-on', '1');
+      c.addEventListener('click', () => onUnpin(sName));
+      wrap.appendChild(c);
+    }
+  }
+
   const kit = {
+    findHostComposerFooter,
+    renderPinnedSkillChips,
     EXTRA_CLIENT_CSS,
     createBrandSvg,
     createUiIcon,

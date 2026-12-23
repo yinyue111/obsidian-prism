@@ -69,26 +69,60 @@ export function isContextOverflowError(err) {
 }
 
 const _foldCache = new WeakMap();
+const READ_FILE_HEADER_RE = /^File:\s+([^\n]+?)\s+\((lines\s+\d+-\d+\s+of\s+\d+)\)\n/;
 
-// Tier 1: Cache-aligned folding of older bulky tool outputs & historical images (0 mutation of caller objects)
+// Tier 1: Cache-aligned folding of older bulky tool outputs, duplicate read dedup & historical images (0 mutation of caller objects)
 export function buildFoldedTurnMessages(workingMessages, opts = {}) {
   const keepVerbatimTail = Number(opts?.keepVerbatimTail) || 6;
   let lastImgIdx = -1;
   let totalChars = 0;
+  const seenReadsByKey = new Map();
+  const dupReadInfo = new Map();
   for (let i = workingMessages.length - 1; i >= 0; i -= 1) {
-    totalChars += String(workingMessages[i]?.content || '').length;
-    if (lastImgIdx < 0 && workingMessages[i]?.role === 'user' && Array.isArray(workingMessages[i].images) && workingMessages[i].images.length > 0) {
+    const m = workingMessages[i];
+    const raw = String(m?.content || '');
+    totalChars += raw.length;
+    if (lastImgIdx < 0 && m?.role === 'user' && Array.isArray(m.images) && m.images.length > 0) {
       lastImgIdx = i;
     }
+    if (m?.role === 'tool' && raw.length > 400) {
+      const hdr = READ_FILE_HEADER_RE.exec(raw);
+      if (hdr) {
+        const key = `${hdr[1]}|${hdr[2]}`;
+        let seen = seenReadsByKey.get(key);
+        if (!seen) { seen = new Set(); seenReadsByKey.set(key, seen); }
+        if (seen.has(raw)) {
+          dupReadInfo.set(i, { relPath: hdr[1], range: hdr[2], rawLen: raw.length });
+        } else {
+          seen.add(raw);
+        }
+      }
+    }
   }
-  const minChars = Number(opts?.minTotalChars) || 0;
+  const hasExplicitMin = opts?.minTotalChars !== undefined && opts?.minTotalChars !== null;
+  let minChars = hasExplicitMin ? Number(opts.minTotalChars) || 0 : 0;
+  const winTok = Number(opts?.windowTokens) || (opts?.entry ? resolveModelContextWindow(opts.entry).windowTokens : 0);
+  if (winTok > 0 && (!hasExplicitMin || minChars > 0)) {
+    const winCap = Math.max(48000, Math.round(winTok * 0.6));
+    minChars = minChars > 0 ? Math.min(minChars, winCap) : winCap;
+  }
   const canFoldTools = workingMessages.length > keepVerbatimTail + 1 && (minChars <= 0 || totalChars >= minChars);
-  if (!canFoldTools && lastImgIdx <= 0) return workingMessages;
+  // Live loop turns (cacheStablePrefix) only dedup inside the folded region so a later identical read
+  // never rewrites an already-cached verbatim prefix; one-shot callers dedup everywhere.
+  const cacheStable = opts?.cacheStablePrefix === true;
+  if (!canFoldTools && lastImgIdx <= 0 && (dupReadInfo.size === 0 || cacheStable)) return workingMessages;
   const rawCut = workingMessages.length - keepVerbatimTail;
   const cutoff = canFoldTools ? (rawCut <= 2 ? rawCut : Math.max(2, Math.floor(rawCut / 4) * 4)) : 0;
   return workingMessages.map((msg, idx) => {
     if (msg?.role === 'user' && Array.isArray(msg.images) && msg.images.length > 0 && idx < lastImgIdx) {
       return { ...msg, images: undefined, content: msg.content || '[Attached image]' };
+    }
+    const dup = dupReadInfo.get(idx);
+    if (dup && (!cacheStable || (canFoldTools && idx < cutoff))) {
+      return {
+        ...msg,
+        content: `[Duplicate earlier read of ${dup.relPath} (${dup.range}, ${dup.rawLen} chars) omitted — identical content appears verbatim in a later step]`,
+      };
     }
     if (!canFoldTools || idx === 0 || idx >= cutoff || msg?.role !== 'tool') return msg;
     const raw = String(msg.content || '');
@@ -276,11 +310,12 @@ export async function compactConversationHistory({
   dnsLookup,
   skipDnsLookup,
 } = {}) {
+  const winSpec = resolveModelContextWindow(entry);
   const folded = buildFoldedTurnMessages(messages, {
     minTotalChars: aggressive ? 0 : 120000,
     keepVerbatimTail: aggressive ? 4 : 8,
+    windowTokens: winSpec.windowTokens,
   });
-  const winSpec = resolveModelContextWindow(entry);
   const sysTokens = estimateTextTokens(systemPrompt);
   const beforeTokens = sysTokens + folded.reduce((n, m) => n + estimateMessageTokens(m), 0);
 

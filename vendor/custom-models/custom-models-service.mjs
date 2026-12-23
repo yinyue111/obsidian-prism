@@ -55,10 +55,7 @@ const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 
 export function resolveCustomModelsConfigPath(customPath = null) {
   if (typeof customPath === 'string' && customPath.trim()) return path.resolve(customPath.trim());
-  const envPath =
-    typeof process.env.PRISM_CUSTOM_MODELS_CONFIG_PATH === 'string'
-      ? process.env.PRISM_CUSTOM_MODELS_CONFIG_PATH.trim()
-      : '';
+  const envPath = typeof process.env.PRISM_CUSTOM_MODELS_CONFIG_PATH === 'string' ? process.env.PRISM_CUSTOM_MODELS_CONFIG_PATH.trim() : '';
   if (envPath) return path.resolve(envPath);
   return path.join(os.homedir(), '.gemini', 'config', 'obsidian-prism-custom-models.json');
 }
@@ -100,13 +97,9 @@ export class CustomModelsService {
     this._disposed = false;
   }
 
-  setLiveUiBroadcaster(fn) {
-    this._liveBroadcaster = typeof fn === 'function' ? fn : null;
-  }
+  setLiveUiBroadcaster(fn) { this._liveBroadcaster = typeof fn === 'function' ? fn : null; }
 
-  get configPath() {
-    return this._configPath;
-  }
+  get configPath() { return this._configPath; }
 
   _loadStoreSync() {
     if (this._store) return this._store;
@@ -366,9 +359,7 @@ export class CustomModelsService {
     return { ...this.getPublicState(), savedModel: toPublicModelEntry(norm) };
   }
 
-  deleteModel(input = {}) {
-    return this.deleteProviderModel(input);
-  }
+  deleteModel(input = {}) { return this.deleteProviderModel(input); }
 
   toggleModel(input = {}) {
     const flat = flattenProvidersToRuntimeModels(this._loadStoreSync().providers);
@@ -532,9 +523,7 @@ export class CustomModelsService {
     return { ok: true, approvalId, approved };
   }
 
-  undoFileEdit(input = {}) {
-    return this._undoManager.undo(input.undoId);
-  }
+  undoFileEdit(input = {}) { return this._undoManager.undo(input.undoId); }
 
   undoBatchEdits(input = {}) {
     const ids = Array.isArray(input.undoIds) ? [...input.undoIds].reverse() : [];
@@ -565,13 +554,9 @@ export class CustomModelsService {
     );
   }
 
-  async dispatchCodingTask(input = {}) {
-    return await executeServiceDispatchTask(this, input);
-  }
+  async dispatchCodingTask(input = {}) { return await executeServiceDispatchTask(this, input); }
 
-  async dispatchParallelTasks(input = {}) {
-    return await executeServiceParallelTasks(this, input);
-  }
+  async dispatchParallelTasks(input = {}) { return await executeServiceParallelTasks(this, input); }
 
   _waitForToolApproval(approvalId, signal) {
     return new Promise((resolve) => {
@@ -785,10 +770,7 @@ export class CustomModelsService {
     }
   }
 
-  async dispose() {
-    this._disposed = true;
-    this.cancelAllStreams();
-  }
+  async dispose() { this._disposed = true; this.cancelAllStreams(); }
 }
 
 export function createCustomModelsService(opts = {}) {

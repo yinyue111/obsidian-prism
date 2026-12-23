@@ -38,6 +38,8 @@
       effLabels: { off: '思考: 关', low: '思考: 低', medium: '思考: 中', high: '思考: 高', xhigh: '思考: 极高', max: '思考: Max' },
       effDescs: { off: '不开启推理预算，极速直出', low: '轻量推理 (~2K tokens)', medium: '均衡思考 (~8K tokens)', high: '深度推理 (~16K · 推荐)', xhigh: '高阶思考 (~32K / xhigh)', max: '满血思考 (~32K+ / max)' },
       relayPrefix: '请根据以下方案修改当前项目代码并完成验证：\n\n',
+      maxSkills: '最多同时置顶 3 个 Skill', maxImgs: '单条消息最多附带 4 张图片', insertedMain: '已填入主会话输入框', rewound: '已回退该轮及后续消息', turnDeleted: '已删除该轮对话',
+      taskBusy: '派单任务进行中，请稍候',
     },
     en: {
       secTitle: 'Custom Models', manage: 'Settings', addPrompt: '+ Add Provider & Models...', modelFilterPh: 'Filter models...',
@@ -55,6 +57,8 @@
       effLabels: { off: 'Think: Off', low: 'Think: Low', medium: 'Think: Med', high: 'Think: High', xhigh: 'Think: XHigh', max: 'Think: Max' },
       effDescs: { off: 'Fast direct response', low: 'Light (~2K)', medium: 'Balanced (~8K)', high: 'Deep (~16K)', xhigh: 'Extra high (~32K)', max: 'Max effort (~32K+ / max)' },
       relayPrefix: 'Please apply and verify the following changes in the workspace:\n\n',
+      maxSkills: 'Max 3 pinned skills', maxImgs: 'Max 4 images per message', insertedMain: 'Inserted into main composer', rewound: 'Rewound from edited turn', turnDeleted: 'Turn deleted',
+      taskBusy: 'Dispatched task still running',
     },
   };
 
@@ -312,10 +316,10 @@
     const s = card.__slots, isZh = Boolean(copy?.secTitle?.includes('第三方'));
     const effTag = msg.effort ? ` · ${copy.effLabels[msg.effort] || msg.effort}` : '';
     const stopTag = msg.stopped ? ` · ${isZh ? '已停止' : 'Stopped'}` : '';
-    const fmtTok = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+    const fmtTok = (n) => (Number.isFinite(n) ? (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : '?');
     const u = msg.usage;
     const uStr = u && (u.inputTokens || u.outputTokens)
-      ? `${fmtTok(u.inputTokens || 0)}↑${u.cachedTokens ? `(${fmtTok(u.cachedTokens)}⚡)` : ''}/${fmtTok(u.outputTokens || 0)}↓`
+      ? `${fmtTok(u.inputTokens || 0)}↑${u.cachedTokens ? `(${fmtTok(u.cachedTokens)}⚡)` : ''}/${fmtTok(u.outputTokens)}${u.partialOutputTokens ? '+?' : ''}↓`
       : '';
     const latStr = msg.latencyMs ? (bridgeApi.ui.formatLatency ? bridgeApi.ui.formatLatency(msg.latencyMs) : `${msg.latencyMs}ms`) : '';
     const rightMeta = [uStr, latStr].filter(Boolean).join(' · ');
@@ -391,7 +395,7 @@
         s.contentBox.appendChild(mk(doc, 'div', 'ag-cm-stopped', isZh ? '⏹ 已停止生成' : '⏹ Generation stopped'));
       }
     } else if (msg.error && typeof bridgeApi.ui.renderErrorCard === 'function') {
-      const errSig = `__ERR__:${msg.errorText || msg.content || ''}:${msg.effort || ''}`;
+      const errSig = `__ERR__:${msg.errorText || msg.content || ''}:${msg.effort || ''}:${msg.fromTask ? 1 : 0}`;
       if (s.contentBox.__raw !== errSig) {
         s.contentBox.__raw = errSig;
         bridgeApi.ui.renderErrorCard(doc, s.contentBox, msg, copy, callbacks);
@@ -401,14 +405,14 @@
       renderFormattedContent(doc, s.contentBox, msg.content || '', copy, callbacks.onInsertCode);
     }
 
-    const relaySig = msg.streaming ? 'S' : `${msg.error ? 'E' : 'O'}:${msg.stopped ? 1 : 0}:${(msg.content || '').length}`;
+    const relaySig = msg.streaming ? 'S' : `${msg.error ? 'E' : 'O'}:${msg.stopped ? 1 : 0}:${msg.fromTask ? 1 : 0}:${(msg.content || '').length}`;
     if (s.relaySlot.__sig !== relaySig) {
       s.relaySlot.__sig = relaySig;
       s.relaySlot.replaceChildren();
       if (!msg.streaming && (msg.content || msg.error || msg.stopped)) {
         const relayBar = mk(doc, 'div', 'ag-cm-relay-bar');
         if (msg.error) relayBar.setAttribute('data-vis', '1');
-        if (msg.error && !bridgeApi.ui.renderErrorCard && typeof callbacks.onRetry === 'function') {
+        if (msg.error && !msg.fromTask && !bridgeApi.ui.renderErrorCard && typeof callbacks.onRetry === 'function') {
           const retryBtn = mk(doc, 'button', 'ag-cm-icon-btn', copy.retryBtn || 'Retry');
           retryBtn.type = 'button'; retryBtn.addEventListener('click', () => callbacks.onRetry(msg));
           relayBar.appendChild(retryBtn);

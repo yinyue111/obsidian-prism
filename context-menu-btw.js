@@ -89,7 +89,7 @@ const gCid = (el) => {
   const ac = String(ga(a, 'data-cascade-id') || a?.dataset?.cascadeId || '').trim(); if (ac) return ac;
   const m = String((env.loc || win?.location || G.location)?.pathname || '').match(/\/c\/([^/?#]+)/);
   if (m?.[1]) return safe(() => decodeURIComponent(m[1])) || m[1];
-  const row = qs('[data-testid="conversation-row-sidebar"][data-selected="true"]') || qs('[data-cascade-id]');
+  const row = qs('[data-testid="conversation-row-sidebar"][data-selected="true"]');
   return String(ga(row, 'data-cascade-id') || row?.dataset?.cascadeId || '').trim();
 };
 const ddMod = () => mod('__agPrismComposerDraftsDom', 'draftDom'), edTxt = (ed) => String(isFld(ed) ? (ed.value ?? '') : (ed.textContent ?? '')).replace(/\u200B/g, '').trim();

@@ -18,12 +18,16 @@
     '.ag-cm-compact-card{padding:7px 11px;border-radius:9px;border:1px dashed rgba(102,157,246,.4);background:rgba(102,157,246,.07);font-size:11.5px;color:var(--muted-foreground,#94A3B8)}.ag-cm-compact-card>summary{cursor:pointer;font-weight:600;color:var(--primary,#669DF6);user-select:none}.ag-cm-compact-body{margin-top:7px;padding-top:7px;border-top:1px solid rgba(148,163,184,.16);color:var(--foreground,#F2F2F5)}html[data-ag-cs-theme="light"] .ag-cm-compact-body{color:#0F172A}.ag-cm-tok-badge[data-warn="1"]{color:#F59E0B;background:rgba(245,158,11,.14)}',
   ].join('');
 
+  const ap = (p, ...cs) => { for (const c of cs) if (c) p.appendChild(c); return p; };
+  const sa = (e, k, v) => e?.setAttribute?.(k, v);
+  const on = (e, t, f) => e?.addEventListener?.(t, f);
+
   function getMk(doc) {
     return G.__agPrismCustomModelsContextBridge?.ui?.mk || ((d, t, c, tx) => {
       const e = d.createElement(t);
       if (c) e.className = c;
       if (tx !== undefined && tx !== null) e.textContent = String(tx);
-      e.setAttribute?.('data-ag-prism-cm-owned', '1');
+      sa(e, 'data-ag-prism-cm-owned', '1');
       return e;
     });
   }
@@ -75,18 +79,15 @@
     const st = mk(doc, 'span', 'ag-cm-tool-st');
     const dur = formatLatency(ev?.durationMs);
     if (ev?.status === 'running') {
-      st.appendChild(mk(doc, 'span', 'ag-cm-tool-spin'));
-      st.appendChild(mk(doc, 'span', '', isZh ? '执行中' : 'Running'));
+      ap(st, mk(doc, 'span', 'ag-cm-tool-spin'), mk(doc, 'span', '', isZh ? '执行中' : 'Running'));
     } else if (ev?.status === 'error' || ev?.status === 'rejected') {
-      st.setAttribute('data-k', 'err');
+      sa(st, 'data-k', 'err');
       st.textContent = `✕ ${ev?.error ? String(ev.error).slice(0, 22) : (isZh ? '失败' : 'Error')}`;
     } else {
-      st.setAttribute('data-k', 'ok');
+      sa(st, 'data-k', 'ok');
       st.textContent = dur ? `✓ ${dur}` : '✓';
     }
-    row.appendChild(lbl);
-    row.appendChild(st);
-    return row;
+    return ap(row, lbl, st);
   }
 
   function isSafeHref(raw) {
@@ -103,27 +104,25 @@
     let last = 0, m;
     const addTxt = (s) => {
       if (!s) return;
-      parent.appendChild(typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : mk(doc, 'span', '', s));
+      ap(parent, typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : mk(doc, 'span', '', s));
+    };
+    const mkA = (href, txt) => {
+      const a = mk(doc, 'a', 'ag-cm-md-a', txt);
+      sa(a, 'href', href); sa(a, 'target', '_blank'); sa(a, 'rel', 'noopener noreferrer');
+      return a;
     };
     while ((m = INLINE_MD_RE.exec(src)) !== null) {
       if (m.index > last) addTxt(src.slice(last, m.index));
       const tok = m[0];
-      if (tok[0] === '`') parent.appendChild(mk(doc, 'code', 'ag-cm-md-code', tok.slice(1, -1)));
-      else if (tok.startsWith('**')) parent.appendChild(mk(doc, 'strong', 'ag-cm-md-b', tok.slice(2, -2)));
-      else if (tok.startsWith('~~')) parent.appendChild(mk(doc, 'del', 'ag-cm-md-del', tok.slice(2, -2)));
-      else if (tok[0] === '*') parent.appendChild(mk(doc, 'em', 'ag-cm-md-em', tok.slice(1, -1)));
-      else if (m[2] && m[3] && isSafeHref(m[3])) {
-        const a = mk(doc, 'a', 'ag-cm-md-a', m[2]);
-        a.setAttribute('href', m[3]); a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer');
-        parent.appendChild(a);
-      } else if (/^https?:\/\//i.test(tok)) {
+      if (tok[0] === '`') ap(parent, mk(doc, 'code', 'ag-cm-md-code', tok.slice(1, -1)));
+      else if (tok.startsWith('**')) ap(parent, mk(doc, 'strong', 'ag-cm-md-b', tok.slice(2, -2)));
+      else if (tok.startsWith('~~')) ap(parent, mk(doc, 'del', 'ag-cm-md-del', tok.slice(2, -2)));
+      else if (tok[0] === '*') ap(parent, mk(doc, 'em', 'ag-cm-md-em', tok.slice(1, -1)));
+      else if (m[2] && m[3] && isSafeHref(m[3])) ap(parent, mkA(m[3], m[2]));
+      else if (/^https?:\/\//i.test(tok)) {
         const clean = tok.replace(/[.,;:!?]+$/, ''), trail = tok.slice(clean.length);
-        if (isSafeHref(clean)) {
-          const a = mk(doc, 'a', 'ag-cm-md-a', clean);
-          a.setAttribute('href', clean); a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer');
-          parent.appendChild(a);
-          if (trail) addTxt(trail);
-        } else addTxt(tok);
+        if (isSafeHref(clean)) { ap(parent, mkA(clean, clean)); if (trail) addTxt(trail); }
+        else addTxt(tok);
       } else addTxt(tok);
       last = INLINE_MD_RE.lastIndex;
     }
@@ -150,8 +149,8 @@
     if (tm) {
       const checked = tm[1].toLowerCase() === 'x';
       const chk = mk(doc, 'span', 'ag-cm-md-chk', checked ? '✓' : '');
-      chk.setAttribute('data-on', checked ? '1' : '0');
-      li.appendChild(chk);
+      sa(chk, 'data-on', checked ? '1' : '0');
+      ap(li, chk);
       appendInlineMd(doc, li, tm[2], mk);
     } else {
       appendInlineMd(doc, li, bodyTxt, mk);
@@ -161,7 +160,7 @@
   function renderMarkdownSegment(doc, container, rawSegment, mk) {
     const text = String(rawSegment || '').replace(/\r\n/g, '\n');
     if (!text.trim()) {
-      if (text) container.appendChild(mk(doc, 'div', 'ag-cm-text', text));
+      if (text) ap(container, mk(doc, 'div', 'ag-cm-text', text));
       return;
     }
     const lines = text.split('\n');
@@ -170,10 +169,10 @@
       if (!paraLines.length) return;
       const p = mk(doc, 'p', 'ag-cm-md-p');
       for (let i = 0; i < paraLines.length; i++) {
-        if (i > 0) p.appendChild(mk(doc, 'br', ''));
+        if (i > 0) ap(p, mk(doc, 'br', ''));
         appendInlineMd(doc, p, paraLines[i], mk);
       }
-      container.appendChild(p);
+      ap(container, p);
       paraLines = [];
     };
     const flushList = () => { listEl = null; listKind = ''; lastTopLi = null; subListEl = null; subListKind = ''; };
@@ -197,9 +196,9 @@
         headers.forEach((hTxt, ci) => {
           const th = mk(doc, 'th', '');
           if (aligns[ci] && aligns[ci] !== 'left') th.style.textAlign = aligns[ci];
-          appendInlineMd(doc, th, hTxt, mk); trH.appendChild(th);
+          appendInlineMd(doc, th, hTxt, mk); ap(trH, th);
         });
-        thead.appendChild(trH); tbl.appendChild(thead);
+        ap(tbl, ap(thead, trH));
         const tbody = mk(doc, 'tbody', '');
         i += 2;
         while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
@@ -207,26 +206,26 @@
           for (let ci = 0; ci < headers.length; ci++) {
             const td = mk(doc, 'td', '');
             if (aligns[ci] && aligns[ci] !== 'left') td.style.textAlign = aligns[ci];
-            appendInlineMd(doc, td, cells[ci] || '', mk); trB.appendChild(td);
+            appendInlineMd(doc, td, cells[ci] || '', mk); ap(trB, td);
           }
-          tbody.appendChild(trB); i++;
+          ap(tbody, trB); i++;
         }
         i--;
-        tbl.appendChild(tbody); tblWrap.appendChild(tbl); container.appendChild(tblWrap);
+        ap(container, ap(tblWrap, ap(tbl, tbody)));
         continue;
       }
       const hm = line.match(/^(#{1,6})\s+(.+)$/);
       if (hm) {
         flushPara(); flushList();
         const h = mk(doc, 'div', 'ag-cm-md-h');
-        h.setAttribute('data-lv', String(hm[1].length));
+        sa(h, 'data-lv', String(hm[1].length));
         appendInlineMd(doc, h, hm[2], mk);
-        container.appendChild(h);
+        ap(container, h);
         continue;
       }
       if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
         flushPara(); flushList();
-        container.appendChild(mk(doc, 'hr', 'ag-cm-md-hr'));
+        ap(container, mk(doc, 'hr', 'ag-cm-md-hr'));
         continue;
       }
       const lm = LIST_MARKER_RE.exec(line);
@@ -239,23 +238,23 @@
           if (!subListEl || subListKind !== want) {
             subListKind = want;
             subListEl = mk(doc, want, 'ag-cm-md-list ag-cm-md-sublist');
-            if (want === 'ol' && startNum > 1) subListEl.setAttribute('start', String(startNum));
-            lastTopLi.appendChild(subListEl);
+            if (want === 'ol' && startNum > 1) sa(subListEl, 'start', String(startNum));
+            ap(lastTopLi, subListEl);
           }
           const subLi = mk(doc, 'li', '');
           appendListItemContent(doc, subLi, lm[4], mk);
-          subListEl.appendChild(subLi);
+          ap(subListEl, subLi);
         } else {
           subListEl = null; subListKind = '';
           if (listKind !== want || !listEl) {
             listKind = want;
             listEl = mk(doc, want, 'ag-cm-md-list');
-            if (want === 'ol' && startNum > 1) listEl.setAttribute('start', String(startNum));
-            container.appendChild(listEl);
+            if (want === 'ol' && startNum > 1) sa(listEl, 'start', String(startNum));
+            ap(container, listEl);
           }
           const li = mk(doc, 'li', '');
           appendListItemContent(doc, li, lm[4], mk);
-          listEl.appendChild(li);
+          ap(listEl, li);
           lastTopLi = li;
         }
         continue;
@@ -263,7 +262,7 @@
       if (listEl && lastTopLi && /^\s{2,}\S/.test(line)) {
         const contP = mk(doc, 'div', 'ag-cm-md-p');
         appendInlineMd(doc, contP, line.trim(), mk);
-        lastTopLi.appendChild(contP);
+        ap(lastTopLi, contP);
         continue;
       }
       const qm = line.match(/^\s*>\s?(.*)$/);
@@ -271,7 +270,7 @@
         flushPara(); flushList();
         const bq = mk(doc, 'blockquote', 'ag-cm-md-quote');
         appendInlineMd(doc, bq, qm[1], mk);
-        container.appendChild(bq);
+        ap(container, bq);
         continue;
       }
       flushList();
@@ -307,27 +306,26 @@
       const lang = match[1] || 'code', codeBody = match[2] || '';
       const wrap = mk(doc, 'div', 'ag-cm-code-wrap'), hd = mk(doc, 'div', 'ag-cm-code-hd'), btnGrp = mk(doc, 'span', 'ag-cm-hd-right');
       const preEl = mk(doc, 'pre', 'ag-cm-code-pre', codeBody);
-      hd.appendChild(mk(doc, 'span', '', lang));
+      ap(hd, mk(doc, 'span', '', lang));
       const wrapBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', isZh ? '换行' : 'Wrap');
       wrapBtn.type = 'button';
-      wrapBtn.addEventListener?.('click', () => {
+      on(wrapBtn, 'click', () => {
         const next = preEl.getAttribute?.('data-wrap') !== '1';
-        if (next) { preEl.setAttribute?.('data-wrap', '1'); wrapBtn.setAttribute?.('data-on', '1'); }
+        if (next) { sa(preEl, 'data-wrap', '1'); sa(wrapBtn, 'data-on', '1'); }
         else { preEl.removeAttribute?.('data-wrap'); wrapBtn.removeAttribute?.('data-on'); }
       });
-      btnGrp.appendChild(wrapBtn);
+      ap(btnGrp, wrapBtn);
       if (typeof onInsertCode === 'function' && codeBody.trim()) {
         const insBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.insertCode || 'Insert');
-        insBtn.type = 'button'; insBtn.addEventListener?.('click', () => onInsertCode(codeBody));
-        btnGrp.appendChild(insBtn);
+        insBtn.type = 'button'; on(insBtn, 'click', () => onInsertCode(codeBody));
+        ap(btnGrp, insBtn);
       }
       const cpBtn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', copyStrings.copy || 'Copy');
       cpBtn.type = 'button';
-      cpBtn.addEventListener?.('click', () => {
+      on(cpBtn, 'click', () => {
         try { G.navigator?.clipboard?.writeText?.(codeBody); cpBtn.textContent = copyStrings.copied || 'Copied'; setTimeout(() => { cpBtn.textContent = copyStrings.copy || 'Copy'; }, 1400); } catch {}
       });
-      btnGrp.appendChild(cpBtn); hd.appendChild(btnGrp); wrap.appendChild(hd); wrap.appendChild(preEl);
-      container.appendChild(wrap);
+      ap(container, ap(wrap, ap(hd, ap(btnGrp, cpBtn)), preEl));
       lastIdx = localRe.lastIndex;
       if (match[0].length === 0) break;
     }
@@ -392,41 +390,38 @@
 
     const info = classifyErrorText(errBody, isZh);
     const card = mk(doc, 'div', 'ag-cm-err-card');
-    card.setAttribute('data-testid', 'prism-cm-error-card');
-    card.setAttribute('data-err-kind', info.kind);
-    card.appendChild(mk(doc, 'div', 'ag-cm-err-hd', `⚠ ${info.title}`));
-    card.appendChild(mk(doc, 'div', 'ag-cm-err-hint', info.hint));
+    sa(card, 'data-testid', 'prism-cm-error-card');
+    sa(card, 'data-err-kind', info.kind);
+    ap(card, mk(doc, 'div', 'ag-cm-err-hd', `⚠ ${info.title}`), mk(doc, 'div', 'ag-cm-err-hint', info.hint));
 
     const acts = mk(doc, 'div', 'ag-cm-err-acts');
     const addAct = (txt, fn, pri = false) => {
       if (typeof fn !== 'function') return;
       const b = mk(doc, 'button', pri ? 'ag-cm-chip' : 'ag-cm-icon-btn', txt);
       b.type = 'button';
-      if (pri) b.setAttribute('data-on', '1');
-      b.addEventListener('click', fn);
-      acts.appendChild(b);
+      if (pri) sa(b, 'data-on', '1');
+      on(b, 'click', fn);
+      ap(acts, b);
     };
-    if (info.kind === 'timeout' && msg.effort && msg.effort !== 'off' && typeof callbacks.onRetryLowerEffort === 'function') {
+    const canRetry = !msg.fromTask && !/ · (?:派单|Task)$/.test(msg.modelLabel || '');
+    if (canRetry && info.kind === 'timeout' && msg.effort && msg.effort !== 'off' && typeof callbacks.onRetryLowerEffort === 'function') {
       addAct(isZh ? '降一档思考重试' : 'Lower Effort & Retry', () => callbacks.onRetryLowerEffort(msg), true);
     }
     if (info.kind === 'auth' && typeof callbacks.onOpenManager === 'function') {
       addAct(isZh ? '检查密钥配置' : 'Check API Key', () => callbacks.onOpenManager(), true);
     }
-    if (typeof callbacks.onRetry === 'function') {
+    if (canRetry && typeof callbacks.onRetry === 'function') {
       addAct(copy?.retryBtn || (isZh ? '重试' : 'Retry'), () => callbacks.onRetry(msg), info.kind === 'upstream');
     }
     if ((info.kind === 'rate' || info.kind === 'upstream') && typeof callbacks.onSwitchModel === 'function') {
       addAct(isZh ? '切换模型' : 'Switch Model', () => callbacks.onSwitchModel(), info.kind === 'rate');
     }
-    if (acts.children?.length || acts.firstChild) card.appendChild(acts);
+    if (acts.children?.length || acts.firstChild) ap(card, acts);
 
     if (errBody) {
-      const det = mk(doc, 'details', 'ag-cm-err-raw');
-      det.appendChild(mk(doc, 'summary', '', isZh ? '查看原始报错详情' : 'Technical error details'));
-      det.appendChild(mk(doc, 'pre', '', errBody));
-      card.appendChild(det);
+      ap(card, ap(mk(doc, 'details', 'ag-cm-err-raw'), mk(doc, 'summary', '', isZh ? '查看原始报错详情' : 'Technical error details'), mk(doc, 'pre', '', errBody)));
     }
-    container.appendChild(card);
+    ap(container, card);
   }
 
   function createToastController(doc, hostEl) {
@@ -434,14 +429,14 @@
     const mk = getMk(doc);
     const el = mk(doc, 'div', 'ag-cm-toast');
     el.hidden = true;
-    hostEl.appendChild(el);
+    ap(hostEl, el);
     let timer = 0;
     return {
       show(text, isWarn = false) {
         if (!text) return;
         if (timer) clearTimeout(timer);
         el.textContent = String(text);
-        if (isWarn) el.setAttribute('data-warn', '1');
+        if (isWarn) sa(el, 'data-warn', '1');
         else el.removeAttribute('data-warn');
         el.hidden = false;
         timer = setTimeout(() => { timer = 0; el.hidden = true; }, 2400);
@@ -456,10 +451,9 @@
     const msgSpan = mk(doc, 'span', '', '');
     const btn = mk(doc, 'button', 'ag-cm-dd-mgr-btn', '');
     btn.type = 'button';
-    bar.appendChild(msgSpan);
-    bar.appendChild(btn);
+    ap(bar, msgSpan, btn);
     let timer = 0, curFn = null;
-    btn.addEventListener('click', () => {
+    on(btn, 'click', () => {
       if (timer) { clearTimeout(timer); timer = 0; }
       bar.hidden = true;
       const fn = curFn; curFn = null; fn?.();
@@ -483,55 +477,65 @@
 
   function renderEmptyState(doc, container, copy, onPickStarter) {
     const mk = getMk(doc), isZh = Boolean(copy?.secTitle?.includes('第三方')), box = mk(doc, 'div', 'ag-cm-empty-box');
-    box.appendChild(mk(doc, 'div', 'ag-cm-set-desc', copy.emptyHint));
+    ap(box, mk(doc, 'div', 'ag-cm-set-desc', copy.emptyHint));
     const grid = mk(doc, 'div', 'ag-cm-starter-grid');
     const starters = isZh
       ? [['评审当前改动', '请审查当前工作区最近修改的文件，指出边界 Bug 与安全隐患。', 0], ['解释选中代码', '请深入解析这段核心逻辑的数据流与潜在坑点。', 1], ['排查报错根因', '请定位当前报错的根因链路并给出最小化修复方案。', 0], ['补充单元测试', '请针对最近改动的核心分支与异常边界编写单元测试。', 0]]
       : [['Review Changes', 'Review modified workspace files for edge-case bugs and security.', 0], ['Explain Selection', 'Explain control flow, invariants, and edge cases of selected code.', 1], ['Diagnose Error', 'Trace the root cause of the error and propose a minimal fix.', 0], ['Write Tests', 'Generate unit tests covering happy paths and edge cases.', 0]];
     for (const [label, promptTxt, useSel] of starters) {
       const b = mk(doc, 'button', 'ag-cm-starter-btn', label); b.type = 'button';
-      b.addEventListener('click', () => onPickStarter?.(promptTxt, Boolean(useSel)));
-      grid.appendChild(b);
+      on(b, 'click', () => onPickStarter?.(promptTxt, Boolean(useSel)));
+      ap(grid, b);
     }
-    box.appendChild(grid);
     const kbdRow = mk(doc, 'div', 'ag-cm-kbd-row');
     for (const [k, d] of isZh ? [['⌥⌘L', '呼出'], ['/compact', '压缩'], ['@', '引文件'], ['⌘V', '贴图']] : [['⌥⌘L', 'Toggle'], ['/compact', 'Compact'], ['@', 'File'], ['⌘V', 'Paste']]) {
-      const sp = mk(doc, 'span', ''); sp.appendChild(mk(doc, 'kbd', 'ag-cm-kbd', k)); sp.appendChild(mk(doc, 'span', '', ` ${d}`)); kbdRow.appendChild(sp);
+      ap(kbdRow, ap(mk(doc, 'span', ''), mk(doc, 'kbd', 'ag-cm-kbd', k), mk(doc, 'span', '', ` ${d}`)));
     }
-    box.appendChild(kbdRow); container.appendChild(box);
+    ap(container, ap(box, grid, kbdRow));
   }
 
   function mountCtxSyncPopover(doc, popoverEl, opts, mk) {
     const { steps = [0, 4, 8, 16], currentLimit = 8, availableTurns = 0, copy, onSelectLimit } = opts, isZh = Boolean(copy?.secTitle?.includes('第三方'));
-    popoverEl.appendChild(mk(doc, 'div', 'ag-cm-pop-grp', isZh ? `同步主会话上下文（可用 ${availableTurns} 轮）` : `Sync main chat turns (${availableTurns} avail)`));
+    ap(popoverEl, mk(doc, 'div', 'ag-cm-pop-grp', isZh ? `同步主会话上下文（可用 ${availableTurns} 轮）` : `Sync main chat turns (${availableTurns} avail)`));
     const labels = isZh
       ? { 0: ['不同步', '独立会话'], 4: ['最近 4 轮', '省 Token'], 8: ['最近 8 轮', '推荐'], 16: ['最近 16 轮', '完整'] }
       : { 0: ['Off', 'Isolated'], 4: ['Last 4', 'Light'], 8: ['Last 8', 'Default'], 16: ['Last 16', 'Deep'] };
     for (const lim of steps) {
       const it = mk(doc, 'button', 'ag-cm-pop-item'), [l, desc] = labels[lim] || [`${lim}`, ''];
-      it.type = 'button'; if (lim === currentLimit) it.setAttribute('data-active', '1');
-      it.appendChild(mk(doc, 'span', '', `${lim === currentLimit ? '✓ ' : ''}${l}`));
-      it.appendChild(mk(doc, 'span', 'ag-cm-dd-tag', desc));
-      it.addEventListener('click', () => onSelectLimit?.(lim));
-      popoverEl.appendChild(it);
+      it.type = 'button'; if (lim === currentLimit) sa(it, 'data-active', '1');
+      on(it, 'click', () => onSelectLimit?.(lim));
+      ap(popoverEl, ap(it, mk(doc, 'span', '', `${lim === currentLimit ? '✓ ' : ''}${l}`), mk(doc, 'span', 'ag-cm-dd-tag', desc)));
     }
   }
 
   function computeSessionTokens(messages) {
-    let inp = 0, out = 0, cached = 0, activeCtx = 0;
+    let inp = 0, out = 0, cached = 0, activeCtx = 0, hasOut = 0, unk = 0;
     for (const m of messages || []) {
       if (m?.compaction?.afterTokens) activeCtx = Number(m.compaction.afterTokens) || activeCtx;
       const u = m?.usage;
       if (!u) continue;
-      const mi = Number(u.inputTokens) || 0, mo = Number(u.outputTokens) || 0, ctx = Number(u.contextTokens) || mi + mo;
+      const mi = Number(u.inputTokens) || 0, fin = Number.isFinite(u.outputTokens), mo = fin ? u.outputTokens : 0, ctx = Number(u.contextTokens) || mi + mo;
+      if (fin) hasOut = 1;
+      if (!fin || u.partialOutputTokens) unk = 1;
       inp += mi; out += mo; cached += Number(u.cachedTokens) || 0;
       if (!m.__preCompact && ctx > 0) activeCtx = ctx;
     }
     const pct = inp > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / inp) * 100))}%)` : '', shown = activeCtx || inp + out;
     return {
       total: shown, warn: shown >= 120000, inp, out, cached,
-      tooltip: `Context: ${shown} · Input: ${inp}${cached > 0 ? ` · Cached: ${cached}${pct}` : ''} · Output: ${out}`,
+      tooltip: `Context: ${shown} · Input: ${inp}${cached > 0 ? ` · Cached: ${cached}${pct}` : ''} · Output: ${hasOut ? `${out}${unk ? '+?' : ''}` : '?'}`,
     };
+  }
+
+  function syncTokenBadge(el, messages) {
+    const ts = computeSessionTokens(messages);
+    el.hidden = !(ts.total > 0);
+    if (ts.total > 0) {
+      el.textContent = `Σ ${ts.total >= 1000 ? `${(ts.total / 1000).toFixed(1)}k` : ts.total}`;
+      el.title = ts.tooltip || '';
+      if (ts.warn) el.setAttribute('data-warn', '1');
+      else el.removeAttribute('data-warn');
+    }
   }
 
   function buildHistoryPayload(rawMsgs) {
@@ -581,31 +585,35 @@
     const fk = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
     card.replaceChildren();
     const det = mk(doc, 'details', 'ag-cm-compact-card');
-    det.setAttribute('data-testid', 'prism-cm-compact-card');
+    sa(det, 'data-testid', 'prism-cm-compact-card');
     const modeLbl = c.mode === 'manual' ? (isZh ? '手动压缩' : 'Compacted') : (isZh ? '自动压缩' : 'Auto-compacted');
     const sumTxt = isZh
       ? `✦ 已${modeLbl}前 ${c.compactedCount || 0} 条上下文 (~${fk(c.beforeTokens)} → ~${fk(c.afterTokens)} tokens)`
       : `✦ ${modeLbl} ${c.compactedCount || 0} earlier messages (~${fk(c.beforeTokens)} → ~${fk(c.afterTokens)} tokens)`;
     const sumEl = mk(doc, 'summary', '', sumTxt), body = mk(doc, 'div', 'ag-cm-compact-body');
     let rendered = false;
-    det.addEventListener('toggle', () => {
+    on(det, 'toggle', () => {
       if (det.open && !rendered) { rendered = true; renderRichMessageContent(doc, body, c.summary || '', copy, mk); }
     });
-    det.appendChild(sumEl); det.appendChild(body); card.appendChild(det);
-    return card;
+    return ap(card, ap(det, sumEl, body));
   }
 
+  let compacting = false;
   async function handleSlashCompact(opts) {
     const cm = /^\/compact(?:\s+([\s\S]*))?$/i.exec(String(opts?.text || '').trim());
     if (!cm) return false;
     const { active, messages, bridge, toastCtl, isZh, workspaceRoot, onDone } = opts;
+    // F-P1-4: a second /compact during the 45s RPC must not insert a duplicate checkpoint card.
+    if (compacting) { toastCtl?.show(isZh ? '正在压缩上下文摘要…' : 'Compacting context…', true); return true; }
     const payloadMsgs = buildHistoryPayload(messages);
     if (payloadMsgs.length < 3) {
       toastCtl?.show(isZh ? '当前对话较短，无需压缩' : 'Conversation too short to compact', true);
       return true;
     }
     toastCtl?.show(isZh ? '正在压缩上下文摘要…' : 'Compacting context…', false);
-    const r = await bridge.call('compact-chat', { id: active.id, messages: payloadMsgs, focusHint: (cm[1] || '').trim(), workspaceRoot });
+    compacting = true;
+    let r;
+    try { r = await bridge.call('compact-chat', { id: active.id, messages: payloadMsgs, focusHint: (cm[1] || '').trim(), workspaceRoot }, { timeoutMs: 45000 }); } finally { compacting = false; }
     if (r?.ok && r.compacted) {
       insertCompactionCheckpoint(messages, r, payloadMsgs.__refs);
       onDone?.();
@@ -690,6 +698,7 @@
     renderEmptyState,
     mountCtxSyncPopover,
     computeSessionTokens,
+    syncTokenBadge,
     buildHistoryPayload,
     insertCompactionCheckpoint,
     renderCompactionCard,

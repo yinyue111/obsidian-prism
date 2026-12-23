@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { sanitizeSecretText } from '../../sidecars/daemon/redact.mjs';
 import { normalizeBaseUrl, buildAuthHeaders, computeRetryDelayMs } from './providers-catalog.mjs';
 import { createPinnedProviderFetcher, guardCustomModelUrl } from './cm-provider-transport.mjs';
+import { readResponseTextBounded } from '../../src/security/net-guard.mjs';
 import {
   sanitizeMessages, createThinkTagStreamSplitter, deriveSessionCacheKey, buildProtocolPayload,
   extractChunkUsage, mergeStreamUsage, handleResponsesSseEvent, applyNonStreamJsonPayload, createSseDataParser,
@@ -139,7 +140,7 @@ export function isTransientStreamError(errOrMsg = '') {
 
 async function readErrorSnippet(res) {
   try {
-    const raw = await res.text();
+    const raw = await readResponseTextBounded(res, 65536).catch((e) => (/exceeded/i.test(e?.message) ? '(error body exceeded 64KB)' : Promise.reject(e)));
     const clean = sanitizeSecretText(String(raw || '').trim());
     try {
       const parsed = JSON.parse(clean);
@@ -431,6 +432,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         };
 
         if (autoUpgradedToResponses && !res.ok && (res.status === 404 || res.status === 405 || res.status === 501)) {
+          try { await res.body?.cancel?.(); } catch {}
           await fallbackToChat(true);
         }
 
@@ -620,6 +622,7 @@ export async function streamProviderChat(entry, rawMessages, opts = {}) {
         }
         break;
       } catch (streamErr) {
+        if (sawTerminal && tc.isTimedOut() && tc.getPhase() === 'streaming' && (fullContent.trim() || toolCallAccum.size > 0)) { splitter.end(); break; }
         const canRetryStream =
           streamAttempt < 2 &&
           streamErr !== exhaustedPostErr &&

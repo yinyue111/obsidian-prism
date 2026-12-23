@@ -2979,3 +2979,718 @@ test('Frontend Round-15 [OPT-1, OPT-5, OPT-7, OPT-12, OPT-13]: seeded RPC seq + 
   for (const fn of [...(lbDoc._listeners.get('keydown') || [])]) fn({ key: 'a' });
   assert.equal((lbDoc._listeners.get('keydown') || []).length, 0, 'Disconnected lightbox must self-unregister capture keydown listener');
 });
+
+test('Frontend Round-16 [OPT-2, OPT-3, OPT-4, OPT-6, OPT-8, OPT-10]: delta vault & splice fix, unmodified switch skip, 32k/16k/24 caps & UTF-8 fallback, error latencyMs, 45s /compact timeout, fromTask retry block & ? unknown output tokens', async () => {
+  const cmExtras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+  const ctxBridge = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-context-bridge.js'));
+  const uxPro = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-ux-pro.js'));
+  const { loadCustomModelsVault, saveCustomModelsVault } = await import('../vendor/custom-models/cm-history-store.mjs');
+
+  const makeStorage = () => {
+    const map = new Map();
+    return { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
+  };
+
+  // 1) [OPT-2] Multi-window delta vault merge: Window 2 saving Thread B must NEVER clobber Window 1's Thread A or resurrect Window 1's deleted archive
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cm-r16-')));
+  const vaultPath = path.join(tmpDir, 'history.json');
+  try {
+    saveCustomModelsVault({
+      threads: {
+        'th-A': [{ role: 'user', content: 'A v1' }],
+        'th-B': [{ role: 'user', content: 'B v1' }],
+      },
+      archives: [
+        { id: 'arch-1', title: 'Old Archive 1', updatedAt: 1000, messages: [{ role: 'user', content: 'A1' }] },
+        { id: 'arch-2', title: 'Old Archive 2', updatedAt: 2000, messages: [{ role: 'user', content: 'A2' }] },
+      ],
+    }, { historyPath: vaultPath });
+
+    const w1Payloads = [], w2Payloads = [];
+    const mkDiskBridge = (logArr) => ({
+      isOnline: () => true,
+      call: async (action, payload) => {
+        if (action === 'load-vault') return loadCustomModelsVault({ historyPath: vaultPath });
+        if (action === 'save-vault') {
+          logArr.push(JSON.parse(JSON.stringify(payload)));
+          return saveCustomModelsVault(payload, { historyPath: vaultPath });
+        }
+        return { ok: true };
+      },
+    });
+
+    const vWin1 = cmExtras.createSessionVault({ localStorage: makeStorage() }, mkDiskBridge(w1Payloads));
+    const vWin2 = cmExtras.createSessionVault({ localStorage: makeStorage() }, mkDiskBridge(w2Payloads));
+    await vWin1.hydrateFromDaemon();
+    await vWin2.hydrateFromDaemon();
+
+    // Window 1 edits th-A and deletes arch-1
+    vWin1.save('th-A', [{ role: 'user', content: 'A v1' }, { role: 'assistant', content: 'A v2 from Win1' }]);
+    vWin1.deleteHistory('arch-1');
+    vWin1.flushDaemonSave();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(w1Payloads.length, 1);
+    assert.equal(w1Payloads[0].delta, true);
+    assert.deepEqual(Object.keys(w1Payloads[0].threads), ['th-A'], 'Win1 delta must include ONLY dirty thread th-A');
+    assert.deepEqual(w1Payloads[0].archives, [], 'Win1 delta must not resend unchanged archives');
+    assert.deepEqual(w1Payloads[0].deletedArchives, ['arch-1']);
+
+    // Window 2 edits ONLY th-B, creates a brand-new archive, and flushes
+    vWin2.save('th-B', [{ role: 'user', content: 'B v1' }, { role: 'assistant', content: 'B v2 from Win2' }]);
+    const { archivedId: w2ArchId } = vWin2.archiveAndNew('th-tmp-w2', [{ role: 'user', content: 'Win2 archive' }]);
+    vWin2.flushDaemonSave();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(w2Payloads.length, 1);
+    assert.equal(w2Payloads[0].delta, true);
+    assert.deepEqual(Object.keys(w2Payloads[0].threads), ['th-B'], 'Win2 delta must include ONLY dirty thread th-B (never stale th-A)');
+    assert.deepEqual(w2Payloads[0].archives.map((a) => a.id), [w2ArchId], 'Win2 delta must send ONLY newly created archive (never stale arch-1)');
+
+    const onDisk = loadCustomModelsVault({ historyPath: vaultPath });
+    assert.equal(onDisk.threads['th-A']?.[1]?.content, 'A v2 from Win1', 'Win2 save must NEVER clobber Win1 newer Thread A');
+    assert.equal(onDisk.threads['th-B']?.[1]?.content, 'B v2 from Win2', 'Win2 Thread B update must persist');
+    assert.deepEqual(onDisk.archives.map((a) => a.id).sort(), ['arch-2', w2ArchId].sort(), 'Win2 save must preserve Win2 new archive & arch-2 while NEVER resurrecting Win1 deleted arch-1');
+
+    // 2) [OPT-2] In-place splice() deletion bug fix: mutating live load() array to length 0 MUST record deletedThreads & remove from localStorage + disk
+    const spliceStorage = makeStorage();
+    const splicePayloads = [];
+    const vSplice = cmExtras.createSessionVault({ localStorage: spliceStorage }, {
+      isOnline: () => true,
+      call: async (action, payload) => {
+        if (action === 'save-vault') { splicePayloads.push(JSON.parse(JSON.stringify(payload))); return { ok: true }; }
+        return { ok: true, threads: {}, archives: [] };
+      },
+    });
+    vSplice.save('cas-splice', [{ role: 'user', content: 'Solo turn' }, { role: 'assistant', content: 'Solo reply' }]);
+    vSplice.flushDaemonSave();
+    await new Promise((r) => setTimeout(r, 10));
+    const liveArr = vSplice.load('cas-splice');
+    liveArr.splice(0, liveArr.length); // mimics client onEditUser / onDeleteMsg in-place splice!
+    assert.equal(liveArr.length, 0);
+    vSplice.save('cas-splice', liveArr);
+    vSplice.flushDaemonSave();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(vSplice.load('cas-splice').length, 0);
+    assert.equal(JSON.parse(spliceStorage.getItem('ag_prism_cm_threads_v2') || '{}')['cas-splice'], undefined, 'In-place splice deletion must remove key from localStorage');
+    assert.deepEqual(splicePayloads[1]?.deletedThreads, ['cas-splice'], 'In-place splice deletion must record deletedThreads tombstone');
+    // Saving [] on a key that never existed must remain a no-op (no bogus tombstone)
+    vSplice.save('never-existed', []);
+    assert.equal(vSplice.flushDaemonSave(), false, 'Empty save on absent thread must remain a no-op');
+    vSplice.dispose();
+
+    // 3) [OPT-2] In-flight mutSeq safety & failure retry: edits while save-vault is in-flight stay dirty
+    const inflightPayloads = [];
+    let resolveRpc1 = null;
+    let failNext = false;
+    const vSeq = cmExtras.createSessionVault({ localStorage: makeStorage() }, {
+      isOnline: () => true,
+      call: (action, payload) => {
+        if (action === 'save-vault') {
+          inflightPayloads.push(JSON.parse(JSON.stringify(payload)));
+          if (inflightPayloads.length === 1) return new Promise((r) => { resolveRpc1 = r; });
+          if (failNext) { failNext = false; return Promise.resolve({ ok: false, error: 'io_busy' }); }
+          return Promise.resolve({ ok: true });
+        }
+        return Promise.resolve({ ok: true });
+      },
+    });
+    vSeq.save('th-seq', [{ role: 'user', content: 'v1' }]);
+    assert.equal(vSeq.flushDaemonSave(), true);
+    assert.equal(inflightPayloads.length, 1);
+    // Edit same thread while RPC #1 is still in-flight!
+    vSeq.save('th-seq', [{ role: 'user', content: 'v1' }, { role: 'assistant', content: 'v2-during-inflight' }]);
+    resolveRpc1({ ok: true }); // ack for v1 MUST NOT clear v2!
+    await new Promise((r) => setTimeout(r, 15));
+    // Next flush must fail once (keeping dirty) and then succeed on retry with v2
+    failNext = true;
+    assert.equal(vSeq.flushDaemonSave(), true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(inflightPayloads.length, 2);
+    assert.equal(vSeq.flushDaemonSave(), true, 'Failed save-vault must retain dirty state for retry');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(inflightPayloads.length, 3);
+    assert.equal(inflightPayloads[2].threads['th-seq']?.[1]?.content, 'v2-during-inflight');
+    assert.equal(vSeq.flushDaemonSave(), false, 'Confirmed ack with matching mutSeq must clear dirty state');
+    vSeq.dispose();
+
+    // 4) [OPT-6] Tier-0 caps (32768 content / 16384 reasoning / 24 toolEvents), fromTask preservation, compaction anchor in buildThreadsObj & UTF-8 progressive fallback
+    const capPayloads = [];
+    const vCap = cmExtras.createSessionVault({ localStorage: makeStorage() }, {
+      isOnline: () => true,
+      call: async (action, payload) => {
+        if (action === 'save-vault') capPayloads.push(JSON.parse(JSON.stringify(payload)));
+        return { ok: true };
+      },
+    });
+    const thirtyTools = Array.from({ length: 30 }, (_, i) => ({ name: 'read_workspace_file', summary: `f${i}.js`, status: 'done' }));
+    vCap.save('th-caps', [{
+      role: 'assistant',
+      fromTask: true,
+      content: 'A'.repeat(36000),
+      reasoning: 'R'.repeat(20000),
+      toolEvents: thirtyTools,
+    }]);
+    vCap.flushDaemonSave();
+    await new Promise((r) => setTimeout(r, 10));
+    const savedMsg = capPayloads[0].threads['th-caps'][0];
+    assert.equal(savedMsg.content.length, 32768, '[OPT-6] Tier-0 content cap must be 32768 chars');
+    assert.equal(savedMsg.reasoning.length, 16384, '[OPT-6] Tier-0 reasoning cap must be 16384 chars');
+    assert.equal(savedMsg.toolEvents.length, 24, '[OPT-6] Tier-0 toolEvents cap must be 24');
+    assert.equal(savedMsg.fromTask, true, '[OPT-8] sanitizeMsgForStore must preserve fromTask: true');
+
+    // Compaction anchor preserved when thread exceeds 24 messages
+    const longThread = [
+      { role: 'user', content: 'Old 0' },
+      { role: 'system', compaction: { mode: 'manual', compactedCount: 1, keptTailCount: 2, beforeTokens: 9000, afterTokens: 1200, summary: 'Keep anchor', anchorContent: '<context_summary>Keep anchor</context_summary>' } },
+      ...Array.from({ length: 28 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Turn ${i}` })),
+    ];
+    vCap.save('th-anchor', longThread);
+    vCap.flushDaemonSave();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(capPayloads[1].threads['th-anchor'].length, 24);
+    assert.ok(capPayloads[1].threads['th-anchor'][0].compaction?.anchorContent?.includes('Keep anchor'), '[OPT-6] buildThreadsObj must reuse sliceArch to preserve thread compaction anchors');
+
+    // UTF-8 progressive fallback on heavy CJK payload (3 bytes/char)
+    const cjkThread = Array.from({ length: 14 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: '中'.repeat(20000) }));
+    vCap.save('th-cjk', cjkThread);
+    vCap.flushDaemonSave();
+    await new Promise((r) => setTimeout(r, 10));
+    const cjkBytes = Buffer.byteLength(JSON.stringify(capPayloads[2]), 'utf8');
+    assert.ok(cjkBytes <= 580000, `[OPT-6] UTF-8 progressive fallback must keep CJK delta <= 580 KB (got ${cjkBytes} B)`);
+    vCap.dispose();
+    vWin1.dispose();
+    vWin2.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 5) [OPT-4] /compact passes { timeoutMs: 45000 } to bridge.call('compact-chat', ...)
+  let capturedCompactCall = null;
+  const compactMsgs = [
+    { role: 'user', content: 'Q1' },
+    { role: 'assistant', content: 'A1' },
+    { role: 'user', content: 'Q2' },
+    { role: 'assistant', content: 'A2' },
+  ];
+  const handledCompact = await uxPro.handleSlashCompact({
+    text: '/compact keep architecture',
+    active: { id: 'm1' },
+    messages: compactMsgs,
+    workspaceRoot: '/ws',
+    isZh: false,
+    toastCtl: { show() {} },
+    onDone() {},
+    bridge: {
+      call: async (action, payload, opts) => {
+        capturedCompactCall = { action, payload, opts };
+        return { ok: true, compacted: true, compactedCount: 2, keptTailCount: 2, beforeTokens: 5000, afterTokens: 800, summary: 'Sum', anchorContent: '<context_summary>Sum</context_summary>' };
+      },
+    },
+  });
+  assert.equal(handledCompact, true);
+  assert.equal(capturedCompactCall?.action, 'compact-chat');
+  assert.equal(capturedCompactCall?.opts?.timeoutMs, 45000, '[OPT-4] /compact must pass { timeoutMs: 45000 }');
+
+  // 6) [OPT-8] Dispatched task tracker marks fromTask: true & renderErrorCard hides Retry / Lower-Effort-Retry buttons while preserving partial output + details
+  const mkSimpleEl = (tag) => {
+    const attrs = new Map();
+    const el = {
+      nodeType: 1, tagName: String(tag).toUpperCase(), className: '', textContent: '', hidden: false, style: {}, children: [], listeners: {},
+      setAttribute(k, v) { attrs.set(k, String(v)); }, getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); }, hasAttribute(k) { return attrs.has(k); },
+      appendChild(c) { if (c) { c.parentElement = el; el.children.push(c); } return c; },
+      replaceChildren(...ns) { el.children = []; for (const n of ns) if (n) el.appendChild(n); },
+      addEventListener(t, f) { el.listeners[t] = f; },
+    };
+    return el;
+  };
+  const docStub = {
+    documentElement: { getAttribute: () => 'en' },
+    createElement: mkSimpleEl,
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t || '') }),
+  };
+  const tracked = [];
+  const tracker = cmExtras.createDispatchedTaskTracker({
+    getMessages: () => tracked,
+    openDrawer: () => {},
+    renderAll: () => {},
+    patchOne: () => {},
+    saveVault: () => {},
+  });
+  tracker({ type: 'start', taskId: 'tsk-fail-1', title: 'Audit', promptPreview: '[Dispatched · claude] Audit truncated...', modelLabel: 'claude', effort: 'max', autoOpen: false });
+  tracker({ type: 'done', taskId: 'tsk-fail-1', content: 'Partial finding\n\n[Error] Stream idle-chunk timed out', error: 'Stream idle-chunk timed out', latencyMs: 12400 });
+  assert.equal(tracked[1].fromTask, true, '[OPT-8] Dispatched assistant card must set fromTask: true');
+
+  const copyEn = ctxBridge.ui.getCopy(docStub);
+  const dispErrBox = mkSimpleEl('div');
+  uxPro.renderErrorCard(docStub, dispErrBox, tracked[1], copyEn, {
+    onRetry: () => { throw new Error('must not render retry'); },
+    onRetryLowerEffort: () => { throw new Error('must not render lower-effort retry'); },
+    onSwitchModel: () => {},
+  });
+  const collectTxt = (n) => [n?.textContent || '', ...(n?.children || []).map(collectTxt)].join(' ');
+  const flattenBtns = (n) => [n, ...(n.children || []).flatMap(flattenBtns)].filter((x) => x.tagName === 'BUTTON');
+  const dispBtnTexts = flattenBtns(dispErrBox).map((b) => b.textContent);
+  assert.equal(dispBtnTexts.some((t) => /retry/i.test(t)), false, '[OPT-8] Dispatched error card must suppress Retry & Lower-Effort-Retry buttons');
+  const dispText = collectTxt(dispErrBox);
+  assert.ok(dispText.includes('Partial finding'), '[OPT-8] Dispatched error card must keep partial output');
+  assert.ok(dispText.includes('Technical error details'), '[OPT-8] Dispatched error card must keep technical error details');
+
+  // Normal non-dispatched error card still shows Retry & Lower-Effort-Retry
+  const normErrBox = mkSimpleEl('div');
+  uxPro.renderErrorCard(docStub, normErrBox, { role: 'assistant', effort: 'max', error: true, errorText: 'Stream timed out', content: '[Error] Stream timed out' }, copyEn, {
+    onRetry: () => {},
+    onRetryLowerEffort: () => {},
+  });
+  const normBtnTexts = flattenBtns(normErrBox).map((b) => b.textContent);
+  assert.ok(normBtnTexts.some((t) => t.includes('Lower Effort & Retry')) && normBtnTexts.some((t) => t === 'Retry'), 'Normal chat error card must retain Retry & Lower Effort buttons');
+
+  // 7) [OPT-10] Unknown outputTokens renders '?' instead of misleading '0'
+  const cardUnknownOut = ctxBridge.ui.upsertMessageCard(docStub, null, {
+    role: 'assistant', modelLabel: 'claude-opus', content: 'Done', streaming: false,
+    usage: { inputTokens: 12400, cachedTokens: 8000, outputTokens: undefined },
+  }, copyEn, {});
+  const unknownStr = collectTxt(cardUnknownOut);
+  assert.ok(unknownStr.includes('12.4k↑(8.0k⚡)/?↓'), `[OPT-10] Unreported outputTokens must display '?' (got ${unknownStr})`);
+  const cardZeroOut = ctxBridge.ui.upsertMessageCard(docStub, null, {
+    role: 'assistant', modelLabel: 'claude-opus', content: 'Done', streaming: false,
+    usage: { inputTokens: 12400, outputTokens: 0 },
+  }, copyEn, {});
+  assert.ok(collectTxt(cardZeroOut).includes('12.4k↑/0↓'), '[OPT-10] Explicit outputTokens: 0 must still display 0');
+  assert.match(uxPro.computeSessionTokens([{ usage: { inputTokens: 12400 } }]).tooltip, /Output: \?$/);
+  assert.match(uxPro.computeSessionTokens([{ usage: { inputTokens: 12400, outputTokens: 0 } }]).tooltip, /Output: 0$/);
+
+  // 8) Full custom-models-client.js integration: [OPT-2] unmodified switch skip + [OPT-3] error wall-clock latencyMs + [OPT-8] blocked retry on dispatched card
+  const makeMiniEl = (tag, docRef) => {
+    const attrs = new Map(), listeners = new Map(), cls = new Set();
+    const el = {
+      nodeType: 1, tagName: String(tag).toUpperCase(), ownerDocument: docRef, parentElement: null, parentNode: null,
+      children: [], hidden: false, textContent: '', value: '', style: {},
+      get isConnected() { let cur = el; while (cur) { if (cur === docRef.documentElement) return true; cur = cur.parentElement; } return false; },
+      get className() { return [...cls].join(' '); },
+      set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => cls.add(c)); },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'class') el.className = v; if (k === 'id') el.id = String(v); },
+      getAttribute(k) { return k === 'class' ? el.className : (attrs.has(k) ? attrs.get(k) : null); },
+      removeAttribute(k) { attrs.delete(k); }, hasAttribute(k) { return attrs.has(k); },
+      appendChild(c) { if (!c) return c; if (c.parentElement) c.parentElement.children = c.parentElement.children.filter((x) => x !== c); c.parentElement = el; c.parentNode = el; el.children.push(c); return c; },
+      replaceChildren(...ns) { el.children.forEach((c) => { c.parentElement = c.parentNode = null; }); el.children = []; for (const n of ns) if (n) el.appendChild(n); },
+      remove() { if (el.parentElement) { el.parentElement.children = el.parentElement.children.filter((x) => x !== el); el.parentElement = el.parentNode = null; } },
+      addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+      removeEventListener(t, fn) { if (listeners.has(t)) listeners.set(t, listeners.get(t).filter((f) => f !== fn)); },
+      _listeners: listeners,
+      matches(sel) {
+        return String(sel || '').split(',').some((part) => {
+          const s = part.trim();
+          const mA = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(s);
+          if (mA) return mA[2] === undefined ? attrs.has(mA[1]) : attrs.get(mA[1]) === mA[2];
+          if (s.startsWith('.')) return cls.has(s.slice(1));
+          if (s.startsWith('#')) return el.id === s.slice(1);
+          return el.tagName.toLowerCase() === s.toLowerCase();
+        });
+      },
+      closest(sel) { let cur = el; while (cur) { if (cur.matches?.(sel)) return cur; cur = cur.parentElement; } return null; },
+      querySelectorAll(sel) { const out = []; const walk = (n) => { for (const c of n.children || []) { if (c.matches?.(sel)) out.push(c); walk(c); } }; walk(el); return out; },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      contains(target) { let cur = target; while (cur) { if (cur === el) return true; cur = cur.parentElement; } return false; },
+    };
+    return el;
+  };
+  const cDoc = {
+    title: 'Workspace',
+    createElement: (t) => makeMiniEl(t, cDoc), createElementNS: (_n, t) => makeMiniEl(t, cDoc),
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t || '') }),
+    getElementById: (id) => cDoc.documentElement.querySelector(`#${id}`),
+    addEventListener() {}, removeEventListener() {},
+    querySelector: (s) => cDoc.documentElement.querySelector(s),
+    querySelectorAll: (s) => cDoc.documentElement.querySelectorAll(s),
+  };
+  cDoc.documentElement = makeMiniEl('html', cDoc); cDoc.documentElement.setAttribute('data-ag-cs-lang', 'en');
+  cDoc.head = makeMiniEl('head', cDoc); cDoc.body = makeMiniEl('body', cDoc);
+  cDoc.documentElement.appendChild(cDoc.head); cDoc.documentElement.appendChild(cDoc.body);
+
+  const convView = cDoc.createElement('div');
+  convView.setAttribute('data-testid', 'conversation-view');
+  const CID_A = 'aaaaaaaa-1111-2222-3333-444444444444';
+  const CID_B = 'bbbbbbbb-1111-2222-3333-444444444444';
+  convView.setAttribute('data-cascade-id', CID_A);
+  cDoc.body.appendChild(convView);
+
+  const cStorage = makeStorage();
+  const cRpc = [];
+  const cSb = {
+    document: cDoc, navigator: { language: 'en' }, console, localStorage: cStorage, innerWidth: 1440,
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
+    addEventListener() {}, removeEventListener() {},
+    __agPrismCustomModelsDisableAutoBoot: true,
+    __agPrismCustomModelsCall: (raw) => {
+      const req = JSON.parse(raw);
+      cRpc.push(req);
+      if (req.action === 'load-vault') {
+        cSb.__agPrismCustomModelsResolve?.(req.id, {
+          ok: true,
+          threads: {
+            [CID_A]: [{ role: 'user', content: 'Thread A msg' }],
+            [CID_B]: [{ role: 'user', content: 'Thread B msg' }],
+          },
+          archives: [],
+        });
+      } else if (req.action === 'get-state') {
+        cSb.__agPrismCustomModelsResolve?.(req.id, { ok: true, activeModelId: 'm1', providers: [], models: [{ id: 'm1', displayName: 'Claude', enabled: true, reasoningEffort: 'high' }] });
+      } else if (req.action === 'chat-stream') {
+        setTimeout(() => cSb.__agPrismCustomModelsResolve?.(req.id, { ok: false, error: 'ETIMEDOUT' }), 25);
+      } else {
+        cSb.__agPrismCustomModelsResolve?.(req.id, { ok: true, skills: [], workspaceRoot: '/ws' });
+      }
+    },
+  };
+  cSb.window = cSb; cSb.globalThis = cSb;
+  const cVm = vm.createContext(cSb);
+  for (const rel of [
+    'vendor/custom-models/custom-models-context-bridge.js',
+    'vendor/custom-models/custom-models-composer-extras.js',
+    'vendor/custom-models/custom-models-ui-kit.js',
+    'vendor/custom-models/custom-models-ux-pro.js',
+    'vendor/custom-models/custom-models-settings-ui.js',
+    'vendor/custom-models/custom-models-client.js',
+  ]) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), cVm, { filename: rel });
+  }
+  const ctl = cSb.__agPrismCustomModelsFactory({ window: cSb, document: cDoc });
+  await new Promise((r) => setTimeout(r, 30));
+  ctl.openDrawer('m1');
+  await new Promise((r) => setTimeout(r, 20));
+  // Switch unmodified threads A -> B -> A
+  convView.setAttribute('data-cascade-id', CID_B);
+  ctl.sync();
+  await new Promise((r) => setTimeout(r, 20));
+  convView.setAttribute('data-cascade-id', CID_A);
+  ctl.sync();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(cRpc.filter((r) => r.action === 'save-vault').length, 0, '[OPT-2] Switching unmodified threads must NOT trigger save-vault');
+
+  // [OPT-3] Send direct chat prompt that fails with ETIMEDOUT -> must record real wall-clock latencyMs
+  const ta = cDoc.querySelector('.ag-cm-ta');
+  const sendBtn = cDoc.querySelector('.ag-cm-send-round');
+  assert.ok(ta && sendBtn);
+  ta.value = 'Trigger direct timeout';
+  for (const fn of sendBtn._listeners.get('click') || []) fn();
+  await new Promise((r) => setTimeout(r, 60));
+  const storedErrThreads = JSON.parse(cStorage.getItem('ag_prism_cm_threads_v2') || '{}');
+  const errAsst = storedErrThreads[CID_A]?.[storedErrThreads[CID_A].length - 1];
+  assert.equal(errAsst?.error, true);
+  assert.ok(Number.isFinite(errAsst?.latencyMs) && errAsst.latencyMs >= 15, `[OPT-3] Direct chat error path must record wall-clock latencyMs (got ${errAsst?.latencyMs})`);
+
+  // [OPT-8] Dispatched failed card renders with 0 Retry buttons in live drawer DOM
+  ctl.onDispatchedTaskEvent({ type: 'start', taskId: 'tsk-live-err', targetCascadeId: CID_A, promptPreview: '[Dispatched · claude] Truncated 1200c...', modelLabel: 'claude', effort: 'max', autoOpen: false });
+  ctl.onDispatchedTaskEvent({ type: 'done', taskId: 'tsk-live-err', error: 'Stream idle-chunk timed out', content: 'Partial work\n\n[Error] Stream idle-chunk timed out', latencyMs: 8500 });
+  const errCards = cDoc.querySelectorAll('[data-testid="prism-cm-error-card"]');
+  const lastErrCard = errCards[errCards.length - 1];
+  assert.ok(lastErrCard);
+  const liveDispBtns = lastErrCard.querySelectorAll('button').map((b) => b.textContent);
+  assert.equal(liveDispBtns.some((t) => /retry/i.test(t)), false, '[OPT-8] Live failed dispatched card must have 0 Retry buttons');
+  ctl.destroy();
+});
+
+test('Frontend Round-17 [F-P1-1, F-P1-3, F-P1-4, F-P2-8, F-P2-9]: unacked vault re-flush on dispose/visibility-hidden, 5s failed-save retry, unhydrated new-key hold-back, loaded-thread archive skip, archive quota removeItem, /compact lock + captured thread, legacy task-label retry block & N+? partial output', async (t) => {
+  const cmExtras = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-composer-extras.js'));
+  const ctxBridge = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-context-bridge.js'));
+  const uxPro = require(path.join(ROOT, 'vendor', 'custom-models', 'custom-models-ux-pro.js'));
+  const makeStorage = () => {
+    const map = new Map();
+    return { map, getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
+  };
+  const settle = async (n = 3) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+  const mkVault = (impl, win = {}) => {
+    const saves = [];
+    const v = cmExtras.createSessionVault({ localStorage: makeStorage(), ...win }, {
+      isOnline: () => true,
+      call: (action, payload) => {
+        if (action === 'save-vault') { saves.push(JSON.parse(JSON.stringify(payload))); return impl ? impl(saves.length) : Promise.resolve({ ok: true }); }
+        return Promise.resolve({ ok: true, threads: {}, archives: [] });
+      },
+    });
+    return { v, saves };
+  };
+
+  // ---- 1) createSessionVault (fake setTimeout, real setImmediate for microtask settling) ----
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    // 1a) [F-P1-1] Unacked in-flight save stays dirty -> dispose({ flush: true }) re-sends it
+    const a = mkVault(() => new Promise(() => {}));
+    a.v.save('th-a', [{ role: 'user', content: 'unacked' }]);
+    assert.equal(a.v.flushDaemonSave(), true);
+    assert.equal(a.saves.length, 1);
+    a.v.dispose({ flush: true });
+    assert.equal(a.saves.length, 2, '[F-P1-1] dispose({flush:true}) must re-flush an unacked in-flight save');
+    assert.equal(a.saves[1].threads['th-a']?.[0]?.content, 'unacked');
+    t.mock.timers.tick(60000);
+    assert.equal(a.saves.length, 2, 'disposed vault must never retry');
+
+    // 1b) [F-P1-1] visibilitychange -> hidden flushes (and re-flushes while unacked); visible does not; dispose unbinds
+    const visL = new Map();
+    const vDoc = { visibilityState: 'visible', addEventListener: (ty, fn) => visL.set(ty, fn), removeEventListener: (ty, fn) => { if (visL.get(ty) === fn) visL.delete(ty); } };
+    const b = mkVault(() => new Promise(() => {}), { document: vDoc, addEventListener() {}, removeEventListener() {} });
+    assert.equal(typeof visL.get('visibilitychange'), 'function', 'vault must bind document visibilitychange');
+    b.v.save('th-b', [{ role: 'user', content: 'tab hide' }]);
+    visL.get('visibilitychange')();
+    assert.equal(b.saves.length, 0, 'visible-state visibilitychange must not flush');
+    vDoc.visibilityState = 'hidden';
+    visL.get('visibilitychange')();
+    assert.equal(b.saves.length, 1, '[F-P1-1] visibilitychange->hidden must flush pending save');
+    visL.get('visibilitychange')();
+    assert.equal(b.saves.length, 2, '[F-P1-1] unacked thread must be re-sent on the next hidden flush');
+    assert.deepEqual(Object.keys(b.saves[1].threads), ['th-b']);
+    b.v.dispose();
+    assert.equal(visL.has('visibilitychange'), false, 'dispose must remove visibilitychange listener');
+
+    // 1c) [F-P1-1] Failed save-vault (rejected, then ok:false) retries via 5s timer until acked
+    const c = mkVault((n) => (n === 1 ? Promise.reject(new Error('EPIPE')) : n === 2 ? Promise.resolve({ ok: false, error: 'io_busy' }) : Promise.resolve({ ok: true })));
+    c.v.save('th-c', [{ role: 'user', content: 'retry me' }]);
+    c.v.flushDaemonSave();
+    await settle();
+    t.mock.timers.tick(4999);
+    assert.equal(c.saves.length, 1, 'retry must wait the full 5s');
+    t.mock.timers.tick(1);
+    assert.equal(c.saves.length, 2, '[F-P1-1] rejected save-vault must auto-retry after 5s');
+    await settle();
+    t.mock.timers.tick(5000);
+    assert.equal(c.saves.length, 3, '[F-P1-1] ok:false save-vault must auto-retry after 5s');
+    assert.equal(c.saves[2].threads['th-c']?.[0]?.content, 'retry me');
+    await settle();
+    t.mock.timers.tick(60000);
+    assert.equal(c.saves.length, 3, 'acked save must stop the retry loop');
+    assert.equal(c.v.flushDaemonSave(), false, 'acked save must clear dirty state');
+    c.v.dispose();
+
+    // 1d) [F-P1-3] Failed load-vault: new local thread keys are held back (no clobber) until a re-hydrate succeeds and merges daemon history
+    let loadCalls = 0;
+    const dSaves = [];
+    const d = cmExtras.createSessionVault({ localStorage: makeStorage() }, {
+      isOnline: () => true,
+      call: (action, payload) => {
+        if (action === 'load-vault') {
+          loadCalls++;
+          return Promise.resolve(loadCalls === 1 ? { ok: false, error: 'daemon booting' } : { ok: true, threads: { 'th-x': [{ role: 'user', content: 'old1' }, { role: 'assistant', content: 'old2' }] }, archives: [] });
+        }
+        if (action === 'save-vault') dSaves.push(JSON.parse(JSON.stringify(payload)));
+        return Promise.resolve({ ok: true });
+      },
+    });
+    assert.equal(await d.hydrateFromDaemon(), false);
+    d.save('th-x', [{ role: 'user', content: 'new1' }]);
+    assert.equal(d.flushDaemonSave(), false, '[F-P1-3] unhydrated vault must hold back new thread keys');
+    assert.equal(dSaves.length, 0, '[F-P1-3] no save-vault may clobber unseen daemon history');
+    await settle();
+    assert.equal(loadCalls, 2, '[F-P1-3] held-back flush must re-trigger load-vault');
+    assert.deepEqual(d.load('th-x').map((m) => m.content), ['old1', 'old2', 'new1'], 'successful re-hydrate must prepend daemon history');
+    assert.equal(d.flushDaemonSave(), true, 'hydrated vault must release held keys');
+    assert.deepEqual(dSaves[0].threads['th-x'].map((m) => m.content), ['old1', 'old2', 'new1']);
+    d.dispose();
+  } finally {
+    t.mock.timers.reset();
+  }
+
+  // 1e) [F-P2-9] loadHistory / archiveAndNew skip re-archiving an unmodified loaded thread; a modified one is archived
+  const hv = cmExtras.createSessionVault({ localStorage: makeStorage() });
+  const { archivedId } = hv.archiveAndNew('k', [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a', modelLabel: 'M' }]);
+  assert.ok(archivedId);
+  const loaded1 = hv.loadHistory(archivedId, 'k', []);
+  const loaded2 = hv.loadHistory(archivedId, 'k', loaded1);
+  assert.equal(hv.listHistory().length, 1, '[F-P2-9] reloading an untouched loaded thread must not create a duplicate archive');
+  assert.equal(hv.archiveAndNew('k', loaded2).archivedId, '', '[F-P2-9] New Chat on an untouched loaded thread must not re-archive');
+  assert.equal(hv.listHistory().length, 1);
+  const loaded3 = hv.loadHistory(archivedId, 'k', []);
+  loaded3.push({ role: 'user', content: 'follow-up' });
+  hv.loadHistory(archivedId, 'k', loaded3);
+  assert.equal(hv.listHistory().length, 2, 'a modified loaded thread must still be archived');
+  hv.dispose();
+
+  // 1f) [F-P2-8] Archive localStorage quota throw -> removeItem so a stale blob cannot resurrect deleted archives on reload
+  const qStore = makeStorage();
+  qStore.setItem('ag_prism_cm_history_v1', JSON.stringify([
+    { id: 'arch-del', title: 'Doomed', updatedAt: 2, messages: [{ role: 'user', content: 'x' }] },
+    { id: 'arch-keep', title: 'Keep', updatedAt: 1, messages: [{ role: 'user', content: 'y' }] },
+  ]));
+  const removed = [];
+  const qWin = { localStorage: { getItem: qStore.getItem, removeItem: (k) => { removed.push(k); qStore.removeItem(k); }, setItem: (k, v) => { if (k === 'ag_prism_cm_history_v1') { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; } qStore.setItem(k, v); } } };
+  const qv = cmExtras.createSessionVault(qWin);
+  assert.equal(qv.listHistory().length, 2);
+  qv.deleteHistory('arch-del');
+  assert.ok(removed.includes('ag_prism_cm_history_v1'), '[F-P2-8] archive quota throw must call removeItem(ARCHIVE_STORAGE_KEY)');
+  assert.equal(qStore.getItem('ag_prism_cm_history_v1'), null);
+  assert.equal(cmExtras.createSessionVault({ localStorage: qStore }).listHistory().some((h) => h.id === 'arch-del'), false, '[F-P2-8] deleted archive must not resurrect after reload');
+  qv.dispose();
+
+  // ---- 2a) [F-P1-4] /compact re-entrancy lock (unit): duplicate trigger during the RPC is blocked, lock released on settle & on reject ----
+  const compactRes = { ok: true, compacted: true, compactedCount: 2, keptTailCount: 2, beforeTokens: 5000, afterTokens: 800, summary: 'Sum', anchorContent: '<context_summary>Sum</context_summary>' };
+  const mkMsgs = () => [{ role: 'user', content: 'Q1' }, { role: 'assistant', content: 'A1' }, { role: 'user', content: 'Q2' }, { role: 'assistant', content: 'A2' }];
+  const lockCalls = [], toasts = [];
+  let releaseCompact = null, lockMode = 'hold';
+  const lockBridge = { call: (action) => { lockCalls.push(action); return lockMode === 'reject' ? Promise.reject(new Error('boom')) : new Promise((r) => { releaseCompact = r; }); } };
+  let done1 = 0, done2 = 0;
+  const m1 = mkMsgs();
+  const first = uxPro.handleSlashCompact({ text: '/compact', active: { id: 'm1' }, messages: m1, bridge: lockBridge, isZh: false, toastCtl: { show: (msg, err) => toasts.push([msg, err]) }, onDone: () => { done1++; } });
+  const dupP = uxPro.handleSlashCompact({ text: '/compact again', active: { id: 'm1' }, messages: mkMsgs(), bridge: lockBridge, isZh: false, toastCtl: { show: (msg, err) => toasts.push([msg, err]) }, onDone: () => { done2++; } });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(lockCalls.length, 1, '[F-P1-4] concurrent duplicate /compact must NOT issue a second compact-chat RPC');
+  assert.equal(await dupP, true, 'duplicate /compact must be consumed (not sent as chat)');
+  assert.deepEqual(toasts[toasts.length - 1], ['Compacting context…', true]);
+  releaseCompact(compactRes);
+  assert.equal(await first, true);
+  assert.equal(done1, 1);
+  assert.equal(done2, 0, 'blocked duplicate must never run onDone');
+  assert.equal(m1.filter((m) => m.compaction).length, 1, 'exactly one checkpoint inserted');
+  lockMode = 'reject';
+  await assert.rejects(uxPro.handleSlashCompact({ text: '/compact', active: { id: 'm1' }, messages: mkMsgs(), bridge: lockBridge, isZh: false, toastCtl: { show() {} } }));
+  lockMode = 'hold';
+  const afterReject = uxPro.handleSlashCompact({ text: '/compact', active: { id: 'm1' }, messages: mkMsgs(), bridge: lockBridge, isZh: false, toastCtl: { show() {} } });
+  assert.equal(lockCalls.length, 3, 'lock must be released in finally after a rejected RPC');
+  releaseCompact(compactRes);
+  await afterReject;
+
+  // ---- 2b) [F-P2] Retry / Lower-Effort hidden on legacy persisted task labels (no fromTask flag) ----
+  const mkSimpleEl = (tag) => {
+    const attrs = new Map();
+    const el = {
+      nodeType: 1, tagName: String(tag).toUpperCase(), className: '', textContent: '', hidden: false, style: {}, children: [], listeners: {},
+      setAttribute(k, v) { attrs.set(k, String(v)); }, getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); }, hasAttribute(k) { return attrs.has(k); },
+      appendChild(c) { if (c) { c.parentElement = el; el.children.push(c); } return c; },
+      replaceChildren(...ns) { el.children = []; for (const n of ns) if (n) el.appendChild(n); },
+      addEventListener(ty, f) { el.listeners[ty] = f; },
+    };
+    return el;
+  };
+  const docStub = { documentElement: { getAttribute: () => 'en' }, createElement: mkSimpleEl, createTextNode: (s) => ({ nodeType: 3, textContent: String(s || '') }) };
+  const copyEn = ctxBridge.ui.getCopy(docStub);
+  const collectTxt = (n) => [n?.textContent || '', ...(n?.children || []).map(collectTxt)].join(' ');
+  const allNodes = (n) => [n, ...(n.children || []).flatMap(allNodes)];
+  const flatBtns = (n) => allNodes(n).filter((x) => x.tagName === 'BUTTON').map((x) => x.textContent);
+  const errCardBtns = (modelLabel) => {
+    const box = mkSimpleEl('div');
+    uxPro.renderErrorCard(docStub, box, { role: 'assistant', modelLabel, effort: 'max', error: true, errorText: 'Stream timed out', content: '[Error] Stream timed out' }, copyEn, { onRetry() {}, onRetryLowerEffort() {} });
+    return flatBtns(box);
+  };
+  for (const legacy of ['claude · 派单', 'gpt-5 · Task']) {
+    assert.equal(errCardBtns(legacy).some((s) => /retry/i.test(s)), false, `legacy task label "${legacy}" must hide Retry & Lower-Effort`);
+  }
+  for (const normal of ['claude', 'claude · Taskforce']) {
+    const bts = errCardBtns(normal);
+    assert.ok(bts.includes('Retry') && bts.some((s) => s.includes('Lower Effort')), `normal label "${normal}" must keep Retry & Lower-Effort (got ${bts})`);
+  }
+
+  // ---- 2c) partialOutputTokens renders 'N+?↓' on cards and 'Output: N+?' in Σ tooltip ----
+  const partCard = ctxBridge.ui.upsertMessageCard(docStub, null, { role: 'assistant', modelLabel: 'claude', content: 'Done', streaming: false, usage: { inputTokens: 12400, outputTokens: 340, partialOutputTokens: true } }, copyEn, {});
+  assert.ok(collectTxt(partCard).includes('12.4k↑/340+?↓'), `partial output must render 'N+?↓' (got ${collectTxt(partCard)})`);
+  const fullCard = ctxBridge.ui.upsertMessageCard(docStub, null, { role: 'assistant', modelLabel: 'claude', content: 'Done', streaming: false, usage: { inputTokens: 12400, outputTokens: 340 } }, copyEn, {});
+  assert.ok(collectTxt(fullCard).includes('12.4k↑/340↓') && !collectTxt(fullCard).includes('+?'));
+  assert.match(uxPro.computeSessionTokens([{ usage: { inputTokens: 100, outputTokens: 340, partialOutputTokens: true } }]).tooltip, /Output: 340\+\?$/);
+  assert.match(uxPro.computeSessionTokens([{ usage: { inputTokens: 100, outputTokens: 50 } }, { usage: { inputTokens: 100 } }]).tooltip, /Output: 50\+\?$/, 'known + unknown turns must render N+?');
+  assert.match(uxPro.computeSessionTokens([{ usage: { inputTokens: 100, outputTokens: 50 } }]).tooltip, /Output: 50$/);
+  const badge = mkSimpleEl('span');
+  uxPro.syncTokenBadge(badge, [{ usage: { inputTokens: 1500, outputTokens: 20, partialOutputTokens: true } }]);
+  assert.equal(badge.hidden, false);
+  assert.match(badge.title, /Output: 20\+\?$/);
+
+  // ---- 2d) custom-models-client.js integration: /compact onDone persists the CAPTURED (threadKey, messages) after a mid-RPC thread switch ----
+  const makeMiniEl = (tag, docRef) => {
+    const attrs = new Map(), listeners = new Map(), cls = new Set();
+    const el = {
+      nodeType: 1, tagName: String(tag).toUpperCase(), ownerDocument: docRef, parentElement: null, parentNode: null,
+      children: [], hidden: false, textContent: '', value: '', style: {},
+      get isConnected() { let cur = el; while (cur) { if (cur === docRef.documentElement) return true; cur = cur.parentElement; } return false; },
+      get className() { return [...cls].join(' '); },
+      set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'class') el.className = v; if (k === 'id') el.id = String(v); },
+      getAttribute(k) { return k === 'class' ? el.className : (attrs.has(k) ? attrs.get(k) : null); },
+      removeAttribute(k) { attrs.delete(k); }, hasAttribute(k) { return attrs.has(k); },
+      appendChild(ch) { if (!ch) return ch; if (ch.parentElement) ch.parentElement.children = ch.parentElement.children.filter((x) => x !== ch); ch.parentElement = el; ch.parentNode = el; el.children.push(ch); return ch; },
+      replaceChildren(...ns) { el.children.forEach((ch) => { ch.parentElement = ch.parentNode = null; }); el.children = []; for (const n of ns) if (n) el.appendChild(n); },
+      remove() { if (el.parentElement) { el.parentElement.children = el.parentElement.children.filter((x) => x !== el); el.parentElement = el.parentNode = null; } },
+      addEventListener(ty, fn) { if (!listeners.has(ty)) listeners.set(ty, []); listeners.get(ty).push(fn); },
+      removeEventListener(ty, fn) { if (listeners.has(ty)) listeners.set(ty, listeners.get(ty).filter((f) => f !== fn)); },
+      _listeners: listeners,
+      matches(sel) {
+        return String(sel || '').split(',').some((part) => {
+          const s = part.trim();
+          const mA = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(s);
+          if (mA) return mA[2] === undefined ? attrs.has(mA[1]) : attrs.get(mA[1]) === mA[2];
+          if (s.startsWith('.')) return cls.has(s.slice(1));
+          if (s.startsWith('#')) return el.id === s.slice(1);
+          return el.tagName.toLowerCase() === s.toLowerCase();
+        });
+      },
+      closest(sel) { let cur = el; while (cur) { if (cur.matches?.(sel)) return cur; cur = cur.parentElement; } return null; },
+      querySelectorAll(sel) { const out = []; const walk = (n) => { for (const ch of n.children || []) { if (ch.matches?.(sel)) out.push(ch); walk(ch); } }; walk(el); return out; },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      contains(target) { let cur = target; while (cur) { if (cur === el) return true; cur = cur.parentElement; } return false; },
+    };
+    return el;
+  };
+  const cDoc = {
+    title: 'Workspace',
+    createElement: (tg) => makeMiniEl(tg, cDoc), createElementNS: (_n, tg) => makeMiniEl(tg, cDoc),
+    createTextNode: (s) => ({ nodeType: 3, textContent: String(s || '') }),
+    getElementById: (id) => cDoc.documentElement.querySelector(`#${id}`),
+    addEventListener() {}, removeEventListener() {},
+    querySelector: (s) => cDoc.documentElement.querySelector(s),
+    querySelectorAll: (s) => cDoc.documentElement.querySelectorAll(s),
+  };
+  cDoc.documentElement = makeMiniEl('html', cDoc); cDoc.documentElement.setAttribute('data-ag-cs-lang', 'en');
+  cDoc.head = makeMiniEl('head', cDoc); cDoc.body = makeMiniEl('body', cDoc);
+  cDoc.documentElement.appendChild(cDoc.head); cDoc.documentElement.appendChild(cDoc.body);
+  const convView = cDoc.createElement('div');
+  convView.setAttribute('data-testid', 'conversation-view');
+  const CID_A = 'aaaaaaaa-1717-2222-3333-444444444444', CID_B = 'bbbbbbbb-1717-2222-3333-444444444444';
+  convView.setAttribute('data-cascade-id', CID_A);
+  cDoc.body.appendChild(convView);
+  const cRpc = [];
+  let compactReqId = null;
+  const cSb = {
+    document: cDoc, navigator: { language: 'en' }, console, localStorage: makeStorage(), innerWidth: 1440,
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
+    addEventListener() {}, removeEventListener() {},
+    __agPrismCustomModelsDisableAutoBoot: true,
+    __agPrismCustomModelsCall: (raw) => {
+      const req = JSON.parse(raw);
+      cRpc.push(req);
+      if (req.action === 'load-vault') cSb.__agPrismCustomModelsResolve?.(req.id, { ok: true, threads: { [CID_A]: mkMsgs(), [CID_B]: [{ role: 'user', content: 'Thread B msg' }] }, archives: [] });
+      else if (req.action === 'get-state') cSb.__agPrismCustomModelsResolve?.(req.id, { ok: true, activeModelId: 'm1', providers: [], models: [{ id: 'm1', displayName: 'Claude', enabled: true, reasoningEffort: 'high' }] });
+      else if (req.action === 'compact-chat') compactReqId = req.id;
+      else if (req.action !== 'save-vault') cSb.__agPrismCustomModelsResolve?.(req.id, { ok: true, skills: [], workspaceRoot: '/ws' });
+    },
+  };
+  cSb.window = cSb; cSb.globalThis = cSb;
+  const cVm = vm.createContext(cSb);
+  for (const rel of ['custom-models-context-bridge.js', 'custom-models-composer-extras.js', 'custom-models-ui-kit.js', 'custom-models-ux-pro.js', 'custom-models-settings-ui.js', 'custom-models-client.js']) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'vendor', 'custom-models', rel), 'utf8'), cVm, { filename: rel });
+  }
+  const ctl = cSb.__agPrismCustomModelsFactory({ window: cSb, document: cDoc });
+  await new Promise((r) => setTimeout(r, 30));
+  ctl.openDrawer('m1');
+  await new Promise((r) => setTimeout(r, 20));
+  const ta = cDoc.querySelector('.ag-cm-ta'), sendBtn = cDoc.querySelector('.ag-cm-send-round');
+  assert.ok(ta && sendBtn);
+  const clickSend = () => { for (const fn of sendBtn._listeners.get('click') || []) fn(); };
+  ta.value = '/compact';
+  clickSend();
+  await new Promise((r) => setTimeout(r, 10));
+  ta.value = '/compact';
+  clickSend(); // duplicate trigger while the first compact-chat RPC is in flight
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(cRpc.filter((r) => r.action === 'compact-chat').length, 1, '[F-P1-4] client duplicate /compact must not issue a 2nd compact-chat');
+  assert.equal(cRpc.filter((r) => r.action === 'chat-stream').length, 0, 'blocked /compact must not fall through to chat');
+  convView.setAttribute('data-cascade-id', CID_B); // user switches thread mid-RPC
+  ctl.sync();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(compactReqId !== null);
+  cSb.__agPrismCustomModelsResolve(compactReqId, compactRes);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(cDoc.querySelectorAll('[data-testid="prism-cm-compact-card"]').length, 0, 'thread B view must not render thread A checkpoint');
+  const storedA = JSON.parse(cSb.localStorage.getItem('ag_prism_cm_threads_v2') || '{}')[CID_A] || [];
+  assert.equal(storedA.filter((m) => m.compaction).length, 1, 'thread A must carry exactly one checkpoint');
+  ctl.destroy(); // dispose({ flush: true }) sends pending delta immediately
+  const lastSave = cRpc.filter((r) => r.action === 'save-vault').pop();
+  assert.ok(lastSave, 'destroy must flush pending vault delta');
+  assert.ok(lastSave.payload.threads[CID_A]?.some((m) => m.compaction), '[F-P1-4] onDone must save the captured thread A (key + messages)');
+  assert.equal(Object.prototype.hasOwnProperty.call(lastSave.payload.threads, CID_B), false, '[F-P1-4] onDone must not save the now-active thread B');
+});

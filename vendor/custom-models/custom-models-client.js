@@ -17,8 +17,8 @@
 
     const bridge = ex.createRpcBridge(win, BINDING_NAME);
     win.__agPrismCustomModelsBridge = G.__agPrismCustomModelsBridge = bridge;
-    const sessionVault = ex?.createSessionVault ? ex.createSessionVault(win, bridge) : null;
-    const draftStore = ex?.createDraftStore ? ex.createDraftStore(win) : null;
+    const sessionVault = ex.createSessionVault?.(win, bridge) || null;
+    const draftStore = ex.createDraftStore?.(win) || null;
 
     let destroyed = false, activeThreadKey = 'global', activeStreamId = '', hostSyncLimitIdx = 0, threadEpoch = 0, deferredCascadeId = null;
     let state = { activeModelId: '', providers: [], models: [], presets: [], protocols: [] };
@@ -35,20 +35,22 @@
     let wsBtnEl = null, agyChipEl = null, ctxChipEl = null, skillBtnEl = null, quoteChipEl = null, imgBarEl = null;
     let pinnedSkillsWrap = null, modelPillBtn = null, effortPillBtn = null, modePillBtn = null, popoverEl = null;
     let observer = null, syncScheduled = false, domSyncTimer = 0, domSyncRaf = 0, lastDomSyncAt = 0;
-    const popKeyNav = ex.createPopoverKeyNav ? ex.createPopoverKeyNav(() => popoverEl) : null;
+    const popKeyNav = ex.createPopoverKeyNav?.(() => popoverEl) || null;
     const isZhDoc = () => Boolean(getCopy(doc)?.secTitle?.includes('第三方'));
     const setSendBtnStop = (stop) => {
       if (!drawerSendBtn) return;
       sa(drawerSendBtn, 'data-stop', stop ? 'true' : null);
       drawerSendBtn.replaceChildren();
-      if (ex?.createUiIcon) drawerSendBtn.appendChild(ex.createUiIcon(doc, stop ? 'stopSq' : 'sendUp', 14));
+      if (ex.createUiIcon) drawerSendBtn.appendChild(ex.createUiIcon(doc, stop ? 'stopSq' : 'sendUp', 14));
       else drawerSendBtn.textContent = stop ? '■' : '↑';
     };
     const saveCur = () => sessionVault?.save(activeThreadKey, messages);
-    const showUndoSnap = (lbl, snapMsgs) => {
+    const toastKey = (k, err) => toastCtl?.show(getCopy(doc)[k], err);
+    const taskBusy = () => onDispatchedTaskEvent?.getLiveThreadMsgs?.(activeThreadKey) && (toastKey('taskBusy', true), 1);
+    const showUndoSnap = (lbl, snapMsgs, onUndo) => {
       if (!snapMsgs?.length || !undoBanner) return;
-      undoBanner.show(lbl, getCopy(doc).undoChat || 'Undo', () => {
-        messages = snapMsgs; saveCur();
+      undoBanner.show(lbl, getCopy(doc).undoChat, () => {
+        onUndo?.(); messages = snapMsgs; saveCur();
         renderAllMessages({ preserveScroll: true }); syncComposerControls();
       });
     };
@@ -65,6 +67,8 @@
     const isScrolledNearBottom = () => !drawerBodyEl || drawerBodyEl.scrollHeight - drawerBodyEl.scrollTop - (drawerBodyEl.clientHeight || 400) < 68;
     const getSettingsUi = () => win.__agPrismCustomModelsSettingsUi || G.__agPrismCustomModelsSettingsUi;
     const focusTa = () => { try { drawerTaEl?.focus?.(); } catch {} };
+    const fitTa = () => ex.autoResizeTextarea?.(drawerTaEl);
+    const chip = (el, icon, txt) => (ex.setChipIconAndText ? ex.setChipIconAndText(doc, el, icon, txt) : (el.textContent = txt));
     const openManagerModal = (editId) => { closePopover(); getSettingsUi()?.openModal?.({ state, editId: editId || '' }); };
     const getHostMetaFast = () => cb.probeHostConversationMeta?.(doc, win) || { cascadeId: '', candidateWorkspace: '', windowTitle: String(doc?.title || ''), turnCount: 0 };
 
@@ -82,11 +86,10 @@
       if (nextKey === activeThreadKey) return;
       undoBanner?.hide();
       if (drawerTaEl) draftStore?.set(activeThreadKey, drawerTaEl.value);
-      sessionVault.save(activeThreadKey, messages);
       activeThreadKey = nextKey;
       resolvedWorkspace = '';
       messages = onDispatchedTaskEvent?.getLiveThreadMsgs?.(activeThreadKey) || sessionVault.load(activeThreadKey);
-      if (drawerTaEl) { drawerTaEl.value = draftStore?.get(activeThreadKey) || ''; ex?.autoResizeTextarea?.(drawerTaEl); }
+      if (drawerTaEl) { drawerTaEl.value = draftStore?.get(activeThreadKey) || ''; fitTa(); }
       renderAllMessages();
       syncComposerControls();
     }
@@ -129,7 +132,7 @@
     }
 
     async function openTriggerAutocomplete(trigger) {
-      if (!popoverEl || !trigger || !ex?.renderTriggerAutocomplete) return;
+      if (!popoverEl || !trigger || !ex.renderTriggerAutocomplete) return;
       activeTrigger = trigger; openPopoverKind = `trigger-${trigger.kind}`; popoverEl.replaceChildren();
       if (fileTrigTimer) { clearTimeout(fileTrigTimer); fileTrigTimer = 0; }
       const lookupQuickFiles = async () => {
@@ -172,7 +175,7 @@
           closePopover(); void refreshEnvAndWorkspace(true);
         },
         onLoadHistory: (archiveId) => {
-          if (activeStreamId) return;
+          if (activeStreamId || taskBusy()) return;
           const loaded = sessionVault?.loadHistory?.(archiveId, activeThreadKey, messages);
           if (loaded) { threadEpoch++; undoBanner?.hide?.(); messages = loaded; renderAllMessages(); syncComposerControls(); }
           closePopover();
@@ -196,7 +199,7 @@
         onToggleSkill: (name, isPinned) => {
           if (isPinned) pinnedSkills = pinnedSkills.filter((x) => x !== name);
           else if (pinnedSkills.length < 3) pinnedSkills = [...pinnedSkills, name];
-          else toastCtl?.show(isZhDoc() ? '最多同时置顶 3 个 Skill' : 'Max 3 pinned skills', true);
+          else toastKey('maxSkills', true);
           closePopover(); syncComposerControls();
         },
       });
@@ -210,7 +213,7 @@
       if (wsBtnEl) {
         const activeWs = getExplicitWs() || resolvedWorkspace;
         const shortWs = activeWs ? activeWs.replace(/\\/g, '/').split('/').filter(Boolean).pop() || activeWs : '';
-        ex?.setChipIconAndText ? ex.setChipIconAndText(doc, wsBtnEl, 'folder', shortWs || copy.wsUnset) : (wsBtnEl.textContent = shortWs || copy.wsUnset);
+        chip(wsBtnEl, 'folder', shortWs || copy.wsUnset);
         wsBtnEl.title = activeWs || copy.wsUnset;
       }
       if (agyChipEl) { agyChipEl.textContent = useAgyPrompt ? fmt(copy.agyOn, [availableSkills.length]) : copy.agyOff; sa(agyChipEl, 'data-on', useAgyPrompt ? '1' : '0'); }
@@ -221,36 +224,28 @@
         else if (liveSelection) { quoteChipEl.hidden = false; sa(quoteChipEl, 'data-on', '0'); quoteChipEl.textContent = fmt(copy.quoteSel, [liveSelection.length]); }
         else quoteChipEl.hidden = true;
       }
-      if (pinnedSkillsWrap && ex?.renderPinnedSkillChips) {
+      if (pinnedSkillsWrap && ex.renderPinnedSkillChips) {
         ex.renderPinnedSkillChips(doc, pinnedSkillsWrap, pinnedSkills, mk, (sName) => { pinnedSkills = pinnedSkills.filter((x) => x !== sName); syncComposerControls(); });
       }
       if (imgBarEl) {
         const iSig = pendingImages.map((x, i) => `${i}:${x.name || ''}:${(x.data || x.dataUrl || '').length}`).join('|');
         if (imgBarEl.__sig !== iSig) {
           imgBarEl.__sig = iSig;
-          ex?.renderPendingImageChips ? ex.renderPendingImageChips(doc, imgBarEl, pendingImages, (idx) => { pendingImages.splice(idx, 1); syncComposerControls(); }) : (imgBarEl.replaceChildren(), imgBarEl.hidden = !pendingImages.length);
+          ex.renderPendingImageChips ? ex.renderPendingImageChips(doc, imgBarEl, pendingImages, (idx) => { pendingImages.splice(idx, 1); syncComposerControls(); }) : (imgBarEl.replaceChildren(), imgBarEl.hidden = !pendingImages.length);
         }
       }
-      if (tokBadgeEl && ex?.computeSessionTokens) {
-        const ts = ex.computeSessionTokens(messages);
-        tokBadgeEl.hidden = !(ts.total > 0);
-        if (ts.total > 0) {
-          tokBadgeEl.textContent = `Σ ${ts.total >= 1000 ? `${(ts.total / 1000).toFixed(1)}k` : ts.total}`;
-          tokBadgeEl.title = ts.tooltip || '';
-          sa(tokBadgeEl, 'data-warn', ts.warn ? '1' : null);
-        }
-      }
+      if (tokBadgeEl) ex.syncTokenBadge?.(tokBadgeEl, messages);
       syncActiveModelPillsOnly();
       if (modePillBtn) {
         const lbl = writeMode === 'auto' ? copy.modeAuto : copy.modeConfirm;
-        ex?.setChipIconAndText ? ex.setChipIconAndText(doc, modePillBtn, writeMode === 'auto' ? 'bolt' : 'shield', lbl) : (modePillBtn.textContent = lbl);
+        chip(modePillBtn, writeMode === 'auto' ? 'bolt' : 'shield', lbl);
         sa(modePillBtn, 'data-on', writeMode === 'auto' ? '1' : '0');
       }
     }
 
     const bumpTools = (m) => (m ? ((m.__toolsVer = (m.__toolsVer || 0) + 1), patchMessageInPlace(m)) : renderAllMessages({ preserveScroll: true }));
     const restoreUserToComposer = (u) => {
-      if (drawerTaEl) { drawerTaEl.value = u.content === '(Attached image)' ? '' : u.content || ''; ex?.autoResizeTextarea?.(drawerTaEl); }
+      if (drawerTaEl) { drawerTaEl.value = u.content === '(Attached image)' ? '' : u.content || ''; fitTa(); }
       if (Array.isArray(u.images)) pendingImages.push(...u.images.slice(0, Math.max(0, 4 - pendingImages.length)));
     };
 
@@ -265,32 +260,33 @@
         if (r?.ok) { ev.undone = true; bumpTools(ownerMsg); saveCur(); }
       },
       onRelay: (txt, autoSubmit) => {
-        if (cb.injectIntoHostComposer(doc, win, txt, Boolean(autoSubmit)) && !autoSubmit) toastCtl?.show(isZhDoc() ? '已填入主会话输入框' : 'Inserted into main composer', false);
+        if (cb.injectIntoHostComposer(doc, win, txt, Boolean(autoSubmit)) && !autoSubmit) toastKey('insertedMain', false);
       },
       onEditUser: (uMsg) => {
         if (activeStreamId || (uMsg.content === '(Attached image)' && !uMsg.images?.length)) return;
         const idx = messages.indexOf(uMsg);
         if (idx < 0) return;
-        showUndoSnap(isZhDoc() ? '已回退该轮及后续消息' : 'Rewound from edited turn', messages.slice());
+        showUndoSnap(getCopy(doc).rewound, messages.slice());
         messages.splice(idx); restoreUserToComposer(uMsg);
         saveCur(); renderAllMessages({ preserveScroll: true }); syncComposerControls(); focusTa();
       },
       onInsertCode: (codeTxt) => {
         if (!drawerTaEl) return;
         drawerTaEl.value = `${drawerTaEl.value ? `${drawerTaEl.value}\n\n` : ''}\`\`\`\n${String(codeTxt || '').trim()}\n\`\`\``;
-        ex?.autoResizeTextarea?.(drawerTaEl); focusTa();
+        fitTa(); focusTa();
       },
-      onRetry: (failedMsg) => {
-        if (activeStreamId) return;
-        const idx = messages.indexOf(failedMsg), prevUser = idx > 0 ? messages[idx - 1] : null;
-        if (!prevUser || prevUser.role !== 'user' || (prevUser.content === '(Attached image)' && !prevUser.images?.length)) return;
-        messages.splice(idx - 1, 2); restoreUserToComposer(prevUser);
+      onRetry: (m) => {
+        if (activeStreamId || m?.fromTask) return;
+        const i = messages.indexOf(m), u = i > 0 ? messages[i - 1] : null;
+        if (!u || u.role !== 'user' || (u.content === '(Attached image)' && !u.images?.length)) return;
+        messages.splice(i - 1, 2); restoreUserToComposer(u);
         renderAllMessages({ preserveScroll: true }); void submitPrompt();
       },
-      onRetryLowerEffort: (failedMsg) => {
-        const curIdx = EFFORT_KEYS.indexOf(failedMsg?.effort || currentEffort);
-        if (curIdx > 0) { currentEffort = EFFORT_KEYS[curIdx - 1]; syncActiveModelPillsOnly(); }
-        cachedCardCallbacks.onRetry(failedMsg);
+      onRetryLowerEffort: (m) => {
+        if (activeStreamId || m?.fromTask) return;
+        const i = EFFORT_KEYS.indexOf(m?.effort || currentEffort);
+        if (i > 0) { currentEffort = EFFORT_KEYS[i - 1]; syncActiveModelPillsOnly(); }
+        cachedCardCallbacks.onRetry(m);
       },
       onSwitchModel: () => openPopover('model'),
       onOpenManager: () => openManagerModal(state.activeModelId),
@@ -315,7 +311,7 @@
         const snap = messages.slice();
         const cnt = targetMsg.role === 'user' && messages[idx + 1]?.role === 'assistant' && !messages[idx + 1].streaming ? 2 : 1;
         messages.splice(idx, cnt);
-        showUndoSnap(isZhDoc() ? '已删除该轮对话' : 'Turn deleted', snap);
+        showUndoSnap(getCopy(doc).turnDeleted, snap);
         saveCur(); renderAllMessages({ preserveScroll: true }); syncComposerControls();
       },
     };
@@ -326,10 +322,10 @@
       const copy = getCopy(doc);
       drawerBodyEl.replaceChildren();
       if (!messages.length) {
-        if (ex?.renderEmptyState) {
+        if (ex.renderEmptyState) {
           ex.renderEmptyState(doc, drawerBodyEl, copy, (promptTxt, useSel) => {
             if (useSel && liveSelection) attachedQuote = liveSelection.slice(0, 8000);
-            if (drawerTaEl) { drawerTaEl.value = promptTxt; draftStore?.set(activeThreadKey, promptTxt); ex?.autoResizeTextarea?.(drawerTaEl); focusTa(); }
+            if (drawerTaEl) { drawerTaEl.value = promptTxt; draftStore?.set(activeThreadKey, promptTxt); fitTa(); focusTa(); }
             syncComposerControls();
           });
         } else ap(drawerBodyEl, mk(doc, 'div', 'ag-cm-empty', copy.emptyHint));
@@ -377,27 +373,29 @@
         onToggleAgy: () => { useAgyPrompt = !useAgyPrompt; syncComposerControls(); },
         onToggleDock: () => { dockCtl?.toggleDocked?.(); syncComposerControls(); },
         onNewChat: () => {
-          closePopover(); threadEpoch++;
+          closePopover();
+          if (taskBusy()) return;
+          threadEpoch++;
           if (activeStreamId) {
             const sid = activeStreamId; activeStreamId = ''; cancelledStreams.add(sid); void bridge.call('cancel-chat', { streamId: sid });
             setSendBtnStop(false);
           }
           const snap = sessionVault?.archiveAndNew ? sessionVault.archiveAndNew(activeThreadKey, messages) : (sessionVault?.clear(activeThreadKey), null);
-          if (snap?.restoredMessages?.length) showUndoSnap(copy.archivedToast || 'Archived', snap.restoredMessages);
+          if (snap?.restoredMessages?.length) showUndoSnap(copy.archivedToast, snap.restoredMessages, () => snap.archivedId && sessionVault.deleteHistory(snap.archivedId));
           messages = []; renderAllMessages(); syncComposerControls();
         },
         onOpenManager: () => openManagerModal(state.activeModelId),
         onHideDrawer: hideDrawer,
         onAddImg: (im) => {
           if (pendingImages.length < 4) { pendingImages.push(im); syncComposerControls(); }
-          else toastCtl?.show(isZhDoc() ? '单条消息最多附带 4 张图片' : 'Max 4 images per message', true);
+          else toastKey('maxImgs', true);
         },
-        onErrImg: (reason) => toastCtl?.show(reason || getCopy(doc).imgTooLarge || 'Image too large', true),
+        onErrImg: (reason) => toastCtl?.show(reason || getCopy(doc).imgTooLarge, true),
         onToggleQuote: () => { attachedQuote = attachedQuote ? '' : liveSelection; syncComposerControls(); },
         onInputTa: () => {
           draftStore?.set(activeThreadKey, drawerTaEl.value);
-          ex?.autoResizeTextarea?.(drawerTaEl);
-          const trig = ex?.detectComposerTrigger?.(drawerTaEl);
+          fitTa();
+          const trig = ex.detectComposerTrigger?.(drawerTaEl);
           if (trig) void openTriggerAutocomplete(trig);
           else if (openPopoverKind.startsWith('trigger-')) closePopover();
         },
@@ -409,7 +407,7 @@
         onSendOrStop: () => { void handleSendOrStop(); },
       });
       ({ drawerEl, dockCtl, scrollFab, undoBanner, toastCtl, wsBtnEl, agyChipEl, dockBtnEl, histBtnEl, drawerBodyEl, popoverEl, ctxChipEl, skillBtnEl, pinnedSkillsWrap, quoteChipEl, tokBadgeEl, imgBarEl, drawerTaEl, modelPillBtn, effortPillBtn, modePillBtn, drawerSendBtn } = refs);
-      syncComposerControls(); ex?.autoResizeTextarea?.(drawerTaEl); renderAllMessages(); void refreshEnvAndWorkspace(false);
+      syncComposerControls(); fitTa(); renderAllMessages(); void refreshEnvAndWorkspace(false);
       return drawerEl;
     }
 
@@ -431,21 +429,22 @@
       const text = String(drawerTaEl?.value || '').trim();
       if (!text && pendingImages.length === 0) return;
       drawerTaEl.value = ''; draftStore?.set(activeThreadKey, ''); drawerTaEl.placeholder = getCopy(doc).placeholder;
-      ex?.autoResizeTextarea?.(drawerTaEl);
-      if (!pendingImages.length && await ex?.handleSlashCompact?.({ text, active, messages, bridge, toastCtl, isZh: isZhDoc(), workspaceRoot: getExplicitWs() || resolvedWorkspace, onDone: () => { sessionVault?.save(activeThreadKey, messages); renderAllMessages(); syncComposerControls(); } })) return;
+      fitTa();
+      const threadMsgs = messages, threadKey = activeThreadKey, epochSnap = threadEpoch;
+      const keepThread = () => (epochSnap === threadEpoch || threadKey !== activeThreadKey) && sessionVault?.save(threadKey, threadMsgs);
+      if (!pendingImages.length && await ex.handleSlashCompact?.({ text, active, messages: threadMsgs, bridge, toastCtl, isZh: isZhDoc(), workspaceRoot: getExplicitWs() || resolvedWorkspace, onDone: () => { keepThread(); if (threadMsgs === messages) { renderAllMessages(); syncComposerControls(); } } })) return;
 
       const limit = CTX_LIMIT_STEPS[hostSyncLimitIdx], hostSnap = getHostSnapshotForSend();
       const quoteSnap = attachedQuote, skillsSnap = [...pinnedSkills], imgsSnap = pendingImages.splice(0, pendingImages.length);
       attachedQuote = '';
       syncComposerControls();
 
-      const threadMsgs = messages, threadKey = activeThreadKey, epochSnap = threadEpoch;
       threadMsgs.push({ role: 'user', content: text || '(Attached image)', images: imgsSnap });
       const assistantMsg = { role: 'assistant', modelLabel: active.displayName, effort: currentEffort, content: '', reasoning: '', toolEvents: [], streaming: true };
       threadMsgs.push(assistantMsg);
       renderAllMessages();
 
-      const streamId = `cm-${Date.now()}`;
+      const t0 = Date.now(), streamId = `cm-${t0}`;
       activeStreamId = streamId;
       setSendBtnStop(true); syncPillUI();
 
@@ -473,12 +472,12 @@
       if (activeStreamId === streamId) activeStreamId = '';
       const wasStopped = cancelledStreams.delete(streamId) || /cancelled by user|aborted|stopped by user/i.test(String(res?.error || ''));
       assistantMsg.streaming = false;
+      assistantMsg.latencyMs = res?.latencyMs || Math.max(1, Date.now() - t0);
+      if (res?.usage) assistantMsg.usage = res.usage;
       if (res && res.ok) {
         assistantMsg.content = res.content || assistantMsg.content;
         assistantMsg.reasoning = res.reasoning || assistantMsg.reasoning;
         if (Array.isArray(res.toolEvents)) { assistantMsg.toolEvents = res.toolEvents; assistantMsg.__toolsVer = (assistantMsg.__toolsVer || 0) + 1; }
-        assistantMsg.latencyMs = res.latencyMs;
-        if (res.usage) assistantMsg.usage = res.usage;
         if (res.compaction) ex.insertCompactionCheckpoint?.(threadMsgs, res.compaction, historyPayload.__refs || 1);
         if (res.workspaceRoot && threadKey === activeThreadKey && !getExplicitWs()) resolvedWorkspace = res.workspaceRoot;
         if (!isOpen()) hasUnreadBg = true;
@@ -492,7 +491,7 @@
       }
       if (!activeStreamId) setSendBtnStop(false);
       if (messages === threadMsgs) res?.compaction ? renderAllMessages() : patchMessageInPlace(assistantMsg);
-      if (epochSnap === threadEpoch || threadKey !== activeThreadKey) sessionVault?.save(threadKey, threadMsgs);
+      keepThread();
       if (deferredCascadeId !== null && !activeStreamId) syncThreadForCascade(deferredCascadeId);
       syncComposerControls();
     }
@@ -610,7 +609,7 @@
       const { quote = '', prompt = '', modelId = '', autoSend = false } = opts || {};
       openDrawerWithModel(modelId || '');
       if (quote) attachedQuote = String(quote).slice(0, 8000);
-      if (prompt && drawerTaEl) { drawerTaEl.value = String(prompt); ex?.autoResizeTextarea?.(drawerTaEl); }
+      if (prompt && drawerTaEl) { drawerTaEl.value = String(prompt); fitTa(); }
       syncComposerControls(); focusTa();
       if (autoSend && !activeStreamId && (prompt || quote)) {
         if (!drawerTaEl.value && quote) drawerTaEl.value = 'Please analyze the attached snippet.';

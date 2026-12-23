@@ -217,6 +217,7 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
       let sentContent = '';
       let sentReasoning = '';
       let sentToolsVer = -1;
+      let orphanCancelled = false;
       const flushChunk = () => {
         throttledTimer = null;
         if (!latestChunk || !checkCtx()) return;
@@ -252,6 +253,14 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
       try {
         result = await svc.handleAction(action, actionPayload, {
           onChunk: (chunk) => {
+            if (orphanCancelled) return;
+            if (entry.session?.closed || !checkCtx()) {
+              // Renderer reloaded/crashed: cancel the orphaned stream so it stops editing files and frees its slot.
+              orphanCancelled = true;
+              latestChunk = null;
+              try { svc.cancelStream({ streamId: actionPayload?.streamId }); } catch {}
+              return;
+            }
             latestChunk = chunk;
             const nextTv = typeof chunk?.toolEventsVersion === 'number' ? chunk.toolEventsVersion : -1;
             const urgent =
@@ -269,16 +278,12 @@ export async function handleCustomModelsBinding(rpc, entry, payload, executionCo
             }
           },
         });
-        if (throttledTimer) {
-          clearTimeout(throttledTimer);
-          throttledTimer = null;
-          flushChunk();
-        }
       } finally {
         if (throttledTimer) {
           clearTimeout(throttledTimer);
           throttledTimer = null;
         }
+        if (latestChunk) flushChunk();
       }
       } else {
         result = await svc.handleAction(action, actionPayload);
