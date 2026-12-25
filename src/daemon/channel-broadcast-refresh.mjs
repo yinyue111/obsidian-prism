@@ -22,6 +22,7 @@ import {
   syncPersistentNewDocScript,
   recordPersistentEvalOutcome,
 } from './channel-sync-primitives.mjs';
+import { pushInitialCustomModelsStateToEntry } from './custom-models-rpc.mjs';
 
 export async function runBroadcastConfigRefresh(orch) {
   orch._broadcastPending = true;
@@ -197,9 +198,13 @@ export async function runBroadcastConfigRefresh(orch) {
                       entry.periodicPickerFullDelivered = false;
                     }
                   }
-                  if (BINDING_BY_CHANNEL[id]) await ensureChannelBinding(orch, entry, id);
+                  if (BINDING_BY_CHANNEL[id]) {
+                    const bound = await ensureChannelBinding(orch, entry, id);
+                    if (!bound && id === 'customModels') continue;
+                  }
                   const evalRes = await evalChannelExpressionSafe(entry.session, snap, 0);
                   await recordPersistentEvalOutcome(orch, entry, spec, evalRes, { chHash: hash, chSig: sig, scriptId: entry[f.scriptField], stage: 'broadcast' });
+                  if (id === 'customModels') pushInitialCustomModelsStateToEntry(orch, entry);
                 }
               } else if (!enabled && (hadBefore || (!isAlwaysOnTrackable(spec) && id !== 'omni' && !orch.isChannelEnabled(spec, currentCfg))) && !skippedStale && !entry.session.closed) {
                 if (BINDING_MANAGED_SET.has(id)) await removeChannelBinding(orch, entry, id);

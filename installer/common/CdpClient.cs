@@ -842,9 +842,9 @@ namespace AgyClaudeStyle
         private static readonly string[] AutoOnOffValues = new string[]{"auto","on","off"};
         private static readonly string[] StrictOnBoolKeys = new string[]{"ignoreReducedMotion","sidebarCompact","codeLigatures","autoArchiveOnExit","prismDockPinned","telemetrySpeedCard"};
         private static readonly string[] NotOffBoolKeys = new string[]{"homeGlow","composerPrismRim","smoothCaret","contextMenu","showDownloadableContent","telemetryPassiveQuotaOnly","themeAutoUpdate"};
-        private static readonly string[] BoolToOnOffKeys = new string[]{"telemetryModule","effortSliderModule","effortMemory","sidebarNavFold","projectPartitions","omniModule","sidebarStudio","autoUpdate","sidePanelVerticalTabs","customCss","promptEnhancer","contextGuard","storageGuard","hostPerf","composerDrafts","inlineDiff","strictInputFocus","batterySaver","codexFlow","sideStage","sideStageMiniPod","nativeSkin","convReorder"};
+        private static readonly string[] BoolToOnOffKeys = new string[]{"telemetryModule","effortSliderModule","effortMemory","sidebarNavFold","projectPartitions","omniModule","sidebarStudio","autoUpdate","sidePanelVerticalTabs","customCss","promptEnhancer","contextGuard","storageGuard","hostPerf","composerDrafts","inlineDiff","strictInputFocus","batterySaver","codexFlow","sideStage","sideStageMiniPod","nativeSkin","convReorder","customModelsModule"};
 
-        // Schema (88)
+        // Schema (98)
         private static readonly string[,] EnumSchemaSpecs = new string[,]
         {
             {"borealisHomePreset","terracotta","terracotta,porcelain,lilac_mint,deep_night"},
@@ -857,7 +857,7 @@ namespace AgyClaudeStyle
             {"chatFont","default","default,system-sans,noto-sans,inter,harmony,custom"},{"uiFontSize","default","default,12px,14px,16px"},{"codeFont","default","default,jetbrains,cascadia,sfmono,custom"},{"ambientIntensity","100","0,35,70,100"},
             {"darkAura","subtle","subtle,balanced,vivid"},{"thoughtView","immersive","immersive,bilingual"},{"omniModule","on","O"},{"linkTarget","builtin","builtin,external"},{"sidebarStudio","off","O"},{"hostLocalization","auto","A"},
             {"autoUpdate","off","O"},{"updateChannel","stable","stable,beta"},{"sidePanelVerticalTabs","off","O"},{"customCss","off","O"},{"uiFont","default","default,system-sans,noto-sans,inter,harmony,custom"},
-            {"terminalFont","default","default,jetbrains,cascadia,sfmono,nerd-mono,custom"},{"promptEnhancer","off","O"},{"contextGuard","off","O"},{"compactThreshold","80","off,75,80,85,90"},{"storageGuard","on","O"},{"hostPerf","on","O"},{"composerDrafts","off","O"},{"inlineDiff","on","O"},{"strictInputFocus","on","O"},{"batterySaver","off","O"},{"codexFlow","on","O"},{"sideStage","on","O"},{"sideStageMiniPod","off","O"},{"nativeSkin","on","O"},{"convReorder","on","O"}
+            {"terminalFont","default","default,jetbrains,cascadia,sfmono,nerd-mono,custom"},{"promptEnhancer","off","O"},{"contextGuard","off","O"},{"compactThreshold","80","off,75,80,85,90"},{"storageGuard","on","O"},{"hostPerf","on","O"},{"composerDrafts","off","O"},{"inlineDiff","on","O"},{"strictInputFocus","on","O"},{"batterySaver","off","O"},{"codexFlow","on","O"},{"sideStage","on","O"},{"sideStageMiniPod","off","O"},{"nativeSkin","on","O"},{"convReorder","on","O"},{"customModelsModule","on","O"}
         };
         private static readonly string[] BoolSchemaDefaultTrueKeys = new string[]{"homeRipple","homeGlow","composerRestyle","composerPrismRim","sidebarRestyle","smoothCaret","contextMenu","showDownloadableContent","themeAutoUpdate"};
         private static readonly string[] BoolSchemaDefaultFalseKeys = new string[]{"ignoreReducedMotion","sidebarCompact","codeLigatures","autoArchiveOnExit","prismDockPinned","telemetrySpeedCard","telemetryPassiveQuotaOnly"};

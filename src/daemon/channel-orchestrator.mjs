@@ -52,6 +52,8 @@ import {
   refreshCustomAssetsChannel,
 } from './channel-entry-deliver.mjs';
 import { verifyAndHealEntry, verifyAndHealEntryUnlocked } from './session-heal.mjs';
+import { attachDaemonCustomModelsBroadcaster } from './custom-models-rpc.mjs';
+import { resolveTrustedBroadcastContextId } from './rpc-dispatcher.mjs';
 
 const require = createRequire(import.meta.url);
 const { syncMascotFeatureOnPatch } = require('../config/schema.cjs');
@@ -97,6 +99,7 @@ export class ChannelOrchestrator {
       wallpaperService: deps.wallpaperService || null,
       suggesterService: deps.suggesterService || null,
       promptEnhancerService: deps.promptEnhancerService || null,
+      customModelsService: deps.customModelsService || null,
       onOmniServerStarted: (srv) => {
         const cdp = this.getCdp();
         if (typeof cdp?.buildOmniClientExpression === 'function') {
@@ -114,6 +117,7 @@ export class ChannelOrchestrator {
           this.setChannelExpr('sidebar', this.buildSidebarExprForCurrentClient());
         }
       },
+      onCustomModelsServiceStarted: (svc) => attachDaemonCustomModelsBroadcaster(svc, () => this.sessionRegistry?.sessions, resolveTrustedBroadcastContextId),
     });
 
     this.swarmManager = new SwarmSessionManager({
@@ -668,6 +672,7 @@ export class ChannelOrchestrator {
   ensureSuggesterService() { return this.services.ensureSuggesterService(); }
   ensurePromptEnhancerService() { return this.services.ensurePromptEnhancerService(); }
   ensureCodexMediaService() { return this.services.ensureCodexMediaService(); }
+  ensureCustomModelsService() { return this.services.ensureCustomModelsService(); }
   ensureComposerDraftsStore() {
     if (this.services?._disposing || this.services?._composerDraftsStopped) return null;
     if (this._deps && this._deps.composerDraftsStore) {

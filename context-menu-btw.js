@@ -89,7 +89,7 @@ const gCid = (el) => {
   const ac = String(ga(a, 'data-cascade-id') || a?.dataset?.cascadeId || '').trim(); if (ac) return ac;
   const m = String((env.loc || win?.location || G.location)?.pathname || '').match(/\/c\/([^/?#]+)/);
   if (m?.[1]) return safe(() => decodeURIComponent(m[1])) || m[1];
-  const row = qs('[data-testid="conversation-row-sidebar"][data-selected="true"]') || qs('[data-cascade-id]');
+  const row = qs('[data-testid="conversation-row-sidebar"][data-selected="true"]');
   return String(ga(row, 'data-cascade-id') || row?.dataset?.cascadeId || '').trim();
 };
 const ddMod = () => mod('__agPrismComposerDraftsDom', 'draftDom'), edTxt = (ed) => String(isFld(ed) ? (ed.value ?? '') : (ed.textContent ?? '')).replace(/\u200B/g, '').trim();
@@ -111,7 +111,7 @@ const insT = (ed, text) => {
   if (!ed || !text) return;
   const dd = ddMod(); safe(() => mod('__agPrismStrictInputFocus', 'strictFocus')?.allowReturnFocus?.(doc, ed, 280));
   if (typeof dd?.appendEditorPlainText === 'function' && dd.appendEditorPlainText(win, doc, ed, text)) return;
-  safe(() => ed.focus?.()); let emit = 0;
+  safe(() => ed.focus?.());
   if (isFld(ed)) {
     const v = String(ed.value || '') + text, d = safe(() => Object.getOwnPropertyDescriptor(W['HTML' + (/^I/i.test(ed.tagName) ? 'Input' : 'TextArea') + 'Element']?.prototype, 'value'));
     if (d?.set) safe(() => d.set.call(ed, v)); else ed.value = v;
@@ -251,6 +251,8 @@ if (!spec) {
   spec = ctx && zm?.buildMenuSpec ? zm.buildMenuSpec(ctx, { doc, win, cfg: { language: lang }, triggerBtw: runBtw, triggerSlash: runCmd, onToast: toast, portal: getPo(), onAuxAction: env.onAuxAction || win?.__agPrismOmni?.handleAuxAction }) : fbSpec(sel);
 }
 if (!spec) return null;
+const cm = mod('__agPrismCustomModels');
+if (cm) spec = cm.augCtxSpec ? cm.augCtxSpec(spec, sel, lang, opts.ctx) : (cm.openWithContext && spec.zone === 'conversation' ? { ...spec, items: [...(spec.items || []), { id: 'copilot', label: 'Copilot', run: () => cm.openWithContext({ quote: sel }) }] } : spec);
 aZone = spec.zone || 'conversation';
 const el = mkBox('ag-cs-ctx-menu', { tabindex: '-1', 'data-ag-cs-ctx-mode': sel ? 'selection' : 'plain', 'data-ag-cs-ctx-zone': aZone, 'data-ag-cs-ctx-lang': lang });
 const qaList = Array.isArray(spec.quickActions) ? spec.quickActions.slice(0, 4) : [], qaIds = new Set(qaList.map((q) => q.id)), rows = (Array.isArray(spec.items) ? spec.items : []).filter((r) => r && (r.separator || !qaIds.has(r.id))).slice(0, 9);

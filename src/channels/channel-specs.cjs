@@ -15,6 +15,7 @@ const {
 } = require('./channel-specs-assets.cjs');
 const { THEME_PACK_SPECS } = require('./channel-specs-theme-pack.cjs');
 const { ADDON_CHANNEL_SPECS } = require('./channel-specs-addons.cjs');
+const { CUSTOM_MODELS_SPECS } = require('./channel-specs-custom-models.cjs');
 
 // 静态元数据清单（全部 26 条延迟/按需通道 Ch2~Ch26 唯一真相源）
 const CHANNEL_STATIC_SPECS = Object.freeze([
@@ -560,6 +561,7 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
   }),
   ...THEME_PACK_SPECS,
   ...ADDON_CHANNEL_SPECS,
+  ...CUSTOM_MODELS_SPECS,
 ]);
 
 // 从唯一真相源自动派生：磁盘缓存键清单、缓存格式映射、Runtime 下沉通道 ID 清单

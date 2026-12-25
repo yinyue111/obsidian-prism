@@ -347,7 +347,7 @@ test('5. Ch27 off-state is 0 B and host-ls-bridge.js enforces allowlist and non-
   vm.runInNewContext(src, sandbox);
 
   const bridge = sandbox.window.__agPrismHostLsBridge;
-  assert.ok(bridge && bridge.version === 1);
+  assert.ok(bridge && bridge.version >= 2);
   assert.equal(await bridge.callLs('secretMethod', {}), null);
   assert.deepEqual(await bridge.callLs('getCodeActionDiff', {}), { diff: 'ok' });
 
@@ -359,6 +359,69 @@ test('5. Ch27 off-state is 0 B and host-ls-bridge.js enforces allowlist and non-
 
   assert.equal(bridge.readStepMeta(null), null);
   assert.equal(bridge.readTurnMeta(null), null);
+});
+
+test('5b. [OPT-7] host-ls-bridge v2 hot-reloads v1 and readCascadeId prefers conversation-view over earlier sidebar rows', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'runtime', 'host-ls-bridge.js'), 'utf8');
+
+  const makeMockDoc = (nodes) => ({
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    querySelector: (sel) => {
+      const branches = String(sel).split(',').map((s) => s.trim()).filter(Boolean);
+      for (const node of nodes) {
+        for (const b of branches) {
+          if (b === '[data-testid="conversation-view"][data-cascade-id]' && node.testid === 'conversation-view' && node.cid) return node;
+          if (b === '[data-testid="conversation-view"]' && node.testid === 'conversation-view') return node;
+          if (b === '[data-testid="conversation-row-sidebar"][data-selected="true"]' && node.testid === 'conversation-row-sidebar' && node.selected === 'true') return node;
+          if (b === '[data-cascade-id]' && node.cid) return node;
+        }
+      }
+      return null;
+    },
+  });
+  const makeNode = (testid, cid, selected) => ({
+    testid,
+    cid,
+    selected,
+    closest: () => null,
+    getAttribute: (k) => (k === 'data-cascade-id' ? (cid ?? null) : k === 'data-testid' ? (testid ?? null) : k === 'data-selected' ? (selected ?? null) : null),
+  });
+
+  // 1) Active conversation-view[data-cascade-id] beats earlier sidebar row 0 even when el is null or outside
+  const sidebarRow0 = makeNode('conversation-row-sidebar', '5411a517-0000-0000-0000-000000000001');
+  const activeConv = makeNode('conversation-view', 'c5fc8f11-0000-0000-0000-000000000002');
+  const outsideEl = makeNode('aux-body', null);
+  const sb = {
+    window: null,
+    globalThis: null,
+    document: makeMockDoc([sidebarRow0, activeConv]),
+    location: { pathname: '/' },
+    __agPrismHostLsBridge: { version: 1, callLs: () => 'legacy' },
+    WeakRef, Set, Object, Array, Number, String, Date,
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.runInNewContext(src, sb);
+  const bridge = sb.window.__agPrismHostLsBridge;
+  assert.ok(bridge && bridge.version >= 2, 'v2 bridge must replace legacy v1 singleton on hot-reload');
+  assert.equal(bridge.readCascadeId(), 'c5fc8f11-0000-0000-0000-000000000002');
+  assert.equal(bridge.readCascadeId(outsideEl), 'c5fc8f11-0000-0000-0000-000000000002');
+
+  // 2) Home screen (no conversation-view, only unselected sidebar row 0) must return null rather than sidebar row 0
+  sb.document = makeMockDoc([sidebarRow0]);
+  assert.equal(bridge.readCascadeId(), null);
+
+  // 3) Selected sidebar row fallback when conversation-view is absent
+  const selectedRow = makeNode('conversation-row-sidebar', '77777777-0000-0000-0000-000000000003', 'true');
+  sb.document = makeMockDoc([sidebarRow0, selectedRow]);
+  assert.equal(bridge.readCascadeId(), '77777777-0000-0000-0000-000000000003');
+
+  // 4) Element with direct ancestor [data-cascade-id] still resolves via el.closest()
+  const ancestorNode = makeNode('custom-pane', '99999999-0000-0000-0000-000000000004');
+  const childEl = { closest: () => ancestorNode, getAttribute: () => null };
+  sb.document = makeMockDoc([sidebarRow0]);
+  assert.equal(bridge.readCascadeId(childEl), '99999999-0000-0000-0000-000000000004');
 });
 
 test('codex-media-service: workspaceRoots array fallback + valid .bmp magic-byte allow vs spoofed .bmp/outsideDir block', async (t) => {

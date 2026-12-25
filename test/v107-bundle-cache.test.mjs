@@ -611,8 +611,9 @@ test('v107 A2-8: single-pass PrismDaemon.rebuildBundle cold hit parses .bundle-c
 
     const hitStats = dHit.cdp.getBundleCacheStats();
     assert.equal(hitStats.diskHits, 1);
-    assert.equal(hitStats.channelDiskHits, 21);
+    assert.equal(hitStats.channelDiskHits, 22);
     assert.equal(hitStats.channelHitsByName.codexFlow, 1);
+    assert.equal(hitStats.channelHitsByName.customModels, 1);
     assert.equal(hitStats.channelHitsByName.sideStage, 1);
     assert.equal(hitStats.channelHitsByName.nativeSkin, 1);
     assert.equal(hitStats.channelHitsByName.hostPerf, 1);

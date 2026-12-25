@@ -3,7 +3,7 @@ import { OMNI_BINDING } from '../../vendor/omni-viewer/omni-server.mjs';
 import {
   THOUGHT_BINDING, SIDEBAR_BINDING, INLINE_DIFF_BINDING,
   WALLPAPER_BINDING, SUGGESTER_BINDING, PROMPT_ENHANCER_BINDING, COMPOSER_DRAFTS_BINDING, PARTITIONS_BINDING, PRISM_DOCK_BINDING, CODEX_MEDIA_BINDING, VISUAL_CAPTURE_BINDING,
-  THEME_ASSET_BINDING,
+  THEME_ASSET_BINDING, CUSTOM_MODELS_BINDING,
 } from './constants.mjs';
 import {
   recordChannelSuccess, recordChannelSkipped, recordChannelOff,
@@ -25,10 +25,11 @@ export const BINDING_BY_CHANNEL = Object.freeze({
   codexFlow: { name: (cdp) => cdp?.CODEX_MEDIA_BINDING || CODEX_MEDIA_BINDING, addedField: 'codexFlowBindingAdded' },
   sideStage: { name: (cdp) => cdp?.VISUAL_CAPTURE_BINDING || VISUAL_CAPTURE_BINDING, addedField: 'sideStageBindingAdded' },
   themePack: { name: (cdp) => cdp?.THEME_ASSET_BINDING || THEME_ASSET_BINDING, addedField: 'themePackBindingAdded' },
+  customModels: { name: (cdp) => cdp?.CUSTOM_MODELS_BINDING || CUSTOM_MODELS_BINDING, addedField: 'customModelsBindingAdded' },
 });
 
 export const BINDING_MANAGED_CHANNELS = Object.freeze([
-  'thought', 'inlineDiff', 'wallpaper', 'suggester', 'promptEnhancer', 'composerDrafts', 'projectPartitions', 'prismDock', 'codexFlow', 'sideStage', 'themePack',
+  'thought', 'inlineDiff', 'wallpaper', 'suggester', 'promptEnhancer', 'composerDrafts', 'projectPartitions', 'prismDock', 'codexFlow', 'sideStage', 'themePack', 'customModels',
 ]);
 export const BINDING_MANAGED_SET = new Set(BINDING_MANAGED_CHANNELS);
 export const TEARDOWN_BINDING_CHANNELS = Object.freeze(['sidebar', ...BINDING_MANAGED_CHANNELS]);
@@ -98,12 +99,7 @@ export function buildEffectiveCleanupExpr(orch, spec, forceSidebarCleanup = fals
 export async function removeChannelBinding(orch, entry, channelId, timeoutMs = 2000) {
   const meta = BINDING_BY_CHANNEL[channelId];
   if (!meta || !entry || entry.session.closed) return;
-  if (channelId === 'sidebar' && !entry.sidebarBindingAdded) return;
-  if (channelId === 'projectPartitions' && !entry.projectPartitionsBindingAdded) return;
-  if (channelId === 'inlineDiff' && !entry.inlineDiffBindingAdded) return;
-  if (channelId === 'codexFlow' && !entry.codexFlowBindingAdded) return;
-  if (channelId === 'sideStage' && !entry.sideStageBindingAdded) return;
-  if (channelId === 'themePack' && !entry.themePackBindingAdded) return;
+  if (meta.addedField && !entry[meta.addedField]) return;
   const bindingName = meta.name(orch.getCdp());
   if (bindingName) {
     await entry.session.send('Runtime.removeBinding', { name: bindingName }, timeoutMs).catch(() => {});
@@ -164,7 +160,7 @@ export async function recordTrackableSkipOutcome(orch, entry, spec, evalRes, has
       if (f.skippedField) entry[f.skippedField] = false;
       entry[f.sigField] = sig;
       recordChannelSkipped(entry, spec.id, { codeHash });
-      if (spec.id === 'projectPartitions' || spec.id === 'inlineDiff') await removeChannelBinding(orch, entry, spec.id);
+      if (spec.id === 'projectPartitions' || spec.id === 'inlineDiff' || spec.id === 'customModels') await removeChannelBinding(orch, entry, spec.id);
     } else {
       entry[f.mountedField] = true;
       if (f.skippedField) entry[f.skippedField] = false;

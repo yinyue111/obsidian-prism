@@ -2,7 +2,7 @@
   const g = typeof window !== 'undefined' ? window : globalThis;
   if (!g) return;
   const KEY = '__agPrismHostLsBridge';
-  if (g[KEY] && g[KEY].version >= 1 && typeof g[KEY].callLs === 'function') return;
+  if (g[KEY] && g[KEY].version >= 2 && typeof g[KEY].callLs === 'function') return;
 
   const ALLOWED_METHODS = new Set(['getCodeActionDiff', 'getTurnDiff', 'forkConversation', 'getCascadeTrajectory']);
   const LS_TTL_MS = 15000;
@@ -108,8 +108,11 @@
 
   const readCascadeId = (el = null) => {
     try {
+      const q = (s) => (typeof document !== 'undefined' ? document.querySelector?.(s) : null);
       const cv = el?.closest?.('[data-cascade-id], [data-testid="conversation-view"]')
-        || (typeof document !== 'undefined' ? document.querySelector?.('[data-testid="conversation-view"], [data-cascade-id]') : null);
+        || q('[data-testid="conversation-view"]' + '[data-cascade-id]')
+        || q('[data-testid="conversation-view"]')
+        || q('[data-testid="conversation-row-sidebar"][data-selected="true"]');
       const attrId = strNe(cv?.getAttribute?.('data-cascade-id'));
       if (attrId && attrId !== 'conversation') return attrId;
       if (typeof location !== 'undefined' && typeof location.pathname === 'string') {
@@ -210,7 +213,7 @@
   };
 
   g[KEY] = Object.freeze({
-    version: 1,
+    version: 2,
     allowedMethods: Object.freeze([...ALLOWED_METHODS]),
     getLs,
     callLs,

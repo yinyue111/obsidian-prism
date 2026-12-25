@@ -1,4 +1,4 @@
-// 全量按需通道构造器统一装配工厂（供 cdp.js 门面一次加载全部 26 通道 builder 并保持实例隔离）
+// 全量按需通道构造器统一装配工厂（供 cdp.js 门面一次加载全部 32 通道 builder 并保持实例隔离）
 'use strict';
 
 const { createCoreChannelBuilders } = require('./builders-core.cjs');
@@ -15,6 +15,7 @@ const { createCh27Builders } = require('./builders-ch27.cjs');
 const { createCh28Ch29Builders } = require('./builders-ch28-ch29.cjs');
 const { createMascotBondBuilder } = require('./builders-mascot-bond.cjs');
 const { createCh30Builders } = require('./builders-ch30.cjs');
+const { createCustomModelsChannelBuilders } = require('./builders-custom-models.cjs');
 
 function createAllChannelBuilders({
   rootDir,
@@ -41,6 +42,7 @@ function createAllChannelBuilders({
     createCh28Ch29Builders(baseDeps),
     createMascotBondBuilder(baseDeps),
     createCh30Builders(baseDeps),
+    createCustomModelsChannelBuilders(baseDeps),
   ];
   return Object.assign({}, ...groups);
 }

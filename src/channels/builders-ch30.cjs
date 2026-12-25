@@ -98,7 +98,7 @@ const THEME_PACK_REMOVE_EXPRESSION = `(() => {
     });
   } catch {}
   try {
-    ['#ag-prism-pulse-bar', '#ag-prism-pe-root', '#ag-prism-dock-root', '[data-ag-prism-owned="1"]'].forEach((sel) => {
+    ['#ag-prism-pulse-bar', '#ag-prism-pe-root', '#ag-prism-dock-root', '[data-testid="ag-prism-dock-host"]', '[data-ag-prism-owned="1"]'].forEach((sel) => {
       document.querySelectorAll?.(sel)?.forEach?.((host) => {
         try {
           const sr = host.shadowRoot;

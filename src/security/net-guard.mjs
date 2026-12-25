@@ -539,63 +539,72 @@ export function assertNoSymlink(filePath, { expectDir = false, platform = proces
   return resolved;
 }
 
+export async function readResponseTextBounded(res, maxBytes = 2 * 1024 * 1024) {
+  const cl = Number(res?.headers?.get?.('content-length') ?? res?.headers?.['content-length'] ?? '');
+  const over = () => new Error(`Response exceeded ${maxBytes} bytes limit`);
+  if (Number.isFinite(cl) && cl > maxBytes) { try { await res?.body?.cancel?.(); } catch {} throw over(); }
+  const dec = new TextDecoder();
+  let total = 0, out = '';
+  const push = (raw, abortFn) => {
+    const buf = raw instanceof Uint8Array ? raw : Buffer.from(raw);
+    if ((total += buf.byteLength) > maxBytes) { try { abortFn?.(); } catch {} throw over(); }
+    out += dec.decode(buf, { stream: true });
+  };
+  if (typeof res?.body?.getReader === 'function') {
+    const reader = res.body.getReader();
+    try { for (;;) { const { value, done } = await reader.read(); if (done) break; push(value, () => reader.cancel()); } return out + dec.decode(); }
+    finally { try { reader.releaseLock(); } catch {} }
+  }
+  if (res?.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    for await (const chunk of res.body) push(chunk, () => res.body.destroy?.());
+    return out + dec.decode();
+  }
+  const text = typeof res?.text === 'function' ? await res.text() : '';
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) throw over();
+  return text;
+}
+
 export function atomicWriteFileExclusiveSync(filePath, content, mode = 0o600) {
-  const resolved = assertNoSymlink(filePath);
-  const dir = path.dirname(resolved);
-  fs.mkdirSync(dir, { recursive: true });
-  assertNoSymlink(dir, { expectDir: true });
-  const tmp = path.join(
-    dir,
-    `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
-  );
+  const resolved = assertNoSymlink(filePath), dir = path.dirname(resolved);
+  fs.mkdirSync(dir, { recursive: true }); assertNoSymlink(dir, { expectDir: true });
+  const tmp = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  let fd;
   try {
-    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode, flag: 'wx' });
+    fd = fs.openSync(tmp, 'wx', mode);
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined;
     assertNoSymlink(resolved);
     for (let attempt = 0; ; attempt++) {
-      try {
-        fs.renameSync(tmp, resolved);
-        break;
-      } catch (err) {
-        if (process.platform !== 'win32' || attempt >= 3 || !['EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) {
-          throw err;
-        }
-        try {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * (attempt + 1));
-        } catch {}
+      try { fs.renameSync(tmp, resolved); break; } catch (err) {
+        if (process.platform !== 'win32' || attempt >= 3 || !['EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) throw err;
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * (attempt + 1)); } catch {}
       }
     }
   } catch (err) {
-    try {
-      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-    } catch {}
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     throw err;
   }
 }
 
 export async function atomicWriteFileExclusiveAsync(filePath, content, mode = 0o600) {
-  const resolved = assertNoSymlink(filePath);
-  const dir = path.dirname(resolved);
-  await fs.promises.mkdir(dir, { recursive: true });
-  assertNoSymlink(dir, { expectDir: true });
-  const tmp = path.join(
-    dir,
-    `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
-  );
+  const resolved = assertNoSymlink(filePath), dir = path.dirname(resolved);
+  await fs.promises.mkdir(dir, { recursive: true }); assertNoSymlink(dir, { expectDir: true });
+  const tmp = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  let fh;
   try {
-    await fs.promises.writeFile(tmp, content, { encoding: 'utf8', mode, flag: 'wx' });
+    fh = await fs.promises.open(tmp, 'wx', mode);
+    await fh.writeFile(content, 'utf8');
+    await fh.sync(); await fh.close(); fh = undefined;
     assertNoSymlink(resolved);
     for (let attempt = 0; ; attempt++) {
-      try {
-        await fs.promises.rename(tmp, resolved);
-        break;
-      } catch (err) {
-        if (process.platform !== 'win32' || attempt >= 3 || !['EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) {
-          throw err;
-        }
+      try { await fs.promises.rename(tmp, resolved); break; } catch (err) {
+        if (process.platform !== 'win32' || attempt >= 3 || !['EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) throw err;
         await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
       }
     }
   } catch (err) {
+    if (fh) await fh.close().catch(() => {});
     await fs.promises.unlink(tmp).catch(() => {});
     throw err;
   }

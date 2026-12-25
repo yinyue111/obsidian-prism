@@ -20,6 +20,9 @@ function isProbeChannelHealthy(spec, probe) {
   if (spec.id === 'suggester') {
     return probe.hasSuggester !== false;
   }
+  if (spec.id === 'customModels') {
+    return probe.hasCustomModels !== false && probe.hasCustomModelsUi !== false;
+  }
   if (!probe[spec.probeKey]) return false;
   for (const extraKey of spec.probeExtraKeys || []) {
     if (extraKey === 'needsSettingsChannel' || extraKey === 'needsHomeStudioChannel') continue;
@@ -163,7 +166,7 @@ export function planChannelsForHeal(orch, entry, cfg, probe, now) {
     let hashMismatch = false;
     if (spec.probeHashKey && expectedHash) {
       hashMismatch =
-        id === 'wallpaper'
+        id === 'wallpaper' || id === 'customModels'
           ? Boolean(probe[spec.probeHashKey] && probe[spec.probeHashKey] !== expectedHash)
           : probe[spec.probeHashKey] !== expectedHash;
     }

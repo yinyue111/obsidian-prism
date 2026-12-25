@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "obsidian-prism-models": {
+      "command": "node",
+      "type": "stdio",
+      "args": [
+        "sidecars/mcp/custom-models-mcp.mjs"
+      ]
+    }
+  }
+}

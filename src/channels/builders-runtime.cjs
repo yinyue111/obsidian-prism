@@ -363,7 +363,13 @@ if((needDomMarkerOnReady||!document.documentElement)&&typeof document.addEventLi
     const { minRuntime, codeHash } = readCompiledContextMenuAssets(resolvedOpts);
     if (!minRuntime || !codeHash) return '';
 
-    const bootCfgJson = serializeJsonForEval(cfg);
+    // F-P2-10: the wrapper below only reads these 5 keys from bootCfg (vendor/context-menu/* + context-menu-btw.js never touch it),
+    // so embedding the full cfg (fonts, custom models, wallpapers…) just burns contextMenu bundle budget.
+    const cmBootCfg = {};
+    for (const k of ['contextMenu', 'codexFlow', 'language', 'lang', 'motionLevel']) {
+      if (cfg[k] !== undefined) cmBootCfg[k] = cfg[k];
+    }
+    const bootCfgJson = serializeJsonForEval(cmBootCfg);
     const hashJson = serializeJsonForEval(codeHash);
 
     return tagChannelExpressionHash(`(() => {

@@ -92,5 +92,6 @@
   "nativeSkin": "on",
   "convReorder": "on",
   "effortMemoryMap": {},
-  "themePrefs": {}
+  "themePrefs": {},
+  "customModelsModule": "on"
 }

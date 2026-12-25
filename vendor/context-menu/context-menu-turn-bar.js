@@ -50,9 +50,11 @@
   }
 
   function extractTurnSnapshots(toolbarEl, doc) {
+    const TURN_MSG_SEL = '[data-testid="user-message-bubble"],[data-testid="user-message"],[data-testid="planner-response-text"],[data-testid="agent-response"],[data-testid="assistant-message"]';
     const scope = toolbarEl?.closest?.('[data-testid="conversation-view"]') || doc, turnEl = toolbarEl?.closest?.(TURN_SCOPE_SEL) || toolbarEl?.parentElement, turns = [];
     let ci = -1;
-    for (const n of scope?.querySelectorAll?.('[data-testid="user-message-bubble"],[data-testid="user-message"],[data-testid="planner-response-text"],[data-testid="agent-response"],[data-testid="assistant-message"]') || []) {
+    for (const n of scope?.querySelectorAll?.(TURN_MSG_SEL) || []) {
+      if (n.querySelector?.(TURN_MSG_SEL)) continue;
       const text = String(n.textContent || '').trim();
       if (!text) continue;
       const idx = turns.length;
@@ -72,7 +74,7 @@
     const getLang = isFn(opts.getLang) ? opts.getLang : () => (i18n?.resolveLang ? i18n.resolveLang(doc, win, opts.config) : 'en');
     const tr = (k, v) => (i18n?.t ? i18n.t(getLang(), k, v) : k);
     const onToast = isFn(opts.onToast) ? opts.onToast : () => {};
-    const triggerBtw = isFn(opts.triggerBtw) ? opts.triggerBtw : (txt) => win?.__agPrismContextMenu?.triggerBtw?.(txt);
+    const triggerBtw = isFn(opts.triggerBtw) ? opts.triggerBtw : (txt, el) => win?.__agPrismContextMenu?.triggerBtw?.(txt, el);
 
     let dead = false, obs = null, busOff = null, sT = 0, sR = 0, pHid = false, pFull = false, visB = false, aMenu = null, aTrig = null, mUns = [];
     const dBars = new Set(), sBars = new WeakMap();
@@ -115,7 +117,7 @@
         if (!md) return onToast(tr('noTurnsToast'), 'warn');
         try { await win?.navigator?.clipboard?.writeText?.(md); onToast(tr('exportedMdToast'), 'ok'); } catch { onToast(tr('copyFailedToast'), 'warn'); }
       });
-      addRow('btwTurn', 'btw', tr('btwTurn'), () => triggerBtw(curTurn?.text?.slice(0, 1200) || ''));
+      addRow('btwTurn', 'btw', tr('btwTurn'), () => triggerBtw(curTurn?.text?.slice(0, 1200) || '', toolbarEl));
       const ar = trig.getBoundingClientRect?.() || { left: 120, top: 400, right: 146, bottom: 426 };
       portal.appendChild(menu);
       const mr = menu.getBoundingClientRect?.() || { width: 236, height: 168 }, vw = Number(win?.innerWidth) || 1280, vh = Number(win?.innerHeight) || 800;

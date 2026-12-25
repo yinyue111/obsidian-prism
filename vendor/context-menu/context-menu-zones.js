@@ -14,8 +14,9 @@
   const DIFF_SEL = '[data-ag-diff-chip="1"], [data-ag-diff-uri], [data-testid="diff-line-count"], .ag-prism-codex-diff-chip, [data-testid="view-file-step"][data-uri]';
   const FILE_SEL = '[data-testid="entity-pill"], .ag-prism-thought-file-pill, .inline-pill[data-uri], .inline-pill[data-path], .ag-omni-pill[data-omni-kind="path"], .ag-omni-autolink[data-omni-path], [data-omni-file], [data-omni-path], a[href^="file:"], a[href^="vscode-file:"], a[href^="antigravity-ide://file"], a[data-uri], [data-testid="attached-context-pill"], [data-testid="user-message-document-chip"], [data-testid="artifact-card"], [data-testid="bubble-artifact-card"], [data-testid="artifact-row"]';
   const LINK_SEL = 'a[href^="http://"], a[href^="https://"], .ag-omni-pill[data-omni-kind="url"], .ag-omni-autolink[data-omni-url]';
-  const MSG_SEL = '[data-testid="user-message-bubble"], [data-testid="user-message"], [data-testid="assistant-message"], [data-testid="planner-response-text"], [data-message-id], [data-turn-index], .agy-user-bubble';
-  const TURN_SEL = '[data-turn-index], [data-step-index], [data-message-id], [data-testid="user-message-bubble"], [data-testid="assistant-message"], [data-testid="planner-response-text"], .ag-prism-codex-turn';
+  const MSG_BASE = '[data-testid="user-message-bubble"], [data-testid="user-message"], [data-testid="planner-response-text"], [data-testid="agent-response"], [data-testid="assistant-message"]';
+  const MSG_SEL = MSG_BASE + ', [data-message-id], [data-turn-index], .agy-user-bubble';
+  const TURN_SEL = MSG_BASE + ', [data-turn-index], [data-step-index], [data-message-id], .ag-prism-codex-turn';
 
   const str = (v) => (typeof v === 'string' ? v.trim() : '');
   const ga = (e, k) => str(e?.getAttribute?.(k));
@@ -30,7 +31,7 @@
   const txt = (lang, key, vars, env, win) => { const mod = getI18n(win, env); return mod?.t ? mod.t(lang, key, vars) : key; };
   const resolveLang = (doc, win, env) => { const mod = getI18n(win, env); return mod?.resolveLang ? mod.resolveLang(doc, win, env?.cfg) : 'en'; };
 
-  const YIELD_TARGET_SEL = '[data-ag-prism-ctx-menu="1"], .ag-prism-share-backdrop, .ag-pe-root, [data-ag-prism-pe-owned="1"], .ces-ag-effort-row, [data-ces-panel-shell="1"], [data-ag-ext-plugin="1"], iframe, webview, [data-ag-vtabs-hole="1"], [data-browser-hole]:not([data-browser-hole="false"])';
+  const YIELD_TARGET_SEL = '[data-ag-prism-ctx-menu="1"], [data-ag-prism-cm-owned="1"], .ag-prism-share-backdrop, .ag-pe-root, [data-ag-prism-pe-owned="1"], .ces-ag-effort-row, [data-ces-panel-shell="1"], [data-ag-ext-plugin="1"], iframe, webview, [data-ag-vtabs-hole="1"], [data-browser-hole]:not([data-browser-hole="false"])';
 
   function isBrowserHoleNode(node, doc) {
     if (!node || typeof node.closest !== 'function') return false;
@@ -108,7 +109,8 @@
   function collectTurnTurns(target, doc) {
     const turns = [], scope = target?.closest?.(CONV_BOX) || doc;
     if (!scope?.querySelectorAll) return turns;
-    for (const n of scope.querySelectorAll('[data-testid="user-message-bubble"],[data-testid="user-message"],[data-testid="assistant-message"],[data-testid="planner-response-text"]')) {
+    for (const n of scope.querySelectorAll(MSG_BASE)) {
+      if (n.querySelector?.(MSG_BASE)) continue;
       const text = str(n.textContent);
       if (text) turns.push({ role: ga(n, 'data-testid').includes('user') ? 'user' : 'assistant', text, el: n });
     }
@@ -219,7 +221,7 @@
     const win = getWin(doc, env);
     const lang = resolveLang(doc, win, env);
     const bridge = getBridge(win, env);
-    const turnRoot = ctx?.turnEl || ctx?.node?.closest?.(TURN_SEL) || doc;
+    const turnRoot = ctx?.turnEl || ctx?.node?.closest?.(TURN_SEL);
     let opened = 0;
     const chips = turnRoot?.querySelectorAll?.('[data-ag-diff-chip="1"]:not([data-ag-inline-diff-open="1"])') || [];
     for (let i = 0; i < chips.length; i++) {

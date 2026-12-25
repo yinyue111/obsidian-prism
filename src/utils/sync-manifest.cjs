@@ -8,7 +8,7 @@ const { createDirectoryBudget, iterateDirectorySync } = require('./fs-safe.cjs')
 const MAX_SYNC_TREE_ENTRIES = 8192;
 const MAX_SYNC_TREE_DEPTH = 16;
 
-const DEFAULT_SYNC_SUBDIRS = Object.freeze(['assets', 'src', 'vendor', 'sidecars']);
+const DEFAULT_SYNC_SUBDIRS = Object.freeze(['assets', 'src', 'vendor', 'sidecars', 'skills']);
 const EXCLUDED_SYNC_PREFIXES = Object.freeze(['assets/screenshots']);
 const EXCLUDED_SYNC_NAMES = new Set(['.ds_store', '__pycache__', '.daemon.pid', '.watch.pid', '.watch.lock']);
 const SYNC_SRC_ALLOWED_EXTS = Object.freeze(['.cjs', '.mjs', '.js', '.json', '.css']);

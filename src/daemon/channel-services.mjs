@@ -24,6 +24,7 @@ export class ChannelServiceManager {
     pickActiveSidebarHostEntry = () => null,
     onOmniServerStarted = null,
     onSidebarServiceStarted = null,
+    onCustomModelsServiceStarted = null,
     omniExecHooks = null,
     sidebarService = null,
     thoughtService = null,
@@ -31,6 +32,7 @@ export class ChannelServiceManager {
     wallpaperStudioServer = null,
     suggesterService = null,
     promptEnhancerService = null,
+    customModelsService = null,
     sidecarDataDir = '',
     dlcDir = '',
   } = {}) {
@@ -42,6 +44,7 @@ export class ChannelServiceManager {
     this._pickActiveSidebarHostEntry = pickActiveSidebarHostEntry;
     this._onOmniServerStarted = onOmniServerStarted;
     this._onSidebarServiceStarted = onSidebarServiceStarted;
+    this._onCustomModelsServiceStarted = onCustomModelsServiceStarted;
     this._omniExecHooks = omniExecHooks;
 
     this.omniServer = null;
@@ -68,6 +71,10 @@ export class ChannelServiceManager {
     this._lazyCodexMediaService = null;
     this._codexMediaServicePromise = null;
     this._codexMediaStopped = false;
+    this._lazyCustomModelsService = customModelsService;
+    this._customModelsServicePromise = null;
+    this._customModelsBridge = null;
+    this._customModelsStopped = false;
     this._disposing = false;
     this._themeMasterSignal = null;
   }
@@ -102,6 +109,7 @@ export class ChannelServiceManager {
     this._promptEnhancerStopped = false;
     this._composerDraftsStopped = false;
     this._codexMediaStopped = false;
+    this._customModelsStopped = false;
     if (this._rootDir) {
       try { refreshLegacyLlmState({ channelServices: this }, this._rootDir); } catch {}
     }
@@ -119,6 +127,7 @@ export class ChannelServiceManager {
     this._promptEnhancerStopped = true;
     this._composerDraftsStopped = true;
     this._codexMediaStopped = true;
+    this._customModelsStopped = true;
     this._themeMasterSignal?.stop();
     this._themeMasterSignal = null;
   }
@@ -225,6 +234,10 @@ export class ChannelServiceManager {
     this._promptEnhancerStopped = !peEnabled;
     this._composerDraftsStopped = !(cfg?.composerDrafts === 'on' || cfg?.composerDrafts === true);
     this._codexMediaStopped = cfg?.codexFlow === 'off' || cfg?.codexFlow === false;
+    const cmDisabled = cfg?.customModelsModule === 'off' || cfg?.customModelsModule === false;
+    const wasCmStopped = this._customModelsStopped;
+    this._customModelsStopped = cmDisabled;
+    const shouldStartCm = !cmDisabled && wasCmStopped && !this._disposing;
     this._sidebarStopped = cfg.sidebarStudio !== 'on';
     const hiddenTabs = Array.isArray(cfg?.hiddenDockTabs)
       ? cfg.hiddenDockTabs.map((s) => String(s || '').trim())
@@ -246,6 +259,8 @@ export class ChannelServiceManager {
       this._suggesterStopped && this.stopSuggesterService(),
       this._promptEnhancerStopped && this.stopPromptEnhancerService(),
       this._codexMediaStopped && this.stopCodexMediaService(),
+      cmDisabled && this.stopCustomModelsService(),
+      shouldStartCm && this.ensureCustomModelsService().catch(() => null),
       this._sidebarStopped && this.stopSidebarService(),
       wallpaperDisabled && this.stopWallpaperService(),
       shouldStartWallpaper && this.startWallpaperStudioServer(),
@@ -495,6 +510,68 @@ export class ChannelServiceManager {
     await disposeService(service);
   }
 
+  async ensureCustomModelsService() {
+    if (this._customModelsStopped || this._disposing) return null;
+    if (this._lazyCustomModelsService) return this._lazyCustomModelsService;
+    if (this._customModelsServicePromise) return this._customModelsServicePromise;
+    this._customModelsServicePromise = (async () => {
+      const svcPath = path.join(this._rootDir, 'vendor', 'custom-models', 'custom-models-service.mjs');
+      if (!fs.existsSync(svcPath)) return null;
+      const mod = await import(pathToFileURL(svcPath).href);
+      const factory = mod?.createCustomModelsService || mod?.default;
+      if (this._customModelsStopped || this._disposing || typeof factory !== 'function') return null;
+      const svc = factory({ logger: (m) => this._log(m) });
+      if (this._customModelsStopped || this._disposing) {
+        await disposeService(svc);
+        return null;
+      }
+      this._lazyCustomModelsService = svc;
+      try { this._onCustomModelsServiceStarted?.(svc); } catch {}
+      if (!isAutomatedTestRuntime() && !this._customModelsBridge) {
+        const bridgePath = path.join(this._rootDir, 'vendor', 'custom-models', ['task', 'dispatch', 'bridge.mjs'].join('-'));
+        if (fs.existsSync(bridgePath)) {
+          const bMod = await import(pathToFileURL(bridgePath).href).catch(() => null);
+          const BridgeCtor = bMod?.CustomModelsTaskBridgeServer;
+          if (typeof BridgeCtor === 'function') {
+            const bridge = new BridgeCtor({
+              getService: async () => this._lazyCustomModelsService,
+              logger: (m) => this._log(m),
+            });
+            const started = await bridge.start().then(
+              () => true,
+              (err) => {
+                this._log(`[cm-bridge] start skipped: ${err?.message || err}`);
+                return false;
+              }
+            );
+            if (started) {
+              if (this._customModelsStopped || this._disposing) await bridge.stop().catch(() => {});
+              else this._customModelsBridge = bridge;
+            }
+          }
+        }
+      }
+      return svc;
+    })();
+    try {
+      return await this._customModelsServicePromise;
+    } finally {
+      this._customModelsServicePromise = null;
+    }
+  }
+
+  async stopCustomModelsService() {
+    this._customModelsStopped = true;
+    try { this._lazyCustomModelsService?.cancelAllStreams?.(); } catch {}
+    const br = this._customModelsBridge;
+    this._customModelsBridge = null;
+    const brStop = br ? br.stop().catch(() => {}) : Promise.resolve();
+    await this._customModelsServicePromise?.catch(() => null);
+    const cm = this._lazyCustomModelsService;
+    this._lazyCustomModelsService = null;
+    await Promise.all([disposeService(cm), brStop]);
+  }
+
   async disposeAll() {
     this.markStopping();
     await this.stopThoughtService();
@@ -512,5 +589,6 @@ export class ChannelServiceManager {
     }
     await this.stopSuggesterService();
     await this.stopPromptEnhancerService();
+    await this.stopCustomModelsService();
   }
 }

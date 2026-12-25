@@ -46,7 +46,7 @@ function collectManagedSubdirFiles(rootDir, subDir, opts) {
 }
 
 const PROTECTED_USER_PATHS = Object.freeze([
-  'config.json', 'project-partitions.json', 'llm-profiles.json', 'custom.css', '.bundle-cache.json', '.bundle-cache/', '.daemon.pid', '.watch.pid',
+  'config.json', 'project-partitions.json', 'llm-profiles.json', 'obsidian-prism-custom-models.json', 'obsidian-prism-cm-history.json', 'custom.css', '.bundle-cache.json', '.bundle-cache/', '.daemon.pid', '.watch.pid',
   '.relaunch-prompt-state.json', '.pending-restore-run-in-bg.json', 'repo-meta.json',
   'wallpapers/', 'backups/', 'backups/snapshots/', 'dlc/',
 ]);
@@ -68,6 +68,9 @@ const PURGE_DATA_FILES = Object.freeze([
   'obsidian-prism-we-props.json',
   'obsidian-prism-drafts.json',
   'obsidian-prism-mascot-bond.json',
+  'obsidian-prism-custom-models.json',
+  'obsidian-prism-cm-bridge.json',
+  'obsidian-prism-cm-history.json',
 ]);
 const DEFAULT_OBSOLETE_PATHS = Object.freeze([
   // 历史已退役模块（原 Swarm 独立包与废弃壁纸 Studio 独立网页前端，仓内已清零）

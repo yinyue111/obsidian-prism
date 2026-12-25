@@ -119,6 +119,25 @@ export async function runUninstallFromEnv(env = process.env, opts = {}) {
     }
   }
 
+  for (const mcpPath of [
+    path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+    path.join(homeDir, '.gemini', 'mcp_config.json'),
+  ]) {
+    try {
+      if (fs.existsSync(mcpPath) && !fs.lstatSync(mcpPath).isSymbolicLink()) {
+        const mcpObj = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+        if (mcpObj?.mcpServers && Object.prototype.hasOwnProperty.call(mcpObj.mcpServers, 'obsidian-prism-models')) {
+          delete mcpObj.mcpServers['obsidian-prism-models'];
+          atomicWriteJsonExclusive(mcpPath, mcpObj);
+        }
+      }
+    } catch {}
+  }
+  try {
+    const bridgePath = path.join(cfgDir, 'obsidian-prism-cm-bridge.json');
+    if (fs.existsSync(bridgePath) && !fs.lstatSync(bridgePath).isSymbolicLink()) fs.unlinkSync(bridgePath);
+  } catch {}
+
   return { ok: true, mode: 'fallback', removedTarget, updatedConfig };
 }
 

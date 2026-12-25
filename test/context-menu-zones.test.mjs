@@ -1454,3 +1454,127 @@ test('15. Issue #530: readFileRef rejects prose titles with "/", native Review p
   sh3.appendChild(st3); sh3.appendChild(bd3); r3.appendChild(sh3);
   assert.equal(zones.detectContextZone(item3, '', { doc: d3, win: winNoStage }).isNativeReview, false, 'Markdown file named 差异说明.md must NOT be classified as native Review');
 });
+
+test('Round-17: nested planner-response-text inside agent-response is not duplicated in collected turns, openTurnAllDiffs has no doc-wide fallback, and turn-bar btwTurn passes toolbarEl to triggerBtw', async () => {
+  const zones = loadZones();
+  const { doc, root } = makeDoc();
+  const conv = makeNode('div', { 'data-testid': 'conversation-view', 'data-cascade-id': 'cid-r17' });
+  const userBubble = makeNode('div', { 'data-testid': 'user-message-bubble' }, 'Question one');
+  const agentResp = makeNode('div', { 'data-testid': 'agent-response' }, 'Nested answer body');
+  const planner = makeNode('div', { 'data-testid': 'planner-response-text' }, 'Nested answer body');
+  const leaf = makeNode('span', {}, 'Nested answer body');
+  const plainAgent = makeNode('div', { 'data-testid': 'agent-response' }, 'Standalone agent reply');
+  planner.appendChild(leaf);
+  agentResp.appendChild(planner);
+  conv.appendChild(userBubble);
+  conv.appendChild(agentResp);
+  conv.appendChild(plainAgent);
+  root.appendChild(conv);
+
+  const ctx = zones.detectContextZone(leaf, '', { doc });
+  assert.equal(ctx.kind, 'message-bubble');
+  assert.equal(ctx.node, planner, 'innermost planner-response-text must be the message node');
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.turns.map((t) => [t.role, t.text]))), [
+    ['user', 'Question one'],
+    ['assistant', 'Nested answer body'],
+    ['assistant', 'Standalone agent reply'],
+  ], 'wrapper agent-response containing planner-response-text must NOT be collected as a duplicate turn');
+  assert.equal(ctx.turns[1].el, planner, 'the nested leaf (not the wrapper) must represent the turn');
+  assert.equal(ctx.turns[2].el, plainAgent, 'a standalone agent-response (no nested message) must still be collected');
+  const ctxPlain = zones.detectContextZone(plainAgent, '', { doc });
+  assert.equal(ctxPlain.kind, 'message-bubble', 'agent-response is now part of MSG_SEL');
+  assert.equal(ctxPlain.node, plainAgent);
+
+  // openTurnAllDiffs: no turn root -> must NOT click every diff chip in the whole document
+  const strayChip = makeNode('div', { 'data-ag-diff-chip': '1' });
+  conv.appendChild(strayChip);
+  const outside = makeNode('div', {}, 'outside any turn');
+  root.appendChild(outside);
+  const toasts = [];
+  const noTurn = await zones.openTurnAllDiffs({ target: outside, node: outside }, { doc, onToast: (m, k) => toasts.push(k) });
+  assert.equal(noTurn.ok, false);
+  assert.equal(strayChip.clicked || 0, 0, 'no turn root must not fall back to doc-wide diff chips');
+  assert.deepEqual(toasts, ['warn']);
+  const turnEl = makeNode('div', { 'data-turn-index': '3' });
+  const turnChip = makeNode('div', { 'data-ag-diff-chip': '1' });
+  turnEl.appendChild(turnChip);
+  root.appendChild(turnEl);
+  const inTurn = await zones.openTurnAllDiffs({ target: turnChip, turnEl }, { doc });
+  assert.equal(inTurn.opened, 1);
+  assert.equal(turnChip.clicked, 1);
+  assert.equal(strayChip.clicked || 0, 0);
+
+  // context-menu-turn-bar.js: [...] -> btwTurn passes (text, toolbarEl) via opts.triggerBtw and the default window.__agPrismContextMenu path
+  const TURN_BAR_PATH = path.join(ROOT, 'vendor', 'context-menu', 'context-menu-turn-bar.js');
+  const tbSandbox = { console, setTimeout, clearTimeout };
+  tbSandbox.globalThis = tbSandbox;
+  vm.runInNewContext(fs.readFileSync(TURN_BAR_PATH, 'utf8'), tbSandbox);
+  const turnBarMod = tbSandbox.__agPrismContextMenuTurnBar;
+  const tb = makeDoc();
+  const ext = (n) => {
+    Object.defineProperty(n, 'className', { get() { return String(this.attrs.class || ''); }, set(v) { this.attrs.class = String(v); }, configurable: true });
+    Object.defineProperty(n, 'parentElement', { get() { return this.parentNode; }, configurable: true });
+    const ls = {};
+    Object.assign(n, {
+      nodeType: 1, style: {}, ownerDocument: tb.doc,
+      addEventListener(ty, fn) { (ls[ty] ||= []).push(fn); },
+      removeEventListener(ty, fn) { ls[ty] = (ls[ty] || []).filter((f) => f !== fn); },
+      click() { for (const fn of ls.click || []) fn({ preventDefault() {}, stopPropagation() {} }); },
+      remove() { const p = this.parentNode; if (p) { p.children.splice(p.children.indexOf(this), 1); this.parentNode = null; } },
+      contains(o) { for (let c = o; c; c = c.parentNode) if (c === this) return true; return false; },
+    });
+    return n;
+  };
+  const mkT = (tag, attrs, text) => ext(makeNode(tag, attrs, text));
+  tb.doc.createElement = (tag) => mkT(tag, {});
+  ext(tb.body); ext(tb.root);
+  const tConv = mkT('div', { 'data-testid': 'conversation-view' });
+  const tTurn = mkT('div', { 'data-testid': 'conversation-turn' });
+  const tAgent = mkT('div', { 'data-testid': 'agent-response' }, 'Turn answer text');
+  tAgent.appendChild(mkT('div', { 'data-testid': 'planner-response-text' }, 'Turn answer text'));
+  const toolbarEl = mkT('div', { 'data-testid': 'cascade-system-message-toolbar' });
+  tTurn.appendChild(tAgent);
+  tTurn.appendChild(toolbarEl);
+  tConv.appendChild(tTurn);
+  tb.root.appendChild(tConv);
+  const tbWin = { document: tb.doc, innerWidth: 1280, innerHeight: 800, dispatchEvent() {} };
+
+  const runBtw = () => {
+    const more = toolbarEl.querySelector('[data-ag-turn-act="more"]');
+    assert.ok(more, 'turn bar must mount [...]');
+    more.click();
+    const btw = tb.doc.querySelector('[data-ctx-action="btwTurn"]');
+    assert.ok(btw, '[...] menu must offer btwTurn');
+    btw.click();
+  };
+  const optCalls = [];
+  const ctl1 = turnBarMod.createTurnBarController({ doc: tb.doc, win: tbWin, triggerBtw: (...args) => optCalls.push(args) });
+  runBtw();
+  ctl1.destroy();
+  assert.equal(optCalls.length, 1);
+  assert.equal(optCalls[0][0], 'Turn answer text');
+  assert.equal(optCalls[0][1], toolbarEl, 'opts.triggerBtw must receive toolbarEl as 2nd arg');
+
+  const winCalls = [];
+  tbWin.__agPrismContextMenu = { triggerBtw: (...args) => winCalls.push(args) };
+  const ctl2 = turnBarMod.createTurnBarController({ doc: tb.doc, win: tbWin });
+  runBtw();
+  ctl2.destroy();
+  assert.equal(winCalls.length, 1);
+  assert.equal(winCalls[0][1], toolbarEl, 'default window.__agPrismContextMenu.triggerBtw path must forward toolbarEl');
+
+  // extractTurnSnapshots (Share Card / Export MD source): nested planner-response-text inside agent-response is ONE turn
+  const tUser = mkT('div', { 'data-testid': 'user-message-bubble' }, 'Turn question');
+  tConv.children.unshift(tUser);
+  tUser.parentNode = tConv;
+  const tSolo = mkT('div', { 'data-testid': 'agent-response' }, 'Solo agent reply');
+  tConv.appendChild(tSolo);
+  const snap = turnBarMod.extractTurnSnapshots(toolbarEl, tb.doc);
+  assert.deepEqual(JSON.parse(JSON.stringify(snap.turns.map((t) => [t.role, t.text]))), [
+    ['user', 'Turn question'],
+    ['assistant', 'Turn answer text'],
+    ['assistant', 'Solo agent reply'],
+  ], 'turn-bar must not collect the agent-response wrapper and its nested planner-response-text as two turns');
+  assert.equal(snap.turns[1].el.getAttribute('data-testid'), 'planner-response-text', 'innermost message node must represent the turn');
+  assert.equal(snap.currentIdx, 1, 'current turn must point at the toolbar turn answer');
+});

@@ -18,6 +18,7 @@ const COMPOSER_DRAFTS_BINDING = '__agPrismComposerDraftsRpc';
 const CODEX_MEDIA_BINDING = '__agPrismCodexMediaRpc';
 const VISUAL_CAPTURE_BINDING = '__agPrismVisualCaptureRpc';
 const THEME_ASSET_BINDING = '__agPrismThemeAssetCall';
+const CUSTOM_MODELS_BINDING = '__agPrismCustomModelsCall';
 
 const CANONICAL_LANG_VALUES = Object.freeze(['auto', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'tr', 'vi', 'pt-BR']);
 const ON_OFF_VALUES = Object.freeze(['on', 'off']);
@@ -288,6 +289,7 @@ const CONFIG_SCHEMA = {
   convReorder: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', coerceBoolToOnOff: true, dockOnly: true }),
   effortMemoryMap: Object.freeze({ type: 'object', default: Object.freeze({}), inValidators: false, dockOnly: true, customValidate: validateEffortMemoryMap }),
   themePrefs: Object.freeze({ type: 'object', default: Object.freeze({}), inValidators: false, dockOnly: true, customValidate: validateThemePrefs }),
+  customModelsModule: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', coerceBoolToOnOff: true, dockOnly: true }),
 };
 Object.defineProperty(CONFIG_SCHEMA, 'features', {
   value: Object.freeze({ type: 'object', optional: true, inValidators: false, customValidate: validateFeaturesConfig }),
@@ -611,6 +613,7 @@ module.exports = {
   CODEX_MEDIA_BINDING,
   VISUAL_CAPTURE_BINDING,
   THEME_ASSET_BINDING,
+  CUSTOM_MODELS_BINDING,
   CONFIG_SCHEMA,
   DEFAULT_CONFIG,
   DEFAULT_FEATURES,
