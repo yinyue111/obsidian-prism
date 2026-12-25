@@ -995,8 +995,8 @@ test('Prompt-Cache & Reliability Round-5: developer role + sticky cache key, Cla
 
     const reg = require(path.join(ROOT, 'src', 'channels', 'registry.cjs'));
     const cmSpec = reg.CHANNEL_STATIC_SPECS.find((s) => s.id === 'customModels');
-    assert.equal(cmSpec.channelNumber, 31, 'customModels must be registered as Ch31 in v1.1.1');
-    assert.equal(cmSpec.probeHashKey, 'customModelsCodeHash', 'Ch31 must expose customModelsCodeHash for automatic in-place Daemon hot-upgrade');
+    assert.equal(cmSpec.channelNumber, 32, 'customModels must be registered as Ch32 in v1.1.3');
+    assert.equal(cmSpec.probeHashKey, 'customModelsCodeHash', 'Ch32 must expose customModelsCodeHash for automatic in-place Daemon hot-upgrade');
 
     // 9) Mid-thinking disconnect auto-continuation salvage (>=800 chars) + live thinking snapshot + neutral stopped cancel state
     let salvageCalls = 0;

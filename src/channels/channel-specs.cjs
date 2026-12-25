@@ -14,6 +14,7 @@ const {
   stdProbe,
 } = require('./channel-specs-assets.cjs');
 const { THEME_PACK_SPECS } = require('./channel-specs-theme-pack.cjs');
+const { ADDON_CHANNEL_SPECS } = require('./channel-specs-addons.cjs');
 const { CUSTOM_MODELS_SPECS } = require('./channel-specs-custom-models.cjs');
 
 // 静态元数据清单（全部 26 条延迟/按需通道 Ch2~Ch26 唯一真相源）
@@ -559,6 +560,7 @@ const CHANNEL_STATIC_SPECS = Object.freeze([
     cfgSig: (cfg) => (cfg?.nativeSkin === 'off' || cfg?.nativeSkin === false ? 'off' : `on:${String(cfg?.palette || 'obsidian')}:${String(cfg?.themeOverride || 'auto')}:${String(cfg?.lightPreset || 'crystal')}:${String(cfg?.accentTone || 'follow')}:${String(cfg?.cornerStyle || 'balanced')}`),
   }),
   ...THEME_PACK_SPECS,
+  ...ADDON_CHANNEL_SPECS,
   ...CUSTOM_MODELS_SPECS,
 ]);
 

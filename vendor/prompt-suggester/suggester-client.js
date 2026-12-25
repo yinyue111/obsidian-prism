@@ -257,7 +257,12 @@ function insertTextIntoComposer(doc, edEl, text) {
   const lex = edEl.__lexicalEditor;
   if (!lex?._commands || !isFn(lex._commands.keys) || !isFn(lex.dispatchCommand)) return false;
   safeRun(() => lex.focus?.());
-  for (const cmd of lex._commands.keys()) if (cmd?.type === 'CONTROLLED_TEXT_INSERTION_COMMAND') { lex.dispatchCommand(cmd, text); return true; }
+  for (const cmd of lex._commands.keys()) if (cmd?.type === 'CONTROLLED_TEXT_INSERTION_COMMAND') {
+   let ok = false;
+   const run = () => { ok = lex.dispatchCommand(cmd, text) !== false; };
+   if (isFn(lex.update)) lex.update(run, { discrete: true }); else run();
+   return ok;
+  }
   return false;
  });
  if (viaLexical) return true;

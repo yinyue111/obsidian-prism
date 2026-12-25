@@ -80,7 +80,7 @@ ${Object.values(channelTeardowns.CHANNEL_TEARDOWN_MAP).map((expr) => `  try { ${
     [
       'data-ag-prism', 'data-ag-cs-style', 'data-ag-cs-theme', 'data-ag-cs-palette', 'data-ag-cs-light-preset',
       'data-ag-cs-motion', 'data-ag-cs-battery-saving', 'data-ag-cs-ignore-rm', 'data-ag-cs-perf-mode', 'data-ag-perf-busy', 'data-ag-cs-stream-active',
-      'data-ag-cs-target-fps', 'data-ag-cs-telemetry', 'data-ag-cs-effort-slider', 'data-ces-slider-ready',
+      'data-ag-cs-target-fps', 'data-ag-cs-telemetry', 'data-ag-cs-telemetry-quota', 'data-ag-cs-effort-slider', 'data-ces-slider-ready',
       'data-ag-cs-thought-translate', 'data-ag-prism-thought-owner', 'data-ag-cs-home', 'data-ag-cs-composer',
       'data-ag-cs-logo-ink', 'data-ag-cs-sidebar', 'data-ag-cs-sidebar-compact', 'data-ag-cs-sidebar-collapsed',
       'data-ag-cs-sb-fold', 'data-ag-cs-has-crab', 'data-ag-cs-model-menu', 'data-ag-cs-takeover-open', 'data-ag-cs-lang',
@@ -96,7 +96,7 @@ ${Object.values(channelTeardowns.CHANNEL_TEARDOWN_MAP).map((expr) => `  try { ${
       'data-ag-cs-win-blur', 'data-ag-cs-blur-p', 'data-ag-cs-doc-hidden', 'data-ag-cs-scroll-bottom', 'data-ag-cs-resizing', 'data-ag-cs-mascot-drag',
       'data-ag-prism-wallpaper', 'data-ag-prism-wallpaper-hole', 'data-ag-prism-suggester', 'data-ag-dock-sheet-yield', 'data-ag-dock-right-slot-yield', 'data-ag-prism-mutex',
       'data-ag-cs-side-panel-vertical-tabs', 'data-ag-cs-ui-font', 'data-ag-cs-terminal-font', 'data-ag-prism-custom-css',
-      'data-ag-prism-prompt-enhancer', 'data-ag-cs-telemetry-speed-card', 'data-ag-cs-telemetry-card-order', 'data-ag-cs-telemetry-metrics', 'data-ag-cs-telemetry-vial-mode',
+      'data-ag-prism-prompt-enhancer', 'data-ag-cs-telemetry-speed-card', 'data-ag-cs-telemetry-card-order', 'data-ag-cs-telemetry-metrics', 'data-ag-cs-telemetry-vial-mode', 'data-ag-cs-telemetry-vial',
       'data-ag-prism-side-stage', 'data-ag-prism-native-skin',
       'data-ag-hp-blur', 'data-ag-hp-hidden', 'data-ag-cs-codex-flow', 'data-ag-prism-codex-flow',
     ].forEach((attr) => root.removeAttribute(attr));
@@ -300,6 +300,7 @@ ${Object.values(channelTeardowns.CHANNEL_TEARDOWN_MAP).map((expr) => `  try { ${
     try { el.style?.removeProperty?.('--ag-cf-mini-thumb'); } catch {}
   });
   document.querySelectorAll('.ag-pp-drag-src,.ag-pp-drop-target').forEach((el) => el.classList?.remove('ag-pp-drag-src', 'ag-pp-drop-target'));
+  try{window.__agPrismConvReorder?.destroy?.();document.getElementById?.('ag-prism-conv-reorder-css')?.remove?.();document.querySelectorAll?.('.ag-conv-drag-ghost,.ag-conv-drop-line,.ag-conv-sr-live')?.forEach?.(n=>n.remove());document.querySelectorAll?.('[data-ag-conv-dragging],[data-ag-conv-drop-before],[data-ag-conv-drop-after],[data-ag-conv-drop-target],[data-ag-conv-reordered],[data-ag-conv-order-managed],[data-ag-conv-flow-container]')?.forEach?.(n=>{n.classList?.remove?.('ag-conv-dragging');if(n.style&&(n.hasAttribute?.('data-ag-conv-reordered')||n.hasAttribute?.('data-ag-conv-order-managed')))n.style.order='';for(const a of['data-ag-conv-dragging','data-ag-conv-drop-before','data-ag-conv-drop-after','data-ag-conv-drop-target','data-ag-conv-reordered','data-ag-conv-order-managed','data-ag-conv-flow-container'])n.removeAttribute?.(a);});delete window.__agPrismConvReorder;delete window.__agPrismConvReorderFactory;}catch{}
   const nodes = document.querySelectorAll(
     '#' + ${JSON.stringify(STYLE_ID)} +
     ', #' + ${JSON.stringify(LEGACY_STYLE_ID)} +

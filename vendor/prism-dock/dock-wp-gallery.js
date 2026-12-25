@@ -28,7 +28,7 @@ const lt=(c,k)=>(I18N[nLang(c?.lang||c?.state?.lang||c?.state?.config?.language)
 const fmt=(t,v)=>S(t||'').replace(/\{(\w+)\}/g,(_,k)=>(v?.[k]!=null?S(v[k]):''));
 const isWin=(c)=>{const p=S(c?.state?.platform||c?.platform||(typeof process!=='undefined'?process.platform:'')||c?.win?.navigator?.platform||(typeof navigator!=='undefined'?navigator.platform:'')||'');return!p||/^win/i.test(p);};
 const fMb=(b)=>(Math.max(0,Number(b)||0)/1048576).toFixed(1)+' MB',weP=()=>gw('__agPrismDockWeProps');
-const g={sc:'',pi:'',pt:'',ps:'',sr:false,in:false,er:'',eh:null,depErr:null,zp:false,pg:{phase:'idle',receivedBytes:0,totalBytes:0,percent:0},pT:null,pK:0,cg:0,h:null,c:null,b:null,fBar:null};
+const g={sc:'',pi:'',pt:'',ps:'',sr:false,in:false,er:'',eh:null,depErr:null,zp:false,pg:{phase:'idle',receivedBytes:0,totalBytes:0,percent:0},pT:null,pK:0,cg:0,h:null,c:null,b:null,fBar:null,bUrls:new Set(),bRev:new Set()};
 const td=(s)=>({'data-testid':'prism-wp-'+s}),q=(el,s)=>el?.querySelector?.('[data-testid="prism-wp-'+s+'"]');
 const mk=(t,a,ch)=>g.b.mk(g.c,t,a,ch),tx=(k,fb)=>g.b.tx(g.c,k,fb),cw=(a,p,o)=>g.b.callWp(g.c,a,p,o);
 const exA=(e)=>(typeof e==='string'?td(e):(e||null)),dv=(cl,ch,e)=>mk('div',{class:cl,...exA(e)},ch);
@@ -37,11 +37,14 @@ const BC={p:'btn-primary',s:'btn-subtle',g:'btn-ghost'},bt=(cl,text,fn,e)=>{cons
 const mkInp=(v,ph,id,fn)=>{const i=mk('input',{type:'text',class:'prism-input is-full',value:v,placeholder:ph,autocomplete:'off',spellcheck:'false',...td(id)});if(fn)i.addEventListener('keydown',(e)=>{if(!e?.isComposing&&e?.keyCode!==229&&e?.key==='Enter'){e.preventDefault?.();fn(i);}});return i;};
 const sub=(title,body,ex,cnt)=>dv('wp-subblock',[dv('wp-subhead',[mk('h4',{class:'wp-subhead-title',text:title}),...(cnt!=null?[sp('micro-badge',S(cnt))]:[])]),...(A(body)?body:[body])],ex);
 const unobs=(rt)=>getF()?.unobs?.(rt),rstPl=()=>getF()?.rstPl?.();
-const attT=(host,u,cd,sr)=>{const fm=getF();if(fm?.attachThumb)return fm.attachThumb(g.c,g.b,host,u,cd,sr);if(host&&u&&LRE.test(u))host.appendChild(mk('img',{class:'wp-card-canvas',alt:'',src:u,style:{objectFit:'cover'}}));};
+const revBlobs=()=>{const U=g.c?.win?.URL||G.URL;for(const u of g.bUrls){g.bRev.add(u);if(U&&Fn(U.revokeObjectURL))try{U.revokeObjectURL(u);}catch{}}g.bUrls.clear();if(g.bRev.size>64)g.bRev.clear();};
+const okTh=(u)=>typeof u==='string'&&u&&(LRE.test(u)||(u.startsWith('blob:')&&!g.bRev.has(u)));
+const attT=(h,u,cd,sr)=>{if(!h||!okTh(u))return;if(cd)cd._wpThumbUrl=u;if(u.startsWith('blob:'))g.bUrls.add(u);const fm=getF();if(fm?.attachThumb&&LRE.test(u))fm.attachThumb(g.c,g.b,h,u,cd,sr);else h.appendChild(mk('img',{class:'wp-card-canvas',alt:'',decoding:'async',src:u,style:{objectFit:'cover'}}));const im=h.querySelector?.('img.wp-card-canvas');if(im&&!im._wpEB){im._wpEB=1;im.addEventListener?.('error',()=>{const cur=im.getAttribute?.('src')||im.src||'';if(cur.startsWith('blob:'))g.bRev.add(cur);if(LRE.test(u)&&!im._wpR&&alive()&&im.parentNode){im._wpR=1;im.setAttribute?.('src',`${u}${u.includes('?')?'&':'?'}_r=1`);}},{once:true});}};
+const rebindThumbs=(rt,sr)=>{if(!rt)return;for(const cd of rt.querySelectorAll?.('.wp-card')||[]){const u=cd._wpThumbUrl;if(!okTh(u))continue;const im=cd.querySelector?.('img.wp-card-canvas'),src=im?.getAttribute?.('src')||im?.src||'';if(!im||(cd._pt?.x===true&&!src)||(src.startsWith('blob:')&&g.bRev.has(src))||(im.complete===true&&Number(im.naturalWidth)===0)){try{im?.remove?.();}catch{}cd._pt=null;attT(cd,u,cd,sr);}}};
 const rstP=()=>{g.pi=g.pt=g.ps='';},stopPoll=()=>{g.pK+=1;if(g.pT!==null){_ct(g.pT);g.pT=null;}};
 const clrPend=()=>{g.cg+=1;rstP();g.sc=g.er='';g.eh=null;g.depErr=null;g.zp=false;};
 const onSlotOrContextChange=()=>{stopPoll();clrPend();weP()?.disposeActive?.();};
-const disposeActive=(r)=>{rstPl();weP()?.disposeActive?.();if(r!=='rerender'){stopPoll();if(!g.in)clrPend();g.h=null;g.fBar=null;}};
+const disposeActive=(r)=>{rstPl();weP()?.disposeActive?.();if(r!=='rerender'){revBlobs();stopPoll();if(!g.in)clrPend();g.h=null;g.fBar=null;}};
 const isDlcInstalled=()=>!!g.b?.state?.dlcOk;
 const alive=()=>!!(g.h&&g.c?.state?.open!==false&&g.c?.hostEl?.getAttribute?.('data-dock-open')!=='0'&&!(Fn(g.h.closest)&&g.h.closest('.prism-dock.is-closed')));
 const cSl=(c=g.c,br=g.b)=>(Fn(br?.resolveSlotKey)?br.resolveSlotKey(c):'dark');
@@ -214,6 +217,7 @@ function uSt(){
   mntS(z2);
   if(scs.length)z2.appendChild(dv('wp-gallery-grid',scs.map((x)=>mkSC(wp,cfg,eff,src,fav,sr,x,'steam-item-'+x.id)),'steam-grid'));
   if(wbs.length)z2.appendChild(sG(wp,cfg,eff,src,fav,sr,wbs,'steam-web-block','steam-web-grid','webSectionTitle'));
+  rebindThumbs(box,sr);
   applyFilter();
 }
 function aSc(){
@@ -223,7 +227,7 @@ function aSc(){
   ui.autoScanTried=true;ui.autoScanRoot=rp;ui.steamBusy=true;uSt();
   void cw('scan-steam',{},{silentError:true,skipRefresh:true}).then(()=>{ui.steamBusy=false;uSt();c.refresh?.();},()=>{ui.steamBusy=false;uSt();});
 }
-const onHydrated=(c,br)=>{if(c&&br&&g.h){g.c=c;g.b=br;aSc();}};
+const onHydrated=(c,br)=>{if(c&&br&&g.h){g.c=c;g.b=br;rebindThumbs(g.h,Fn(g.h.closest)?g.h.closest('.dock-main'):null);aSc();}};
 function openDlcUninstallModal(c,br){
   if(!c||!br)return;g.c=c;g.b=br;
   const er=dv('dock-form-error'),desc=lt(c,'dlcUninstDesc'),cb=mk('input',{type:'checkbox',checked:false,...td('dlc-purge-prefs')});cb.checked=false;let h=null;

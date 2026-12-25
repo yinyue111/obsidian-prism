@@ -17,7 +17,7 @@ function createDockHostTrigger(R){
   const lb=(b,s)=>sas(b,{title:s,[AL]:s}),aT=(v)=>v==='dark'||v==='light',aO=(v)=>aT(v)||v==='auto',sP=(k,v)=>ok(()=>v?R.h?.style?.setProperty?.(k,v):R.h?.style?.removeProperty?.(k)),sRP=(k,v)=>ok(()=>v?D?.documentElement?.style?.setProperty?.(k,v):D?.documentElement?.style?.removeProperty?.(k)),hasBH=()=>ga(D?.body,BH)==='true',bhs=()=>ok(()=>Array.from(D.querySelectorAll?.(BHQ)||[]).filter((n)=>ga(n,HB)!=='false'))||[],rc=(n)=>n?ok(()=>n.getBoundingClientRect?.()):0;
   const clW=(v)=>{const n=(v==null||v==='')?NaN:Math.round(+v);return Number.isFinite(n)?Math.max(380,Math.min(560,n)):420;};
   const rdW=()=>{const w=S.config?.features?.dockWidthPx;return w==null||w===''?null:(Number.isFinite(+w)?clW(w):null);};
-  const emitLy=()=>ok(()=>{if(W&&isF(W.dispatchEvent)&&isF(W.CustomEvent))W.dispatchEvent(new W.CustomEvent('ag-prism-dock-layout',{detail:{open:!!S.open,layout:S.layout,pinned:!!S.pinned}}));});
+  const emitLy=()=>ok(()=>{isF(W?.dispatchEvent)&&isF(W.CustomEvent)&&W.dispatchEvent(new W.CustomEvent('ag-prism-dock-layout',{detail:{open:!!S.open,layout:S.layout,pinned:!!S.pinned}}));});
   const sW=(px,sk)=>{const w=px!==void 0?(px==null||px===''?null:clW(px)):rdW(),v=w!==null?w+'px':'';sP(DUW,v);sRP(DUW,v);if(!sk&&rH)sa(rH,'aria-valuenow',String(w??420));if(px!==void 0)emitLy();return w;};
   const bR=(dk)=>{
     if(!dk||!D||rH)return rH;

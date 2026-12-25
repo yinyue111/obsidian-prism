@@ -96,6 +96,79 @@ function normalizeHiddenDockTabs(raw) {
   return DOCK_TAB_ORDER.filter((t) => seen.has(t)).join(',');
 }
 
+const EFFORT_MEMORY_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const MAX_EFFORT_MEMORY_KEYS = 32;
+const MAX_THEME_PREFS_THEMES = 16;
+const MAX_THEME_PREFS_KEYS_PER_THEME = 32;
+const MAX_THEME_PREFS_BYTES_PER_THEME = 4096;
+const MAX_THEME_PREF_STRING_LEN = 120;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+function isPlainRecordObject(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const proto = Object.getPrototypeOf(raw);
+  return proto === Object.prototype || proto === null;
+}
+
+function isForbiddenProtoKey(key) {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function validateEffortMemoryMap(raw) {
+  if (!isPlainRecordObject(raw)) return null;
+  if (Object.prototype.hasOwnProperty.call(raw, '__proto__')) return null;
+  const keys = Object.keys(raw);
+  if (keys.length > MAX_EFFORT_MEMORY_KEYS) return null;
+  const out = {};
+  for (const key of keys) {
+    if (isForbiddenProtoKey(key)) return null;
+    if (typeof key !== 'string' || key.length < 1 || key.length > 120 || CONTROL_CHAR_RE.test(key)) return null;
+    const val = raw[key];
+    if (typeof val !== 'string' || !EFFORT_MEMORY_LEVELS.has(val)) return null;
+    out[key] = val;
+  }
+  return out;
+}
+
+function validateSingleThemePrefBucket(raw) {
+  if (!isPlainRecordObject(raw)) return null;
+  if (Object.prototype.hasOwnProperty.call(raw, '__proto__')) return null;
+  const keys = Object.keys(raw);
+  if (keys.length > MAX_THEME_PREFS_KEYS_PER_THEME) return null;
+  const out = {};
+  for (const key of keys) {
+    if (isForbiddenProtoKey(key)) return null;
+    if (typeof key !== 'string' || key.length < 1 || key.length > 64 || CONTROL_CHAR_RE.test(key)) return null;
+    const val = raw[key];
+    if (typeof val === 'boolean') {
+      out[key] = val;
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      out[key] = val;
+    } else if (typeof val === 'string' && val.length <= MAX_THEME_PREF_STRING_LEN && !val.includes('\0')) {
+      out[key] = val;
+    } else {
+      return null;
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify(out), 'utf8') > MAX_THEME_PREFS_BYTES_PER_THEME) return null;
+  return out;
+}
+
+function validateThemePrefs(raw) {
+  if (!isPlainRecordObject(raw)) return null;
+  if (Object.prototype.hasOwnProperty.call(raw, '__proto__')) return null;
+  const themeIds = Object.keys(raw);
+  if (themeIds.length > MAX_THEME_PREFS_THEMES) return null;
+  const out = {};
+  for (const themeId of themeIds) {
+    if (isForbiddenProtoKey(themeId) || !THEME_ID_RE.test(themeId)) return null;
+    const bucket = validateSingleThemePrefBucket(raw[themeId]);
+    if (!bucket) return null;
+    out[themeId] = bucket;
+  }
+  return out;
+}
+
 function validateFeaturesConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out = {};
@@ -146,6 +219,7 @@ const CONFIG_SCHEMA = {
   ripple: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', aliasOf: 'homeRipple' }),
   composerRestyle: Object.freeze({ type: 'boolean', default: true, aliasPair: 'composer', aliasKind: 'boolOnOff' }),
   composer: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', aliasOf: 'composerRestyle' }),
+  composerPrismRim: Object.freeze({ type: 'boolean', default: true, stringBoolMode: 'notOff', dockOnly: true }),
   placeholderStyle: Object.freeze({ type: 'enum', values: Object.freeze(['studio', 'host']), default: 'studio', aliasPair: 'promptStyle', aliasKind: 'string' }),
   promptStyle: Object.freeze({ type: 'enum', values: Object.freeze(['studio', 'host']), default: 'studio', aliasOf: 'placeholderStyle' }),
   mascot: Object.freeze({ type: 'enum', values: Object.freeze(['crab', 'minis', 'quad', 'quad-minis', 'dual', 'off']), default: 'crab', customValidate: normalizeMascotConfigValue }),
@@ -212,6 +286,9 @@ const CONFIG_SCHEMA = {
   sideStage: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', coerceBoolToOnOff: true, dockOnly: true }),
   sideStageMiniPod: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'off', coerceBoolToOnOff: true, dockOnly: true }),
   nativeSkin: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', coerceBoolToOnOff: true, dockOnly: true }),
+  convReorder: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', coerceBoolToOnOff: true, dockOnly: true }),
+  effortMemoryMap: Object.freeze({ type: 'object', default: Object.freeze({}), inValidators: false, dockOnly: true, customValidate: validateEffortMemoryMap }),
+  themePrefs: Object.freeze({ type: 'object', default: Object.freeze({}), inValidators: false, dockOnly: true, customValidate: validateThemePrefs }),
   customModelsModule: Object.freeze({ type: 'enum', values: ON_OFF_VALUES, default: 'on', coerceBoolToOnOff: true, dockOnly: true }),
 };
 Object.defineProperty(CONFIG_SCHEMA, 'features', {
@@ -443,6 +520,16 @@ function reconcileConfigAliases(raw) {
     }
   }
 
+  if (has('effortMemoryMap')) {
+    const cleanMap = validateEffortMemoryMap(out.effortMemoryMap);
+    if (cleanMap !== null) out.effortMemoryMap = cleanMap;
+  }
+
+  if (has('themePrefs')) {
+    const cleanPrefs = validateThemePrefs(out.themePrefs);
+    if (cleanPrefs !== null) out.themePrefs = cleanPrefs;
+  }
+
   if (rawPerfAuto) _autoPerfModeConfigs.add(out);
   return out;
 }
@@ -536,6 +623,8 @@ module.exports = {
   normalizeThemeId,
   normalizeHiddenDockTabs,
   validateFeaturesConfig,
+  validateEffortMemoryMap,
+  validateThemePrefs,
   validateConfigEntry,
   isPerformanceModeExplicit,
   wasPerformanceModeAuto,

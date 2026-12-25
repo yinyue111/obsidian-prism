@@ -174,7 +174,8 @@ namespace AgyClaudeStyle.Installer
             while (!string.IsNullOrEmpty(cur))
             {
                 uint tag;
-                if (IsReparsePoint(cur, out tag))
+                if (IsReparsePoint(cur, out tag) &&
+                    !(tag == 0xA0000003u && CdpHelper.IsTrustedGeminiRootJunction(cur)))
                 {
                     throw new InvalidOperationException(InstallerI18n.TrFormat(
                         "检测到符号链接或重解析点目录 [{0}]，已拒绝操作: {1}",
@@ -1414,7 +1415,7 @@ namespace AgyClaudeStyle.Installer
                     ),
                     RegistryValueKind.String
                 );
-                key.SetValue("DisplayVersion", version ?? "1.1.1", RegistryValueKind.String);
+                key.SetValue("DisplayVersion", version ?? "1.1.3", RegistryValueKind.String);
                 key.SetValue("Publisher", "Obsidian Prism Contributors", RegistryValueKind.String);
                 key.SetValue("InstallLocation", installDir, RegistryValueKind.String);
                 key.SetValue("DisplayIcon", exePath + ",0", RegistryValueKind.String);

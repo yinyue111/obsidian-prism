@@ -1,5 +1,6 @@
 // Obsidian Prism 通道编排子系统（ChannelOrchestrator：唯一消费 CHANNEL_REGISTRY，封装 17 通道编译态、盘缓存、配置广播、自愈与后端服务）
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { clearCdpRequireCache } from '../platform/repo-sync.cjs';
@@ -85,6 +86,7 @@ export class ChannelOrchestrator {
     this._fileCheckOverrides = new Map();
     this._enabledCheckOverrides = new Map();
     this._readCdpFileSigOverride = null;
+    this._themePackManifestCache = { themeId: '', checkedAt: 0, sig: '' };
 
     this.services = new ChannelServiceManager({
       rootDir: this._rootDir,
@@ -221,13 +223,91 @@ export class ChannelOrchestrator {
     return hash;
   }
 
+  _resolveThemePackManifestSig(themeId) {
+    if (!themeId || themeId === 'classic') return '';
+    const dlcOpts = this._deps.dlcOpts && typeof this._deps.dlcOpts === 'object' ? this._deps.dlcOpts : {};
+    const dlcDir = getDlcRootDir(dlcOpts);
+    const { resolvePackIdFromThemeId } = require('../channels/theme-pack-reader.cjs');
+    const packId = resolvePackIdFromThemeId(themeId) || `theme-${themeId}`;
+    const cands = [
+      path.join(dlcDir, packId, 'dlc.manifest.json'),
+      path.join(dlcDir, themeId, 'dlc.manifest.json'),
+      path.join(dlcDir, themeId, 'manifest.json'),
+    ];
+    if (dlcOpts.forceDevLocal !== true) {
+      if (Array.isArray(dlcOpts.standaloneDirs)) {
+        for (const d of dlcOpts.standaloneDirs) {
+          if (typeof d === 'string' && d.trim()) cands.push(path.join(path.resolve(d.trim()), 'dlc.manifest.json'));
+        }
+      } else {
+        const homeDir = dlcOpts.homeDir || os.homedir();
+        const pluginsDir = path.join(dlcOpts.geminiConfigDir || path.join(path.resolve(homeDir), '.gemini', 'config'), 'plugins');
+        const names = themeId === 'borealis' ? ['borealis', 'prism-borealis-console'] : [themeId, `prism-${themeId}-console`];
+        for (const n of names) {
+          cands.push(path.join(pluginsDir, n, 'dlc.manifest.json'), path.join(pluginsDir, n, 'prism-dlc', 'dlc.manifest.json'));
+        }
+      }
+    }
+    if (dlcOpts.forceDevLocal === true || process.env.PRISM_LOCAL_DLC_DEV === '1') {
+      const repo = this._gitRepoDir || this._rootDir ? path.resolve(this._gitRepoDir || this._rootDir) : '';
+      if (repo) cands.push(path.join(repo, 'vendor', themeId, 'dlc.manifest.json'));
+      if (themeId === 'borealis') {
+        if (process.env.PRISM_BOREALIS_SRC_DIR) cands.push(path.join(path.resolve(process.env.PRISM_BOREALIS_SRC_DIR), 'dlc.manifest.json'));
+        if (repo) {
+          cands.push(
+            path.join(path.dirname(repo), 'prism-borealis-console', 'prism-dlc', 'dlc.manifest.json'),
+            path.join(path.dirname(path.dirname(repo)), 'prism-borealis-console', 'prism-dlc', 'dlc.manifest.json')
+          );
+        }
+      }
+    }
+    for (const p of cands) {
+      try {
+        const st = fs.statSync(p);
+        if (st.isFile()) return `${p}:${st.mtimeMs}:${st.size}:${st.ino}`;
+      } catch {}
+    }
+    return '';
+  }
+
+  refreshThemePackIfManifestChanged(cfgOverride = null, { force = false } = {}) {
+    const cdp = this.getCdp();
+    const cfg = cfgOverride || (typeof cdp?.readConfig === 'function' ? cdp.readConfig() : {}) || {};
+    const themeId = typeof cfg?.themeId === 'string' ? cfg.themeId.trim() : '';
+    const cache = this._themePackManifestCache;
+    if (!themeId || themeId === 'classic') {
+      cache.themeId = themeId;
+      cache.checkedAt = Date.now();
+      cache.sig = '';
+      return false;
+    }
+    const now = Date.now();
+    if (!force && cache.themeId === themeId && now - cache.checkedAt < 1000) return false;
+    const nextSig = this._resolveThemePackManifestSig(themeId);
+    const changed = Boolean(cache.themeId === themeId && cache.sig && nextSig !== cache.sig);
+    cache.themeId = themeId;
+    cache.checkedAt = now;
+    cache.sig = nextSig;
+    if (changed) {
+      this.setChannelExpr('themePack', '');
+      try { require('../channels/builders-ch30.cjs').clearThemePackMemCache?.(); } catch {}
+      try { cdp?.clearThemePackMemCache?.(); } catch {}
+      return true;
+    }
+    return false;
+  }
+
   getChannelCfgSig(specOrId, cfgOverride = null, exprOverride = undefined) {
     const spec = typeof specOrId === 'string' ? this.getRegisteredChannel(specOrId) : specOrId;
     if (!spec) return '';
     const cdp = this.getCdp();
     const cfg = cfgOverride || (typeof cdp?.readConfig === 'function' ? cdp.readConfig() : {}) || {};
     if (spec.id === 'thought' && !this.isChannelEnabled(spec, cfg)) return '';
-    const hash = spec.hashMode !== 'none' ? this.getChannelExprHash(spec, exprOverride) : '';
+    let effectiveExpr = exprOverride;
+    if (spec.id === 'themePack' && this.refreshThemePackIfManifestChanged(cfg)) {
+      effectiveExpr = this.buildChannelExpr(spec, cfg);
+    }
+    const hash = spec.hashMode !== 'none' ? this.getChannelExprHash(spec, effectiveExpr) : '';
     return computeSpecCfgSig(spec, cfg, hash);
   }
 
@@ -348,6 +428,11 @@ export class ChannelOrchestrator {
       };
       const expr = cdpBuildFn(cfg, buildOpts);
       if (cacheOpts === undefined && opts && this.isRunning()) this.scheduleBundleCacheFlush();
+      this._themePackManifestCache = {
+        themeId: themeId.trim(),
+        checkedAt: Date.now(),
+        sig: this._resolveThemePackManifestSig(themeId.trim()),
+      };
       return this.setChannelExpr(id, expr);
     }
 
@@ -373,6 +458,7 @@ export class ChannelOrchestrator {
   ensureChannelExpr(specOrId, cfgOverride = null, cacheOpts = undefined) {
     const spec = typeof specOrId === 'string' ? this.getRegisteredChannel(specOrId) : specOrId;
     if (!spec) return '';
+    if (spec.id === 'themePack') this.refreshThemePackIfManifestChanged(cfgOverride);
     const existing = this.getChannelExpr(spec.id);
     if (existing) return existing;
     return this.buildChannelExpr(spec, cfgOverride, cacheOpts);

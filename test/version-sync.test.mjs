@@ -66,7 +66,7 @@ test('checkChangelogHygiene enforces English-before-Chinese bilingual summaries 
 test('repo CHANGELOG.md and version SSOT pass checkVersionSync and run-tests.mjs recognizes --all', () => {
   const res = checkVersionSync(ROOT);
   assert.equal(res.ok, true, `checkVersionSync failed: ${res.errors.join('; ')}`);
-  assert.equal(res.checked.length, 37);
+  assert.equal(res.checked.length, 40);
 
   const runnerSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'run-tests.mjs'), 'utf8');
   assert.ok(runnerSrc.includes("'--all'"), 'scripts/run-tests.mjs must explicitly recognize --all');

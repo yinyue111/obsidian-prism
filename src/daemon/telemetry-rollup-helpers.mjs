@@ -246,32 +246,36 @@ export async function resolveHeavyTrajectoryRollupRecord({
   if (
     fetchedGms.length === 0 &&
     diskHit?.record?.days &&
+    !(isForkConv && !diskHit.forkSliced) &&
     diskSteps === heavySteps &&
     (diskSteps === 0 || hasRealUsageRecord(diskHit.record))
   ) {
     const cleanHeavyRec = sanitizeUsageRecord(id, diskHit.record);
     applyRecordMeta(cleanHeavyRec, workspace, effParentId, diskMeta);
+    const outRec = diskHit.forkSliced && !cleanHeavyRec.forkSliced ? { ...cleanHeavyRec, forkSliced: 1 } : cleanHeavyRec;
     return {
       id,
       mode: 'full',
       heavyCircuitOpen: true,
-      subagent: isForkConv ? false : Boolean(cleanHeavyRec.subagent || effSubagent),
+      subagent: isForkConv ? false : Boolean(outRec.subagent || effSubagent),
       ...(effParentId ? { parentId: effParentId } : {}),
       ...(workspace ? { workspace } : {}),
-      record: cleanHeavyRec,
+      record: outRec,
     };
   }
-  if (fetchedGms.length === 0 && scopeKey === 'local' && !isForkConv) {
+  if ((isForkConv || fetchedGms.length === 0) && scopeKey === 'local') {
     const txRec = await analyzeLocalTranscriptForUsage(id, {
       stepCount: heavySteps,
       lastModifiedSec,
-      subagent: effSubagent,
+      subagent: isForkConv ? false : effSubagent,
       workspace,
-      parentId: effParentId,
+      parentId: isForkConv ? '' : effParentId,
       homeDir: homeDir || tel?._localConversationHomeDir || undefined,
     }).catch(() => null);
     if (txRec && hasRealUsageRecord(txRec)) {
-      applyRecordMeta(txRec, workspace, effParentId, diskMeta);
+      applyRecordMeta(txRec, workspace, isForkConv ? '' : effParentId, diskMeta);
+      const nextWriteMeta = isForkConv ? { ...(writeMeta || {}), wsResolved: 1, forkSliced: 1 } : writeMeta;
+      if (isForkConv) txRec.forkSliced = 1;
       if (allowDiskCache && typeof putUsageDiskCache === 'function' && tel) {
         putUsageDiskCache(
           tel,
@@ -280,19 +284,27 @@ export async function resolveHeavyTrajectoryRollupRecord({
           Math.max(lastModifiedSec, txRec.lastModifiedSec),
           txRec,
           scopeKey,
-          writeMeta
+          nextWriteMeta
         );
       }
       return {
         id,
         mode: 'full',
         heavyCircuitOpen: true,
-        subagent: effSubagent,
-        ...(effParentId ? { parentId: effParentId } : {}),
+        subagent: isForkConv ? false : effSubagent,
+        ...(isForkConv || !effParentId ? {} : { parentId: effParentId }),
         ...(txRec.workspace ? { workspace: txRec.workspace } : {}),
         record: txRec,
       };
     }
+  }
+  if (isForkConv) {
+    return {
+      id,
+      mode: 'error',
+      heavyCircuitOpen: true,
+      error: 'fork_slice_unavailable',
+    };
   }
   const heavyRec = usageCore.analyzeTrajectoryForUsage(
     {
@@ -334,6 +346,7 @@ export async function fetchFullGeneratorMetadata(client, id) {
   let curOffset = 0;
   let totalGm = null;
   let totalSteps = 0;
+  let reachedEnd = false;
   while (true) {
     const page = await client.call('GetCascadeTrajectoryGeneratorMetadata', {
       cascadeId: id,
@@ -347,14 +360,21 @@ export async function fetchFullGeneratorMetadata(client, id) {
     if (page?.numTotalSteps !== undefined && page?.numTotalSteps !== null) {
       totalSteps = Math.max(totalSteps, Number(page.numTotalSteps) || 0);
     }
-    if (!chunk.length) break;
-    allItems.push(...chunk);
-    curOffset += chunk.length;
-    if (totalGm !== null && curOffset >= totalGm) break;
+    const rawStep = page?.rawCount !== undefined && page?.rawCount !== null ? Number(page.rawCount) : chunk.length;
+    if (!Number.isFinite(rawStep) || rawStep <= 0) {
+      if (totalGm === null || curOffset >= totalGm) reachedEnd = true;
+      break;
+    }
+    if (chunk.length) allItems.push(...chunk);
+    curOffset += rawStep;
+    if (totalGm !== null && curOffset >= totalGm) {
+      reachedEnd = true;
+      break;
+    }
   }
   return {
     numTotalSteps: totalSteps,
-    numTotalGeneratorMetadata: totalGm !== null ? totalGm : allItems.length,
+    numTotalGeneratorMetadata: reachedEnd ? allItems.length : (totalGm !== null ? totalGm : allItems.length),
     trajectory: { cascadeId: id, steps: [], generatorMetadata: allItems },
   };
 }
@@ -521,6 +541,7 @@ export async function resolveLocalTranscriptRollupRecord(ctx, onlyIfLarge = fals
     stepCount = 0,
     lastModifiedSec = 0,
     isForkConv = false,
+    allowForkTranscript = false,
     effSubagent = false,
     effParentId = '',
     workspace = '',
@@ -530,7 +551,7 @@ export async function resolveLocalTranscriptRollupRecord(ctx, onlyIfLarge = fals
     writeMeta = null,
     putUsageDiskCache = null,
   } = ctx || {};
-  if (scopeKey !== 'local' || isForkConv) return null;
+  if (scopeKey !== 'local' || (isForkConv && !allowForkTranscript)) return null;
   const homeDir = tel?._localConversationHomeDir || undefined;
   const tInfo = await resolveLocalTranscriptPath(id, homeDir);
   if (!tInfo) return null;
@@ -538,14 +559,16 @@ export async function resolveLocalTranscriptRollupRecord(ctx, onlyIfLarge = fals
   const rec = await analyzeLocalTranscriptForUsage(id, {
     stepCount,
     lastModifiedSec,
-    subagent: effSubagent,
+    subagent: isForkConv ? false : effSubagent,
     workspace,
-    parentId: effParentId,
+    parentId: isForkConv ? '' : effParentId,
     homeDir,
     transcriptInfo: tInfo,
   });
   if (!rec || !hasRealUsageRecord(rec)) return null;
-  applyRecordMeta(rec, workspace, effParentId, diskMeta);
+  applyRecordMeta(rec, workspace, isForkConv ? '' : effParentId, diskMeta);
+  const nextWriteMeta = isForkConv ? { ...(writeMeta || {}), wsResolved: 1, forkSliced: 1 } : writeMeta;
+  if (isForkConv) rec.forkSliced = 1;
   if (allowDiskCache && typeof putUsageDiskCache === 'function' && tel) {
     putUsageDiskCache(
       tel,
@@ -554,14 +577,14 @@ export async function resolveLocalTranscriptRollupRecord(ctx, onlyIfLarge = fals
       Math.max(lastModifiedSec, rec.lastModifiedSec),
       rec,
       scopeKey,
-      writeMeta
+      nextWriteMeta
     );
   }
   return {
     id,
     mode: 'full',
-    subagent: effSubagent,
-    ...(effParentId ? { parentId: effParentId } : {}),
+    subagent: isForkConv ? false : effSubagent,
+    ...(isForkConv || !effParentId ? {} : { parentId: effParentId }),
     ...(rec.workspace ? { workspace: rec.workspace } : {}),
     record: rec,
   };

@@ -99,6 +99,8 @@ function createTestEnv() {
       dispatchedEvents.push(ev);
       for (const fn of winListeners.get(ev.type) || []) fn(ev);
     },
+    // Avoid real loopback fetch stalls in WSL2/NAT when tests use synthetic media server URLs.
+    fetch: async () => ({ ok: false, status: 404 }),
     __agPrismCodexMediaRpc(raw) {
       const req = JSON.parse(raw);
       rpcCalls.push(req);

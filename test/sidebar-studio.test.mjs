@@ -4565,3 +4565,82 @@ test('PR #154: lock unavailable/zero-quota models, auto-pick first available, to
     sandbox.__agPrismSidebar.destroy();
   }
 });
+
+test('[TH-003] sidebar-client discovers agentMgr via Fiber and overrides stale cloud notFullyIdle to idle when live agent is IDLE', async () => {
+  const clientSrc = fs.readFileSync(CLIENT_FILE, 'utf8');
+  let storeSub = null;
+  const rootEl = {
+    id: 'root',
+    __reactFiber$test: {
+      tag: 10,
+      memoizedProps: {
+        value: {
+          store: {
+            getState: () => ({
+              trajectorySummaries: {
+                summaries: {
+                  'cloud-stale-1': { summary: 'Cloud Stale', cloud: true, notFullyIdle: true, status: 1, lastModifiedTime: Date.now() },
+                  'cloud-live-2': { summary: 'Cloud Live', cloud: true, notFullyIdle: true, status: 2, lastModifiedTime: Date.now() },
+                },
+              },
+              models: { visibleModelConfigs: [] },
+            }),
+            subscribe: (fn) => { storeSub = fn; return () => {}; },
+          },
+        },
+      },
+      child: {
+        tag: 10,
+        memoizedProps: {
+          value: {
+            peek: (cid) => ({
+              getState: () => (cid === 'cloud-stale-1' ? { status: 1, fullyIdle: true } : { status: 2, fullyIdle: false }),
+            }),
+          },
+        },
+      },
+    },
+  };
+  const syncedCatalogs = [];
+  const doc = {
+    hidden: false,
+    documentElement: { getAttribute: () => null, setAttribute: () => {}, removeAttribute: () => {}, classList: { contains: () => false, add: () => {}, remove: () => {} } },
+    body: { classList: { contains: () => false }, appendChild: () => {} },
+    head: { appendChild: () => {} },
+    getElementById: (id) => (id === 'root' ? rootEl : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {}, remove: () => {} }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const sandbox = {
+    window: null, globalThis: null, document: doc, navigator: { language: 'en' },
+    location: { href: 'http://127.0.0.1:8686/', pathname: '/' },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: (t) => clearTimeout(t),
+    __agPrismSidebarBridge: {
+      isOnline: () => true,
+      call: async (req) => {
+        if (req?.action === 'sync-catalog' && Array.isArray(req.payload?.catalog?.items)) syncedCatalogs.push(req.payload.catalog.items);
+        return { ok: true, snapshot: { schemaVersion: 2, activeMode: 'code', catalogHealth: 'loading', assignments: {}, knowledgeFolders: [], sparkProjects: [], chatSidebar: { knowledge: { rootItems: [], folders: [] }, spark: { projects: [] }, archived: [] } } };
+      },
+    },
+    __agPrism: { getState: () => ({ cfg: { sidebarStudio: 'on' } }) },
+  };
+  sandbox.window = sandbox; sandbox.globalThis = sandbox;
+  vm.runInNewContext(clientSrc, sandbox);
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    storeSub?.();
+    await new Promise((r) => setTimeout(r, 200));
+    const latest = syncedCatalogs[syncedCatalogs.length - 1] || [];
+    const staleItem = latest.find((x) => x.cascadeId === 'cloud-stale-1');
+    const liveItem = latest.find((x) => x.cascadeId === 'cloud-live-2');
+    assert.ok(staleItem && liveItem, 'Both cloud summaries must be synced to catalog');
+    assert.equal(staleItem.status, 'idle', 'Stale notFullyIdle cloud chat must resolve to idle when agentMgr.peek reports IDLE');
+    assert.equal(liveItem.status, 'running', 'Actively running cloud chat must remain running');
+  } finally {
+    sandbox.__agPrismSidebar?.destroy?.();
+  }
+});

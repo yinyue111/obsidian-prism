@@ -4,6 +4,7 @@
 // message text, snippets, tool payloads, and token breakdown trees before crossing CDP.
 import crypto from 'node:crypto';
 import { RENDERER_FORK_HELPERS_SRC } from './ephemeral-fork.mjs';
+import { RENDERER_CLOUD_SLICE_HELPERS_SRC } from './cloud-slice-fallback.mjs';
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_METHODS = new Set(['Probe', 'PeekContextState', 'CheckHostIdleState', 'GetUserStatus', 'GetAllCascadeTrajectories', 'GetCascadeTrajectory', 'GetCascadeTrajectoryGeneratorMetadata']);
@@ -230,6 +231,7 @@ const estStrTok = (str) => {
   return Math.ceil((str.length - nonAscii) / 4 + nonAscii / 1.5);
 };
 ${RENDERER_FORK_HELPERS_SRC}
+${RENDERER_CLOUD_SLICE_HELPERS_SRC}
 const isReduxStore = (st) => {
   if (!st || typeof st.getState !== 'function') return false;
   try {
@@ -929,6 +931,10 @@ const execWithLs = async (activeLs, retry = false) => {
                 remainingFraction: c.quotaInfo.remainingFraction,
                 resetTime: ts(c.quotaInfo.resetTime),
                 ...(typeof c.quotaInfo.window === 'string' && c.quotaInfo.window ? { window: c.quotaInfo.window } : {}),
+                ...(typeof c.quotaInfo.bucketId === 'string' && c.quotaInfo.bucketId ? { bucketId: c.quotaInfo.bucketId } : {}),
+                ...(typeof c.quotaInfo.period === 'string' && c.quotaInfo.period ? { period: c.quotaInfo.period } : {}),
+                ...(c.quotaInfo.windowDuration !== undefined ? { windowDuration: dur(c.quotaInfo.windowDuration) } : {}),
+                ...(c.quotaInfo.durationSeconds !== undefined ? { durationSeconds: numVal(c.quotaInfo.durationSeconds) } : {}),
               } : undefined,
             })),
           },
@@ -1076,6 +1082,7 @@ const execWithLs = async (activeLs, retry = false) => {
       stepIndices: si,
       chatModel: {
         model: numVal(cm.model), modelDisplayName: typeof cm.modelDisplayName === 'string' ? cm.modelDisplayName : undefined,
+        ...(typeof cm.selectedModel === 'string' && cm.selectedModel ? { selectedModel: cm.selectedModel } : {}),
         responseModel: typeof cm.responseModel === 'string' ? cm.responseModel : undefined, responseModelFull: typeof cm.responseModelFull === 'string' ? cm.responseModelFull : undefined,
         customMetadata: cmMeta, timeToFirstToken: dur(cm.timeToFirstToken), streamingDuration: dur(cm.streamingDuration),
         usage: { model: numVal(u.model), inputTokens: numStr(u.inputTokens), outputTokens: numStr(u.outputTokens), thinkingOutputTokens: numStr(u.thinkingOutputTokens), responseOutputTokens: numStr(u.responseOutputTokens), cacheWriteTokens: numStr(u.cacheWriteTokens), cacheReadTokens: numStr(u.cacheReadTokens), apiProvider: u.apiProvider, messageId: typeof u.messageId === 'string' ? u.messageId : undefined, responseId: typeof u.responseId === 'string' ? u.responseId : undefined },
@@ -1101,15 +1108,82 @@ const execWithLs = async (activeLs, retry = false) => {
       const cm = (g && g.chatModel) || (g && g.metadata && g.metadata.case === 'chatModel' ? g.metadata.value : null);
       if (cm && cm.usage) gms.push(mapGm(cm, Array.isArray(g.stepIndices) ? g.stepIndices.map(Number) : [], 0));
     }
+    const rawTotalGm = numVal(page && page.numTotalGeneratorMetadata);
     const out = {
       generatorMetadata: gms,
-      ...(numVal(page && page.numTotalGeneratorMetadata) !== undefined ? { numTotalGeneratorMetadata: numVal(page.numTotalGeneratorMetadata) } : {}),
+      rawCount: rawItems.length,
+      ...(rawTotalGm !== undefined ? { numTotalGeneratorMetadata: rawTotalGm } : {}),
       ...(numVal(page && page.numTotalSteps) !== undefined ? { numTotalSteps: numVal(page.numTotalSteps) } : {}),
     };
     return gms.length >= 128 ? { ok: true, packed: JSON.stringify(out) } : { ok: true, data: out };
   }
   if (params.method === 'GetCascadeTrajectory') {
     const lowerCid = String(params.cascadeId || '').toLowerCase();
+    const projectStepItem = (s) => {
+      const sc = pickStepCase(s);
+      const sv = (s && s.step && s.step.value) || null;
+      const m = (s && s.metadata) || {};
+      const rawType = typeof (s && s.type) === 'bigint' ? Number(s.type) : (s && s.type);
+      const item = {
+        type: Number(rawType) === 23 ? 'CORTEX_STEP_TYPE_CHECKPOINT' : rawType,
+        status: typeof (s && s.status) === 'bigint' ? Number(s.status) : (s && s.status),
+        stepCase: sc,
+        metadata: {
+          createdAt: ts(m.createdAt),
+          startedAt: ts(m.startedAt),
+          completedAt: ts(m.completedAt),
+          hasToolCall: Boolean(m.toolCall),
+        },
+      };
+      if (sc === 'plannerResponse' && (sv || (s && s.plannerResponse)) && typeof (sv || s.plannerResponse) === 'object') {
+        const pv = sv || s.plannerResponse;
+        item.hasToolCalls = Array.isArray(pv.toolCalls) && pv.toolCalls.length > 0;
+        item.hasResponseText = typeof pv.response === 'string' && pv.response.trim().length > 0;
+      } else if (sc === 'invokeSubagent' && sv && typeof sv === 'object') {
+        const cid = typeof sv.conversationId === 'string' && guidRe.test(sv.conversationId) ? sv.conversationId : undefined;
+        const res = Array.isArray(sv.results)
+          ? sv.results.map((x) => (x && typeof x.conversationId === 'string' && guidRe.test(x.conversationId) ? { conversationId: x.conversationId } : null)).filter(Boolean)
+          : [];
+        if (cid || res.length) item.invokeSubagent = { conversationId: cid, results: res };
+      } else {
+        const cp = (sc === 'checkpoint' ? sv : null) || (s && s.checkpoint && typeof s.checkpoint === 'object' ? s.checkpoint : null);
+        if (cp && typeof cp === 'object') {
+          const sumTok =
+            estStrTok(cp.userIntent) +
+            estStrTok(cp.sessionSummary) +
+            estStrTok(cp.codeChangeSummary) +
+            estStrTok(cp.memorySummary);
+          const cpCw = cp.contextWindowMetadata && typeof cp.contextWindowMetadata === 'object' ? cp.contextWindowMetadata : null;
+          const cpCwEst = cpCw ? numVal(cpCw.estimatedTokensUsed ?? (cpCw.tokenBreakdown && cpCw.tokenBreakdown.totalTokens)) : undefined;
+          const cpCwMax = cpCw ? numVal(cpCw.maxContextTokens) : undefined;
+          item.checkpoint = {
+            ...(numVal(cp.checkpointIndex) !== undefined ? { checkpointIndex: numVal(cp.checkpointIndex) } : {}),
+            intentOnly: Boolean(cp.intentOnly),
+            ...(numVal(cp.includedStepIndexStart) !== undefined ? { includedStepIndexStart: numVal(cp.includedStepIndexStart) } : {}),
+            ...(numVal(cp.includedStepIndexEnd) !== undefined ? { includedStepIndexEnd: numVal(cp.includedStepIndexEnd) } : {}),
+            ...(cp.renderLatestCheckpoint !== undefined ? { renderLatestCheckpoint: Boolean(cp.renderLatestCheckpoint) } : {}),
+            ...(cp.modelSummarizationFailed !== undefined ? { modelSummarizationFailed: Boolean(cp.modelSummarizationFailed) } : {}),
+            ...(cp.usedFallbackSummary !== undefined ? { usedFallbackSummary: Boolean(cp.usedFallbackSummary) } : {}),
+            ...(sumTok > 0 ? { summaryTokens: sumTok } : {}),
+            ...(cpCwEst !== undefined
+              ? {
+                  contextWindowMetadata: {
+                    estimatedTokensUsed: cpCwEst,
+                    ...(cpCwMax !== undefined && cpCwMax > 0 ? { maxContextTokens: cpCwMax } : {}),
+                  },
+                }
+              : {}),
+          };
+        }
+      }
+      return item;
+    };
+    const readCloudSliceTrajectory = (cid) => buildCloudSliceTrajectory(cid, lowerCid, params, { findAgentMgr, projectContextWindowUsage, projectCompactedIndices, projectStepItem, mapGm, numVal, numStr, ts, tsSec });
+    const cloudMap = getCloudFallbackMap(g);
+    if (cloudMap && cloudMap.get(lowerCid) === activeLs) {
+      const fb = readCloudSliceTrajectory(params.cascadeId);
+      if (fb) return fb;
+    }
     const preMap = getTrajPreCheckMap();
     const readPreTuple = () => {
       const lv = readLiveAgentState(params.cascadeId);
@@ -1164,7 +1238,23 @@ const execWithLs = async (activeLs, retry = false) => {
         },
       };
     }
-    const t = await activeLs.getCascadeTrajectory({ cascadeId: params.cascadeId });
+    let t;
+    try {
+      t = await activeLs.getCascadeTrajectory({ cascadeId: params.cascadeId });
+    } catch (err) {
+      if (isCloudUnimpErr(err)) {
+        const fb = readCloudSliceTrajectory(params.cascadeId);
+        if (fb) {
+          if (cloudMap) {
+            cloudMap.delete(lowerCid);
+            cloudMap.set(lowerCid, activeLs);
+            while (cloudMap.size > 64) cloudMap.delete(cloudMap.keys().next().value);
+          }
+          return fb;
+        }
+      }
+      throw err;
+    }
     const traj = (t && t.trajectory) || {}, rawSteps = Array.isArray(traj.steps) ? traj.steps : [], rawGms = Array.isArray(traj.generatorMetadata) ? traj.generatorMetadata : [];
     const liveState = readLiveAgentState(params.cascadeId), rawStatus = typeof (t && t.status) === 'bigint' ? Number(t.status) : (t && t.status);
     const totalSteps = numVal(t && t.numTotalSteps) ?? rawSteps.length, totalGms = numVal(t && t.numTotalGeneratorMetadata) ?? rawGms.length;
@@ -1184,71 +1274,19 @@ const execWithLs = async (activeLs, retry = false) => {
     if (params.force !== true && typeof params.lastStepCount === 'number' && typeof params.lastStepSig === 'string' && params.lastStepSig && params.lastStepSig === lastStepSig && (params.lastStepCount === ownStepCount || params.lastStepCount === totalSteps)) {
       return { ok: true, data: { unchanged: true, status: rawStatus, numTotalSteps: ownStepCount, numTotalGeneratorMetadata: ownGmCount, ...(forkBase > 0 ? { rawTotalSteps: totalSteps } : {}), lastStepSig, ...(contextWindowUsage ? { contextWindowUsage } : {}), ...(compactedAtStepIndices ? { compactedAtStepIndices } : {}) } };
     }
-    const steps = (forkBase > 0 ? rawSteps.slice(forkBase) : rawSteps).map((s) => {
-      const sc = (s && s.step && s.step.case) || '';
-      const sv = (s && s.step && s.step.value) || null;
-      const m = (s && s.metadata) || {};
-      const item = {
-        type: typeof (s && s.type) === 'bigint' ? Number(s.type) : (s && s.type),
-        status: typeof (s && s.status) === 'bigint' ? Number(s.status) : (s && s.status),
-        stepCase: sc,
-        metadata: {
-          createdAt: ts(m.createdAt),
-          startedAt: ts(m.startedAt),
-          completedAt: ts(m.completedAt),
-          hasToolCall: Boolean(m.toolCall),
-        },
-      };
-      if (sc === 'plannerResponse' && sv && typeof sv === 'object') {
-        item.hasToolCalls = Array.isArray(sv.toolCalls) && sv.toolCalls.length > 0;
-        item.hasResponseText = typeof sv.response === 'string' && sv.response.trim().length > 0;
-      } else if (sc === 'invokeSubagent' && sv && typeof sv === 'object') {
-        const cid = typeof sv.conversationId === 'string' && guidRe.test(sv.conversationId) ? sv.conversationId : undefined;
-        const res = Array.isArray(sv.results)
-          ? sv.results.map((x) => (x && typeof x.conversationId === 'string' && guidRe.test(x.conversationId) ? { conversationId: x.conversationId } : null)).filter(Boolean)
-          : [];
-        if (cid || res.length) item.invokeSubagent = { conversationId: cid, results: res };
-      } else {
-        const cp = (sc === 'checkpoint' ? sv : null) || (s && s.checkpoint && typeof s.checkpoint === 'object' ? s.checkpoint : null);
-        if (cp && typeof cp === 'object') {
-          const sumTok =
-            estStrTok(cp.userIntent) +
-            estStrTok(cp.sessionSummary) +
-            estStrTok(cp.codeChangeSummary) +
-            estStrTok(cp.memorySummary);
-          const cpCw = cp.contextWindowMetadata && typeof cp.contextWindowMetadata === 'object' ? cp.contextWindowMetadata : null;
-          const cpCwEst = cpCw ? numVal(cpCw.estimatedTokensUsed ?? (cpCw.tokenBreakdown && cpCw.tokenBreakdown.totalTokens)) : undefined;
-          const cpCwMax = cpCw ? numVal(cpCw.maxContextTokens) : undefined;
-          item.checkpoint = {
-            ...(numVal(cp.checkpointIndex) !== undefined ? { checkpointIndex: numVal(cp.checkpointIndex) } : {}),
-            intentOnly: Boolean(cp.intentOnly),
-            ...(numVal(cp.includedStepIndexStart) !== undefined ? { includedStepIndexStart: numVal(cp.includedStepIndexStart) } : {}),
-            ...(numVal(cp.includedStepIndexEnd) !== undefined ? { includedStepIndexEnd: numVal(cp.includedStepIndexEnd) } : {}),
-            ...(cp.renderLatestCheckpoint !== undefined ? { renderLatestCheckpoint: Boolean(cp.renderLatestCheckpoint) } : {}),
-            ...(cp.modelSummarizationFailed !== undefined ? { modelSummarizationFailed: Boolean(cp.modelSummarizationFailed) } : {}),
-            ...(cp.usedFallbackSummary !== undefined ? { usedFallbackSummary: Boolean(cp.usedFallbackSummary) } : {}),
-            ...(sumTok > 0 ? { summaryTokens: sumTok } : {}),
-            ...(cpCwEst !== undefined
-              ? {
-                  contextWindowMetadata: {
-                    estimatedTokensUsed: cpCwEst,
-                    ...(cpCwMax !== undefined && cpCwMax > 0 ? { maxContextTokens: cpCwMax } : {}),
-                  },
-                }
-              : {}),
-          };
-        }
-      }
-      return item;
-    });
+    const steps = (forkBase > 0 ? rawSteps.slice(forkBase) : rawSteps).map(projectStepItem);
     const gms = [];
     if (forkBase > 0) for (let i = 0; i < postGms.length; i += 1) gms.push(mapGm(postGms[i].cm, postGms[i].si, forkBase));
     else for (let i = 0; i < rawGms.length; i += 1) { const g = rawGms[i], cm = getCm(g); if (cm && cm.usage) gms.push(mapGm(cm, Array.isArray(g.stepIndices) ? g.stepIndices.map(Number) : [], 0)); }
     const trajMeta = projectTrajMeta(rawTm), parentReferences = projectParentRefs(rawRefs);
+    const rawTotalGms = numVal(t && t.numTotalGeneratorMetadata);
+    const resolvedTotalGms = forkBase > 0
+      ? gms.length
+      : (rawTotalGms !== undefined && rawGms.length >= rawTotalGms ? gms.length : rawTotalGms);
     const dataObj = {
       status: rawStatus,
       numTotalSteps: forkBase > 0 ? steps.length : numVal(t && t.numTotalSteps),
-      numTotalGeneratorMetadata: forkBase > 0 ? gms.length : numVal(t && t.numTotalGeneratorMetadata),
+      numTotalGeneratorMetadata: resolvedTotalGms,
       ...(forkBase > 0 ? { rawTotalSteps: totalSteps } : {}),
       lastStepSig,
       ...(contextWindowUsage ? { contextWindowUsage } : {}),

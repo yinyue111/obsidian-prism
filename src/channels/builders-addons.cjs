@@ -28,6 +28,22 @@ const { tagChannelExpressionHash } = require('./channel-spec.cjs');
 const { buildMascotStageBundleExpression } = require('./builders-prism-dock.cjs');
 const { createVisualAccentsBuilder } = require('./builder-visual-accents.cjs');
 
+const CONV_REORDER_REMOVE_EXPRESSION = `(() => {
+  try { (window.__agPrismConvReorderPending || globalThis.__agPrismConvReorderPending)?.(); } catch {}
+  try { (window.__agPrismConvReorder || globalThis.__agPrismConvReorder)?.destroy?.(); } catch {}
+  try { document.getElementById?.('ag-prism-conv-reorder-css')?.remove?.(); } catch {}
+  try { document.querySelectorAll?.('.ag-conv-drag-ghost, .ag-conv-drop-line, .ag-conv-sr-live')?.forEach?.((n) => n.remove?.()); } catch {}
+  try {
+    document.querySelectorAll?.('[data-ag-conv-dragging], [data-ag-conv-drop-before], [data-ag-conv-drop-after], [data-ag-conv-drop-target], [data-ag-conv-reordered], [data-ag-conv-order-managed], [data-ag-conv-flow-container]')?.forEach?.((n) => {
+      n.classList?.remove?.('ag-conv-dragging');
+      if (n.hasAttribute?.('data-ag-conv-reordered') || n.hasAttribute?.('data-ag-conv-order-managed')) { if (n.style) n.style.order = ''; }
+      for (const a of ['data-ag-conv-dragging', 'data-ag-conv-drop-before', 'data-ag-conv-drop-after', 'data-ag-conv-drop-target', 'data-ag-conv-reordered', 'data-ag-conv-order-managed', 'data-ag-conv-flow-container']) n.removeAttribute?.(a);
+    });
+  } catch {}
+  for (const k of ['__agPrismConvReorder', '__agPrismConvReorderFactory', '__agPrismConvReorderPending']) { try { delete window[k]; } catch {} try { delete globalThis[k]; } catch {} }
+  return { ok: true, status: 'off' };
+})()`;
+
 function createAddonChannelBuilders({ rootDir, readConfig, readProjectPartitionsData = null, bundleCache }) {
   function shouldEnableThought(config = null) {
     const cfg = config && typeof config === 'object' ? reconcileConfigAliases(config) : readConfig();
@@ -496,13 +512,13 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
         const rawBody = absPaths.map((p) => fs.readFileSync(p, 'utf8')).join(';\n');
         const minBody = minifySingleSource(rawBody, { allowMemberProps: true });
         const wTpl = `(() => {try{${CHANNEL_MAIN_FRAME_HOST_GUARD}
-const D=document,W=window,T=(f)=>{try{return f();}catch{}},gP=(k)=>W[k]||globalThis[k],P='__agPrismProjectPartitions';
-const clr=()=>{T(()=>gP(P)?.destroy?.());T(()=>D.documentElement?.removeAttribute?.('data-ag-prism-project-partitions'));for(const id of['ag-prism-project-partitions-css','ag-prism-part-hide-css','ag-prism-partitions-dnd-css'])T(()=>D.getElementById?.(id)?.remove?.());T(()=>D.querySelectorAll?.('.ag-pp-drop-line,.ag-pp-drag-ghost,.ag-pp-sec-expall,.ag-pp-sec-addproj')?.forEach?.((n)=>n.remove?.()));for(const k of[P,P+'Factory',P+'Ui',P+'Host',P+'I18n','__agPrismPartitionsDnd']){T(()=>{delete W[k];});T(()=>{delete globalThis[k];});}};
+const D=document,W=window,T=(f)=>{try{return f();}catch{}},gP=(k)=>W[k]||globalThis[k],P='__agPrismProjectPartitions',PK=P+'Pending';
+const clr=()=>{T(()=>gP(PK)?.());T(()=>gP(P)?.destroy?.());T(()=>D.documentElement?.removeAttribute?.('data-ag-prism-project-partitions'));for(const id of['ag-prism-project-partitions-css','ag-prism-part-hide-css','ag-prism-partitions-dnd-css'])T(()=>D.getElementById?.(id)?.remove?.());T(()=>D.querySelectorAll?.('.ag-pp-drop-line,.ag-pp-drag-ghost,.ag-pp-sec-expall,.ag-pp-sec-addproj')?.forEach?.((n)=>n.remove?.()));for(const k of[P,P+'Factory',P+'Ui',P+'Host',P+'I18n','__agPrismPartitionsDnd',PK]){T(()=>{delete W[k];});T(()=>{delete globalThis[k];});}};
 const bootCfg=__BC__,th=__TH__,bp=__BP__,bpe=__BPE__,pb=__PB__;
 const mnt=()=>{if(needDomMarkerOnReady&&!hasDomMarker()&&(isPlainHttpLocalhost||!/\\bantigravity\\b/i.test(String(D.title||''))))return{ok:false,status:'skipped-non-host'};const bx={liveCfg:null};T(()=>{const st=gP('__agPrism')?.getState?.()||gP('__agClaudeStyle')?.getState?.();if(st&&st.cfg&&typeof st.cfg==='object')bx.liveCfg=st.cfg;});if(bx.liveCfg&&bx.liveCfg.projectPartitions!==undefined&&bx.liveCfg.projectPartitions!=='on'&&bx.liveCfg.projectPartitions!=='true'&&bx.liveCfg.projectPartitions!==true){clr();return{ok:true,status:'off',skippedByLiveCfg:true};}const ec=bx.liveCfg||bootCfg,ex=gP(P);if(ex&&ex.__prismCodeHash===th&&ex.getStatus?.()?.status!=='destroyed'){T(()=>ex.sync?.(ec));return{ok:true,reused:true,codeHash:th};}clr();
 __RAW_BODY__;
 const fa=gP(P+'Factory');let md=null;if(fa&&typeof fa.mountProjectPartitions==='function')md=fa.mountProjectPartitions({root:W,doc:D,config:ec,initialState:bp,hasPersistedState:bpe,persistBinding:pb});if(md&&typeof md==='object'){md.__prismCodeHash=th;T(()=>{W[P]=md;});T(()=>{globalThis[P]=md;});}return{ok:true,status:'mounted',codeHash:th};};
-if((needDomMarkerOnReady||!D.documentElement)&&typeof D.addEventListener==='function'){D.addEventListener('DOMContentLoaded',()=>T(mnt),{once:true});return{ok:true,status:'deferred',codeHash:th};}return mnt();}catch(err){return __ERR_BND__(err);}})()`;
+if((needDomMarkerOnReady||!D.documentElement)&&typeof D.addEventListener==='function'){let cx=0;const cp=()=>{cx=1;T(()=>D.removeEventListener?.('DOMContentLoaded',rd));T(()=>{if(W[PK]===cp)delete W[PK];});T(()=>{if(globalThis[PK]===cp)delete globalThis[PK];});};const rd=()=>{if(cx)return;cp();T(mnt);};T(()=>{gP(PK)?.();W[PK]=cp;globalThis[PK]=cp;});D.addEventListener('DOMContentLoaded',rd,{once:true});return{ok:true,status:'deferred',codeHash:th};}return mnt();}catch(err){return __ERR_BND__(err);}})()`;
         const minWrap = minifySingleSource(wTpl, { allowMemberProps: false })
           .replace(/liveCfg\.projectPartitions!==void 0/g, 'liveCfg.projectPartitions!==undefined')
           .replace(/__ERR_BND__\(([^)]+)\)/, (_, v) => `{ ok: false, status: 'error', channel: 'projectPartitions', error: String(${v} && ${v}.message || ${v}).slice(0, 300), stack: String(${v} && ${v}.stack || '').slice(0, 600) }`);
@@ -549,6 +565,70 @@ if((needDomMarkerOnReady||!D.documentElement)&&typeof D.addEventListener==='func
     );
   }
 
+  function shouldEnableConvReorder(config = null) {
+    const cfg = config && typeof config === 'object' ? reconcileConfigAliases(config) : readConfig();
+    return cfg.convReorder !== 'off' && cfg.convReorder !== false;
+  }
+
+  function readCompiledConvReorderAssets(opts = null) {
+    const rel = 'vendor/conv-reorder/conv-reorder-client.js';
+    const absPath = path.join(rootDir, ...rel.split('/'));
+    if (!fs.existsSync(absPath)) return { sig: '', minRuntime: '', codeHash: '' };
+    const sig = getFileSig(absPath);
+    const cachePath = resolveBundleCachePathOption(opts);
+    const curMem = bundleCache.getChannelMemCache('convReorder');
+    if (!cachePath && curMem && curMem.sig === sig && curMem.codeHash) return curMem;
+    return bundleCache.resolveChannelAssetsWithDiskCache({
+      channelName: 'convReorder',
+      sig,
+      fileEntries: [{ rel, fullPath: absPath }],
+      opts,
+      compileFn: () => {
+        const minBody = minifySingleSource(fs.readFileSync(absPath, 'utf8'), { allowMemberProps: true });
+        const wTpl = `(() => {try{${CHANNEL_MAIN_FRAME_HOST_GUARD}
+const D=document,W=window,T=(f)=>{try{return f();}catch{}},gP=(k)=>W[k]||globalThis[k],P='__agPrismConvReorder',PK=P+'Pending';
+const clr=()=>{T(()=>gP(PK)?.());T(()=>gP(P)?.destroy?.());T(()=>D.getElementById?.('ag-prism-conv-reorder-css')?.remove?.());T(()=>D.querySelectorAll?.('.ag-conv-drag-ghost,.ag-conv-drop-line,.ag-conv-sr-live')?.forEach?.((n)=>n.remove?.()));T(()=>D.querySelectorAll?.('[data-ag-conv-dragging],[data-ag-conv-drop-before],[data-ag-conv-drop-after],[data-ag-conv-drop-target],[data-ag-conv-reordered],[data-ag-conv-order-managed],[data-ag-conv-flow-container]')?.forEach?.((n)=>{n.classList?.remove?.('ag-conv-dragging');if(n.hasAttribute?.('data-ag-conv-reordered')||n.hasAttribute?.('data-ag-conv-order-managed')){if(n.style)n.style.order='';}for(const a of['data-ag-conv-dragging','data-ag-conv-drop-before','data-ag-conv-drop-after','data-ag-conv-drop-target','data-ag-conv-reordered','data-ag-conv-order-managed','data-ag-conv-flow-container'])n.removeAttribute?.(a);}));for(const k of[P,P+'Factory',PK]){T(()=>{delete W[k];});T(()=>{delete globalThis[k];});}};
+const bootCfg=__BC__,th=__TH__;
+const mnt=()=>{if(needDomMarkerOnReady&&!hasDomMarker()&&(isPlainHttpLocalhost||!/\\bantigravity\\b/i.test(String(D.title||''))))return{ok:false,status:'skipped-non-host'};const bx={liveCfg:null};T(()=>{const st=gP('__agPrism')?.getState?.()||gP('__agClaudeStyle')?.getState?.();if(st&&st.cfg&&typeof st.cfg==='object')bx.liveCfg=st.cfg;});if(bx.liveCfg&&(bx.liveCfg.convReorder==='off'||bx.liveCfg.convReorder===false)){clr();return{ok:true,status:'off',skippedByLiveCfg:true};}const ec=bx.liveCfg||bootCfg,ex=gP(P);if(ex&&ex.__prismCodeHash===th&&!ex.getDebugState?.()?.destroyed&&ex.getStatus?.()?.status!=='destroyed'){T(()=>ex.sync?.(ec));return{ok:true,reused:true,codeHash:th};}clr();
+__RAW_BODY__;
+const fa=gP(P+'Factory');let md=null;if(fa&&typeof fa.mountConvReorder==='function')md=fa.mountConvReorder({root:W,doc:D,config:ec});if(md&&typeof md==='object'){md.__prismCodeHash=th;T(()=>{W[P]=md;});T(()=>{globalThis[P]=md;});}return{ok:true,status:'mounted',codeHash:th};};
+if((needDomMarkerOnReady||!D.documentElement)&&typeof D.addEventListener==='function'){let cx=0;const cp=()=>{cx=1;T(()=>D.removeEventListener?.('DOMContentLoaded',rd));T(()=>{if(W[PK]===cp)delete W[PK];});T(()=>{if(globalThis[PK]===cp)delete globalThis[PK];});};const rd=()=>{if(cx)return;cp();T(mnt);};T(()=>{gP(PK)?.();W[PK]=cp;globalThis[PK]=cp;});D.addEventListener('DOMContentLoaded',rd,{once:true});return{ok:true,status:'deferred',codeHash:th};}return mnt();}catch(err){return __ERR_BND__(err);}})()`;
+        const minWrap = minifySingleSource(wTpl, { allowMemberProps: false })
+          .replace(/__ERR_BND__\(([^)]+)\)/, (_, v) => `{ ok: false, status: 'error', channel: 'convReorder', error: String(${v} && ${v}.message || ${v}).slice(0, 300), stack: String(${v} && ${v}.stack || '').slice(0, 600) }`);
+        const minRuntime = minWrap.replace('__RAW_BODY__', () => minBody);
+        return { minRuntime, codeHash: computeHash(minRuntime) };
+      },
+    });
+  }
+
+  // 第三十一通道独立注入（侧边栏同组会话拖拽排序）：关态 0 B，双模无损重排，全主题通用
+  function buildConvReorderExpression(config = null, opts = null) {
+    let resolvedCfg = config;
+    let resolvedOpts = opts;
+    if (
+      !resolvedOpts &&
+      config &&
+      typeof config === 'object' &&
+      ('cachePath' in config || 'noDiskCache' in config || 'deferCacheWrite' in config) &&
+      !('convReorder' in config)
+    ) {
+      resolvedOpts = config;
+      resolvedCfg = null;
+    }
+    const cfg = resolvedCfg && typeof resolvedCfg === 'object' ? reconcileConfigAliases(resolvedCfg) : readConfig();
+    if (!shouldEnableConvReorder(cfg)) return '';
+    const { minRuntime, codeHash } = readCompiledConvReorderAssets(resolvedOpts);
+    if (!minRuntime || !codeHash) return '';
+    const bootCfgJson = serializeJsonForEval({ convReorder: cfg.convReorder === undefined ? 'on' : cfg.convReorder });
+    const hashJson = serializeJsonForEval(codeHash);
+    return tagChannelExpressionHash(
+      minRuntime
+        .replace('__BC__', () => bootCfgJson)
+        .replace('__TH__', () => hashJson),
+      codeHash
+    );
+  }
+
   const visualAccentsBuilder = createVisualAccentsBuilder({ rootDir, readConfig, bundleCache });
 
   return {
@@ -561,6 +641,8 @@ if((needDomMarkerOnReady||!D.documentElement)&&typeof D.addEventListener==='func
     buildSuggesterExpression,
     shouldEnableProjectPartitions,
     buildProjectPartitionsExpression,
+    shouldEnableConvReorder,
+    buildConvReorderExpression,
     ...visualAccentsBuilder,
   };
 }
@@ -568,4 +650,5 @@ if((needDomMarkerOnReady||!D.documentElement)&&typeof D.addEventListener==='func
 module.exports = {
   createAddonChannelBuilders,
   buildMascotStageBundleExpression,
+  CONV_REORDER_REMOVE_EXPRESSION,
 };

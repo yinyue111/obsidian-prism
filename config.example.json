@@ -26,6 +26,7 @@
   "ripple": "on",
   "composerRestyle": true,
   "composer": "on",
+  "composerPrismRim": true,
   "placeholderStyle": "studio",
   "promptStyle": "studio",
   "mascot": "crab",
@@ -89,5 +90,8 @@
   "sideStage": "on",
   "sideStageMiniPod": "off",
   "nativeSkin": "on",
+  "convReorder": "on",
+  "effortMemoryMap": {},
+  "themePrefs": {},
   "customModelsModule": "on"
 }

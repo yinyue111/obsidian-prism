@@ -281,7 +281,7 @@ ${CHANNEL_MAIN_FRAME_HOST_GUARD}
           st &&
           st.mode === targetMode &&
           (targetMode === 'off'
-            ? st.status === 'off-enforced' || st.status === 'off-blocked'
+            ? st.status === 'off-enforced' || st.status === 'off-blocked' || (st.status === 'yielded' && st.detectedProvider === 'native-host-i18n')
             : st.status === 'active' || st.status === 'yielded');
         if (isHealthyForTarget) {
           return { ok: true, reused: true, codeHash: targetHash, ...st };

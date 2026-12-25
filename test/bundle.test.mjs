@@ -383,19 +383,21 @@ test('inject expression mounts cleanly without model-button or telemetry conflic
       0
     );
 
-    // Ensure document does NOT register click/mousedown/keydown capture interceptors for model selector
-    assert.equal((docListeners.get('click') || []).length, 0);
+    // Ensure document does NOT intercept clicks/mousedown/pointerdown on the model selector
+    // (inline-fallback registers a passive click delegate strictly for 2.43.1 holiday-hat/banked-reset quota refresh).
     assert.equal((docListeners.get('mousedown') || []).length, 0);
     let stopped = false;
     let prevented = false;
-    for (const fn of docListeners.get('pointerdown') || []) {
-      fn({
-        type: 'pointerdown',
-        target: effortSpan,
-        stopPropagation() { stopped = true; },
-        stopImmediatePropagation() { stopped = true; },
-        preventDefault() { prevented = true; },
-      });
+    for (const evType of ['click', 'pointerdown']) {
+      for (const fn of docListeners.get(evType) || []) {
+        fn({
+          type: evType,
+          target: effortSpan,
+          stopPropagation() { stopped = true; },
+          stopImmediatePropagation() { stopped = true; },
+          preventDefault() { prevented = true; },
+        });
+      }
     }
     assert.equal(stopped, false);
     assert.equal(prevented, false);

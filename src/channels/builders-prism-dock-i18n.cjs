@@ -61,7 +61,7 @@ function resolveKeepLocales(targetSpec = 'en') {
     return out;
   }
   const loc = normalizeDockLocale(raw);
-  return loc === 'en' ? ['en'] : [loc, 'en'];
+  return loc === 'en' ? ['en'] : ['en', loc];
 }
 
 function loadMergedDockI18nPacks(i18nEntries) {

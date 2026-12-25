@@ -62,7 +62,7 @@
 To prevent channel collisions and core bundle bloat, every injected module is governed by [`src/channels/registry.cjs`](../src/channels/registry.cjs) as the single source of truth and enforced by [`test/gates/bundle-budget.test.mjs`](../test/gates/bundle-budget.test.mjs):
 
 - **Core Entry `Ch1` (Core Runtime)**: Hard ceiling **`< 450,000 B`** across `auto` + all 11 locales (per [`ADR-008`](./adr/ADR-008-budget-headroom-and-anti-obfuscation.md) and [`ADR-010`](./adr/ADR-010-11-locales-gate-admission.md), live ceiling verified by [`test/gates/bundle-budget.test.mjs`](../test/gates/bundle-budget.test.mjs); `crystal-prism-core.js` resides in `Ch14`). Non-first-paint heavy modules must never be added to `Ch1`. *(主入口硬上限 `< 450,000 B`，以 `bundle-budget.test.mjs` 实测为准，严禁塞入非首屏重模块)*
-- **Allocated On-Demand / Deferred Channels (29 active + 1 deferred (30 registered) in [`src/channels/registry.cjs`](../src/channels/registry.cjs), spanning `Ch2–Ch30`, including `Ch30 themePack`; live budgets enforced by `npm run test:gates`)**:
+- **Allocated On-Demand / Deferred Channels (30 active + 1 deferred (31 registered) in [`src/channels/registry.cjs`](../src/channels/registry.cjs), spanning `Ch2–Ch31`, including `Ch30 themePack` and `Ch31 convReorder`; live budgets enforced by `npm run test:gates`)**:
 
 | Channel | ID | Module Label | Tier | Primary Config Keys | Budget (`budgetBytes`) | Default State |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -94,8 +94,9 @@ To prevent channel collisions and core bundle bloat, every injected module is go
 | `Ch26` | `hostPerf` | Antigravity Host Performance Accelerator | `runtime` | `hostPerf`, `motionLevel`, `performanceMode` | `32,768 B` (`32 KB`) | `on` (`0 B` when `off`) |
 | `Ch27` | `codexFlow` | Codex Flow Aggregation & Inline Gallery | `runtime` | `codexFlow`, `language`, `motionLevel`, `performanceMode` | `114,688 B` (`112 KB`) | `on` (`0 B` when `off`) |
 | `Ch28` | `sideStage` | Side Stage Fullscreen | `runtime` | `sideStage`, `sideStageMiniPod`, `language`, `motionLevel`, `performanceMode` | `81,920 B` (`80 KB`) | `on` (`0 B` when `off`) |
-| `Ch29` | `nativeSkin` | Native Zone Theme Skin *(Deferred / Post-Beta M6)* | `runtime` | `nativeSkin`, `palette`, `themeOverride`, `lightPreset`, `accentTone`, `cornerStyle` | `0 B` active (`49,152 B` / `48 KB` reserved) | `off` (Deferred / withdrawn from active injection) |
+| `Ch29` | `nativeSkin` | Native Zone Theme Skin | `runtime` | `nativeSkin`, `palette`, `themeOverride`, `lightPreset`, `accentTone`, `cornerStyle` | `49,152 B` (`48 KB`) | `on` (`0 B` when `off`) |
 | `Ch30` | `themePack` | Theme Pack Engine (Borealis & Declarative Themes) | `addon` | `themeId`, `borealisHomePreset`, `themeOverride`, `language`, `motionLevel`, `performanceMode` | `1,966,080 B` (`1,920 KB`) | `off` for `classic` (`0 B`) |
+| `Ch31` | `convReorder` | Sidebar Conversation Drag-to-Reorder | `addon` | `convReorder` | `24,576 B` (`24 KB`) | `on` (`0 B` when `off`) |
 
 ### `Ch18+` Reserved Channel Slot Registry / `Ch18+` 预留通道槽位表 & 准入规则
 
@@ -114,9 +115,10 @@ To prevent channel slot collisions across parallel backlog PRs and upcoming arch
 | `Ch26` | `hostPerf` | Core Team (`Allocated / Active`) | Antigravity host performance accelerator (safe containment, IO offscreen pause, streaming turn offload); default `on` (`0 B` when `off`) *(宿主性能加速引擎：安全隔离、离屏动画休眠、长对话流式历史减载，关闭态 `0 B`)* |
 | `Ch27` | `codexFlow` | Core Team (`Allocated / Active`, `v1.1.0` Codex UX) | Codex Flow session aggregation, inline media gallery, anti-frustration guard & `/customizations` back navigation; default `on` (`0 B` when `off`) *(Codex 会话聚合流、原地内联画廊、防挫败守护与导航回溯，关闭态 `0 B`)* |
 | `Ch28` | `sideStage` | Core Team (`Allocated / Active`, `v1.1.0` Codex UX) | Side Stage fullscreen canvas & visual capture / annotation workflow; default `on` (`0 B` when `off`) *(全屏侧栏舞台与截图批注工作流，关闭态 `0 B`)* |
-| `Ch29` | `nativeSkin` | Core Team (`Deferred / Post-Beta M6`, withdrawn from active injection) | Native zone theme skinning; source preserved in `vendor/native-skin/*`, currently `off` and withdrawn from active `CHANNEL_REGISTRY` *(原生区换肤通道，当前 `off` 暂缓预留并退出主注入)* |
+| `Ch29` | `nativeSkin` | Core Team (`Allocated / Active`, [PR #529](https://github.com/RMvdesi/obsidian-prism/pull/529)) | Native zone theme skinning (`vendor/native-skin/*`); default `on` (`0 B` when `off`), radio-group card framing refined via PR #529 *(原生区换肤通道，默认 `on`，关闭态 `0 B`)* |
 | `Ch30` | `themePack` | Core Team (`Allocated / Active`, ADR-013) | Declarative CSS themes including official Ed25519-signed `theme-borealis` (`RMvdesi/prism-borealis-console`, dynamically assembled via signed `manifest.entry`); default `classic` compiles to `0 B` |
-| `Ch31+` | *TBD / 待议* | Queue / New RFCs | Reserved for future approved RFC channel reservations *(预留给后续已对齐 RFC 领号，待议)* |
+| `Ch31` | `convReorder` | Core Team (`Allocated / Active`) | Drag-to-reorder sidebar conversations (`vendor/conv-reorder/conv-reorder-client.js`); default `on` (`0 B` when `off`) *(侧边栏会话拖拽排序按需通道，默认 `on`，关闭态 `0 B`)* |
+| `Ch32+` | *TBD / 待议* | Queue / New RFCs | Reserved for future approved RFC channel reservations *(预留给后续已对齐 RFC 领号，待议)* |
 
 1. **Issue / RFC First**: Any proposal touching **> 3 files** or adding a **`Ch18+` on-demand channel** **MUST first submit a GitHub Issue / RFC** to align on product necessity, Non-Goals, config keys, and byte budget before implementation, and receive an assigned channel slot from maintainers (see [Discussions #205](https://github.com/RMvdesi/obsidian-prism/discussions/205)). *(先领号，再开工：>3 文件新功能或新增 `Ch18+` 通道须先提 Issue/RFC 对齐并领号)*
 2. **Pause Policy for Unaligned Large PRs**: Large feature PRs opened without prior direction alignment and slot reservation will be paused without a review schedule to protect architecture hygiene and maintainer bandwidth. *(未对齐大 PR 暂停评审且不承诺排期)*

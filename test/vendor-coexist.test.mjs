@@ -3337,7 +3337,7 @@ test('P1-3, P1-4, P1-5: MetricsStore preserves valid quota on empty response, pr
     assert.equal(p15Store.quota[0].windows['5h'].remaining, 0.9);
     p15Store.dispose();
 
-    // Empty-pool GetUserStatus also follows 5s->15s degraded backoff cleanly
+    // Empty-pool GetUserStatus follows [1500, 4000, 10000, 30000]ms degraded backoff cleanly
     let emptyStatusCount = 0;
     const p15EmptyStore = new MetricsStore({
       server: { port: 0, csrf: '', pid: 304, mode: 'renderer-proxy' },
@@ -3352,13 +3352,13 @@ test('P1-3, P1-4, P1-5: MetricsStore preserves valid quota on empty response, pr
     }, { dataDir: tmpDir, transcripts: null, background: null });
     await p15EmptyStore.refreshQuota(false);
     assert.equal(emptyStatusCount, 1);
-    fakeClock += 4999;
+    fakeClock += 1499;
     await p15EmptyStore.refreshQuota(false);
     assert.equal(emptyStatusCount, 1);
     fakeClock += 1;
     await p15EmptyStore.refreshQuota(false);
     assert.equal(emptyStatusCount, 2);
-    fakeClock += 14_999;
+    fakeClock += 3999;
     await p15EmptyStore.refreshQuota(false);
     assert.equal(emptyStatusCount, 2);
     fakeClock += 1;

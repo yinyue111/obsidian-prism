@@ -49,7 +49,7 @@
       /\b(?:orchestrator|claude|anthropic|sonnet|opus|haiku|gpt|openai|codex|deepseek|llama|mistral|qwen)\b|\bo[134](?:-[a-z0-9]+)?\b|编排|调度器/i;
 
     var ZH_EFFORT_PAREN_RE =
-      /\s*[（(]\s*(超高|极高|超深|高思考|中思考|低思考|极低|最低|深度思考|思考中?|中等|高|中|低|自动|关闭)\s*[)）]\s*$/;
+      /\s*[（(]\s*(超高|极高|極高|特高|很高|超深|高思考|高推理|中思考|中等思考|低思考|低推理|极低|極低|最小|最低|极简|極簡|最高|最大|极限|極限|深度思考|思考中?|中等|高|中|低|自动|自動|关闭|關閉|不推理)\s*[)）]\s*$/;
 
     var EN_EFFORT_PAREN_RE =
       /\s*\(\s*(off|minimal|low|medium|med|high|xhigh|extra(?:\s+high)?|max|auto)(?:\s+thinking)?\s*\)\s*$/i;
@@ -722,11 +722,13 @@
     ];
 
     function normalizeZhEffortWord(word) {
-      if (word === '超高' || word === '极高' || word === '超深') return 'xhigh';
-      if (word === '中' || word === '中等' || word === '中思考') return 'medium';
-      if (word === '低' || word === '低思考' || word === '极低' || word === '最低') return 'low';
-      if (word === '关闭') return 'off';
-      if (word === '自动') return 'auto';
+      if (word === '超高' || word === '极高' || word === '極高' || word === '超深' || word === '特高' || word === '很高') return 'xhigh';
+      if (word === '最高' || word === '最大' || word === '极限' || word === '極限') return 'max';
+      if (word === '中' || word === '中等' || word === '中思考' || word === '中等思考') return 'medium';
+      if (word === '极低' || word === '極低' || word === '最小' || word === '最低' || word === '极简' || word === '極簡') return 'minimal';
+      if (word === '低' || word === '低思考' || word === '低推理') return 'low';
+      if (word === '关闭' || word === '關閉' || word === '关' || word === '關' || word === '不推理') return 'off';
+      if (word === '自动' || word === '自動') return 'auto';
       return 'high';
     }
 
@@ -740,10 +742,10 @@
     var BARE_EN_SPACE_RE = /\s+(extra\s+high|xhigh|extra|max|high|medium|med|low|minimal|off)\s*$/i;
     var BARE_EN_HYPHEN_RE = /[\s-]+(extra[\s-]+high|xhigh|extra|max|high|medium|med|low|minimal|off)\s*$/i;
     var BARE_ZH_EFFORT_RE =
-      /\s+(超高思考|极高思考|高思考|中等思考|中思考|低思考|极低思考|最低思考|超深|超高|极高|中等|极低|最低|自动|关闭|高|中|低)\s*$/;
+      /\s+(超高思考|极高思考|極高思考|高思考|中等思考|中思考|低思考|极低思考|極低思考|最低思考|超深|超高|极高|極高|特高|很高|最高|最大|极限|極限|中等|极低|極低|最小|最低|极简|極簡|自动|自動|关闭|關閉|不推理|高|中|低)\s*$/;
 
     function parseEffortSuffix(rawLabel, allowHyphen) {
-      var clean = String(rawLabel || '').replace(/^.*?\bcurrent:\s*/i, '').trim();
+      var clean = String(rawLabel || '').replace(/^.*?(?:\bcurrent:|当前[:：]|目前[:：])\s*/i, '').replace(/\s*[.。·•]\s*(?:applies\s+to|适用于|適用於).*$/i, '').trim();
       var effort = '';
       var hasExplicit = false;
       var m = ZH_EFFORT_PAREN_RE.exec(clean);

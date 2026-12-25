@@ -568,6 +568,9 @@ async function finalizeConfigPatchResult(env, prevCfg, nextCfg, patchInput, extr
     : nextCfg;
   await reconcileWallpaperThemeAfterPatch(env.ctx, patchInput, outCfg);
   await dismissStorageGuardIfDisabled(env.ctx, prevCfg, outCfg);
+  if (Object.hasOwn(patchInput, 'autoUpdate') || Object.hasOwn(patchInput, 'themeAutoUpdate')) {
+    env.ctx?.rpc?.updateStorageSubsystem?.syncUpdateTimers?.();
+  }
   return { ok: true, ...extra, config: safeConfig(outCfg), refreshed: await env.refresh() };
 }
 

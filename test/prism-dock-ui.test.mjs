@@ -6066,8 +6066,9 @@ test('Dock Gallery Brief: two-tier .dock-dlc-node + v1.1.0, breathing cover card
   assert.ok(dlcActs, 'DLC buttons must sit in dedicated bottom .dock-dlc-actions row');
   const unBtn = dlcActs.querySelector('[data-dock-action="dlc-uninstall"]');
   assert.ok(unBtn && unBtn.className.includes('btn-danger-quiet') && !unBtn.className.includes('dock-btn '), 'Uninstall button must use clean btn-danger-quiet without colliding .dock-btn');
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   const statusBar = sysHost.querySelector('[data-testid="prism-sys-status-bar"]');
-  assert.ok(statusBar && statusBar.textContent.includes('v1.1.0') && !statusBar.textContent.includes('v1.10'), 'System status header must display v1.1.0 instead of hardcoded v1.10');
+  assert.ok(statusBar && statusBar.textContent.includes(`v${pkgVersion}`) && !statusBar.textContent.includes('v1.10'), `System status header must display v${pkgVersion} instead of hardcoded v1.10`);
 
   // 3) Cover gallery list + Classic unactive preview + auto-activate on preset edit + Borealis on-demand slot RPC
   const patches = [];
@@ -6188,7 +6189,65 @@ test('Borealis Dock compatibility retains transparent wrappers and distinct nest
   skip: hasBorealisCompat ? false : 'external Borealis sources not present',
 }, () => {
   const compatSrc = fs.readFileSync(borealisCompatPath, 'utf8');
-  assert.ok(compatSrc.includes('$Dmod-dlc-tree{$dmargin-left:0$!;padding-left:0$!}'), 'Borealis Dock compat must zero .dock-mod-dlc-tree left indent after removing border-left');
+  assert.ok(compatSrc.includes('$Dmod-dlc-tree{$dmargin-left:0$!;padding-left:0$!}') || compatSrc.includes('$Dmod-dlc-tree{$d~r0~;padding-left:0$!}'), 'Borealis Dock compat must zero .dock-mod-dlc-tree left indent after removing border-left');
   assert.ok(!compatSrc.includes('$Dbridge-fallback,$Dtab-ai $Dsubblock,$8>$Pfold-body)'), 'Borealis :is() card rule must not include (0,3,0) $8>$Pfold-body selector that overrides transparent wrapper sections');
   assert.ok(compatSrc.includes('$Ddlc-node .micro-badge'), 'Borealis Dock compat must style nested .dock-dlc-node .micro-badge distinctly from ^wl well');
+});
+
+test('System Language tab yields hostLocalization with 11-locale notice when native host i18n is active', () => {
+  const { doc } = createSettingsMiniDom();
+  const sandbox = { document: doc, console, setTimeout, clearTimeout, navigator: { language: 'zh-CN', languages: ['zh-CN'] } };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctxVm = vm.createContext(sandbox);
+  for (const f of [
+    'dock-i18n-cjk.js', 'dock-i18n-latin.js', 'dock-i18n-v2-cjk.js', 'dock-i18n-v2-latin.js',
+    'dock-i18n-v2-vi.js', 'dock-i18n-v2-pt-br.js', 'dock-i18n-v3-cjk.js', 'dock-i18n-v3-latin.js',
+    'dock-bridges.js', 'dock-store.js', 'dock-ui-kit.js',
+    'dock-tab-system-modules.js', 'dock-tab-system-about.js', 'dock-tab-system.js',
+  ]) {
+    vm.runInContext(fs.readFileSync(path.join(DOCK_DIR, f), 'utf8'), ctxVm);
+  }
+  const packs = sandbox.__agPrismDockI18n.packs;
+  const nonCjk = new Set(['en', 'ko', 'es', 'fr', 'de', 'tr', 'vi', 'pt-BR']);
+  for (const loc of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'tr', 'vi', 'pt-BR']) {
+    const val = packs[loc]?.sysHostLocNativeYield;
+    assert.ok(typeof val === 'string' && val.trim().length > 10, `Missing sysHostLocNativeYield for ${loc}`);
+    if (nonCjk.has(loc)) assert.equal(/[\u3400-\u9FFF\uF900-\uFAFF]/.test(val), false, `Non-CJK locale ${loc} leaked Hanzi`);
+  }
+
+  const bridges = sandbox.__agPrismDockBridges;
+  const renderSys = (nativeAttr, hostI18nProvider = '') => {
+    if (nativeAttr) doc.documentElement.setAttribute('data-ag-native-i18n', nativeAttr);
+    else doc.documentElement.removeAttribute('data-ag-native-i18n');
+    sandbox.__agPrismHostI18n = hostI18nProvider ? { getStatus: () => ({ detectedProvider: hostI18nProvider }) } : null;
+    const st = { lang: 'zh-CN', activeSubtab: 'general', config: { language: 'zh-CN', hostLocalization: 'auto' } };
+    const host = doc.createElement('div');
+    sandbox.__agPrismDockModules.system.render(host, {
+      doc, win: sandbox, state: st, config: st.config,
+      bridges, uiKit: sandbox.__agPrismDockUiKit, store: sandbox.__agPrismDockStore,
+      t: bridges.createTranslator(st, { doc, win: sandbox }),
+      callDock: async () => ({ ok: true }), callRepo: async () => ({ ok: true }),
+      toast: () => {},
+    });
+    return host;
+  };
+
+  // 1) Native non-English i18n via root attr -> hostLocalization disabled + sysHostLocNativeYield notice
+  const hYieldAttr = renderSys('zh-CN');
+  const seg1 = hYieldAttr.querySelector('[data-dock-setting="hostLocalization"]');
+  assert.equal(seg1?.getAttribute('aria-disabled'), 'true');
+  assert.ok(hYieldAttr.querySelector('[data-prism-control="hostLocalization"]')?.textContent?.includes(packs['zh-CN'].sysHostLocNativeYield));
+
+  // 2) Native i18n via __agPrismHostI18n.getStatus().detectedProvider === 'native-host-i18n' -> also yields
+  const hYieldRuntime = renderSys('', 'native-host-i18n');
+  assert.equal(hYieldRuntime.querySelector('[data-dock-setting="hostLocalization"]')?.getAttribute('aria-disabled'), 'true');
+  assert.ok(hYieldRuntime.querySelector('[data-prism-control="hostLocalization"]')?.textContent?.includes(packs['zh-CN'].sysHostLocNativeYield));
+
+  // 3) Native English or absent -> hostLocalization stays enabled for zh-CN users
+  for (const attr of ['', 'en', 'en-US']) {
+    const hActive = renderSys(attr, '');
+    assert.notEqual(hActive.querySelector('[data-dock-setting="hostLocalization"]')?.getAttribute('aria-disabled'), 'true', `attr=${attr} must keep hostLocalization enabled`);
+    assert.equal(hActive.querySelector('[data-prism-control="hostLocalization"]')?.textContent?.includes(packs['zh-CN'].sysHostLocNativeYield), false);
+  }
 });

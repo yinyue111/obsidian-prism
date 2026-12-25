@@ -217,7 +217,7 @@ export async function healSingleChannelOnEntry(orch, entry, spec, cfg, probe, { 
   if (id === 'customModels') pushInitialCustomModelsStateToEntry(orch, entry);
 }
 
-async function applySinglePersistentChannel(orch, entry, spec, getCurrentCfg) {
+export async function applySinglePersistentChannel(orch, entry, spec, getCurrentCfg) {
   if (entry.session.closed) return;
   const cfgNow = getCurrentCfg();
   const id = spec.id;
@@ -225,6 +225,7 @@ async function applySinglePersistentChannel(orch, entry, spec, getCurrentCfg) {
   if (f.skippedField && typeof entry[f.skippedField] !== 'boolean') entry[f.skippedField] = false;
   const hadBefore = Boolean((f.scriptField && entry[f.scriptField]) || (f.mountedField && entry[f.mountedField]) || (id === 'omni' && entry.lastOmniExpr));
 
+  if (id === 'hostI18n' && entry.nativeHostI18nActive) return;
   const hostI18nOffNow = isReverseHostI18nOff(cfgNow);
   if (id === 'hostI18n' && hostI18nOffNow && !entry.session.closed) {
     await orch.swarmManager.syncIsolatedHostI18n(entry, true);

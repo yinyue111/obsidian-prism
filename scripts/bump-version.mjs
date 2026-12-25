@@ -283,6 +283,27 @@ function buildAnchorSpecs(parsed) {
       replace: (_, pre, _cur, post) => `${pre}${version}${post}`,
     },
     {
+      rel: 'vendor/prism-dock/dock-tab-system-modules.js',
+      label: 'dock-tab-system-modules.js status header version fallback',
+      pattern: /(G\.__agPrismVersion\|\|b\?\.version\|\|')([^']+)(')/,
+      expected: version,
+      replace: (_, pre, _cur, post) => `${pre}${version}${post}`,
+    },
+    {
+      rel: 'vendor/prism-dock/dock-tab-system-modules.js',
+      label: 'dock-tab-system-modules.js status header meta fallback',
+      pattern: /(meta:`v\$\{ver\|\|')([^']+)('\}`)/,
+      expected: version,
+      replace: (_, pre, _cur, post) => `${pre}${version}${post}`,
+    },
+    {
+      rel: 'vendor/prism-dock/dock-tab-system-about.js',
+      label: 'dock-tab-system-about.js version fallback',
+      pattern: /(gR\('__agPrism'\)\?\.version\|\|')([^']+)(')/,
+      expected: version,
+      replace: (_, pre, _cur, post) => `${pre}${version}${post}`,
+    },
+    {
       rel: 'workbench/app.js',
       label: 'workbench/app.js about preview title',
       pattern: /(Obsidian Prism v)([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)/,

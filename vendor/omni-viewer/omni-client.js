@@ -26,7 +26,7 @@
   const G = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : {});
   const _urlPathMod = G.__agPrismOmniUrlPath || (typeof module === 'object' && typeof require === 'function' ? require('./omni-url-path.js') : null);
   const _auxOverlayMod = G.__agPrismOmniAuxOverlay || (typeof module === 'object' && typeof require === 'function' ? require('./omni-aux-overlay.js') : null);
-  const VERSION = '1.1.1';
+  const VERSION = '1.1.3';
   const STYLE_EL_ID = 'ag-prism-omni-css';
   const HL_URL_NAME = 'ag-omni-url';
   const HL_PATH_NAME = 'ag-omni-path';
@@ -790,7 +790,10 @@
       try { ce.focus?.(); } catch (_) {}
       let inserted = false;
       try {
-        if (typeof D.execCommand === 'function') {
+        if (W?.__agPrismComposerDraftsDom?.appendEditorPlainText?.(W, D, ce, mentionStr)) inserted = true;
+      } catch (_) {}
+      try {
+        if (!inserted && typeof D.execCommand === 'function') {
           const before = ce.textContent;
           if (D.execCommand('insertText', false, mentionStr) && ce.textContent !== before) inserted = true;
         }

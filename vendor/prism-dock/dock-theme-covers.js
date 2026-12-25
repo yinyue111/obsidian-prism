@@ -84,92 +84,115 @@
     }, [defs, mks(doc, 'rect', { x: 0, y: 0, width: 340, height: 158, fill: `url(#${idBg})` })]);
   }
 
-  // Decode base64 cover payload into Blob URL and manage strict revokeObjectURL lifecycle
-  function base64ToBlobUrl(win, base64, mimeType) {
+  // Decode base64 cover payload into reusable Blob + fresh Blob URL with strict revokeObjectURL lifecycle
+  function base64ToBlob(win, b64, mime) {
     try {
-      const URLApi = win?.URL || G.URL;
-      const BlobCtor = win?.Blob || G.Blob;
-      const atobFn = win?.atob || G.atob;
-      if (!URLApi || !Fn(URLApi.createObjectURL) || !BlobCtor || !Fn(atobFn)) return '';
-      const raw = S(base64 || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
-      if (!raw) return '';
-      const bin = atobFn(raw);
-      const len = bin.length;
-      const u8 = new Uint8Array(len);
-      for (let i = 0; i < len; i += 1) u8[i] = bin.charCodeAt(i);
-      return URLApi.createObjectURL(new BlobCtor([u8], { type: S(mimeType || 'image/webp') }));
-    } catch { return ''; }
+      const B = win?.Blob || G.Blob, ab = win?.atob || G.atob;
+      if (!B || !Fn(ab)) return null;
+      const raw = S(b64 || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+      if (!raw) return null;
+      const bin = ab(raw), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) u8[i] = bin.charCodeAt(i);
+      return new B([u8], { type: S(mime || 'image/webp') });
+    } catch { return null; }
   }
+  const base64ToBlobUrl = (win, b64, mime) => { try { const U = win?.URL || G.URL, b = base64ToBlob(win, b64, mime); return b && U && Fn(U.createObjectURL) ? U.createObjectURL(b) : ''; } catch { return ''; } };
 
-  function createCoverLoader(ctx, win) {
-    const urls = new Map();
-    const inflight = new Map();
+  function createCoverLoader(ctx, win, opts = {}) {
+    const urls = new Map(), rev = new Set(), infl = new Map();
+    const bs = opts?.blobStore instanceof Map ? opts.blobStore : new Map();
+    const gEp = Fn(opts?.getEpoch) ? opts.getEpoch : () => Number(ctx?.state?.dlcEpoch || 0);
+    const U = win?.URL || G.URL;
     let dead = false;
-    const URLApi = win?.URL || G.URL;
-    const revokeOne = (u) => {
-      if (u && u.startsWith('blob:') && URLApi && Fn(URLApi.revokeObjectURL)) {
-        try { URLApi.revokeObjectURL(u); } catch {}
-      }
+    const rev1 = (u) => { if (u && u.startsWith('blob:')) { rev.add(u); if (U && Fn(U.revokeObjectURL)) try { U.revokeObjectURL(u); } catch {} } };
+    const mint = (k, b, ep) => {
+      if (dead || !b || !U || !Fn(U.createObjectURL)) return '';
+      let u = ''; try { u = U.createObjectURL(b); } catch { return ''; }
+      if (!u) return '';
+      if (dead) { rev1(u); return ''; }
+      rev.delete(u);
+      const pv = urls.get(k); if (pv?.url && pv.url !== u) rev1(pv.url);
+      urls.set(k, { url: u, epoch: ep });
+      return u;
     };
-    const revokeAll = () => {
-      dead = true;
-      for (const u of urls.values()) revokeOne(u);
-      urls.clear();
-      inflight.clear();
+    const saveB = (k, b, ep) => {
+      if (!b) return;
+      bs.delete(k); bs.set(k, { blob: b, epoch: ep });
+      while (bs.size > 8) { const o = bs.keys().next().value; if (o === undefined) break; bs.delete(o); }
     };
-    const prunePolarity = (activePol) => {
-      const keepSuffix = `:${activePol}`;
-      for (const [k, u] of urls.entries()) {
-        if (!k.endsWith(keepSuffix)) { revokeOne(u); urls.delete(k); }
-      }
+    const liveU = (k, ep) => {
+      const c = urls.get(k);
+      if (c?.url && !rev.has(c.url) && c.epoch === ep) return c.url;
+      if (c) { rev1(c.url); urls.delete(k); }
+      const b = bs.get(k);
+      if (b?.blob && b.epoch === ep) return mint(k, b.blob, ep);
+      if (b && b.epoch !== ep) bs.delete(k);
+      return '';
     };
-    const resolveUrl = (themeId, polarity) => {
-      const key = `${themeId}:${polarity}`;
-      if (urls.has(key)) return Promise.resolve(urls.get(key));
-      if (inflight.has(key)) return inflight.get(key);
-      if (!Fn(ctx?.callDock)) return Promise.resolve('');
-      const p = Promise.resolve(ctx.callDock('cover-asset', { themeId, polarity })).then((r) => {
-        inflight.delete(key);
+    const revokeAll = (ro) => { dead = true; for (const e of urls.values()) rev1(e?.url); urls.clear(); infl.clear(); if (ro?.purgeCache === true) bs.clear(); };
+    const clearCache = () => { bs.clear(); };
+    const invalidate = (tid = '') => {
+      const px = tid ? `${S(tid)}:` : '';
+      for (const [k, e] of urls.entries()) if (!px || k.startsWith(px)) { rev1(e?.url); urls.delete(k); }
+      for (const k of [...bs.keys()]) if (!px || k.startsWith(px)) bs.delete(k);
+    };
+    const prunePolarity = (pol) => { const sf = `:${pol}`; for (const [k, e] of urls.entries()) if (!k.endsWith(sf)) { rev1(e?.url); urls.delete(k); } };
+    const callRpc = async (tid, pol) => {
+      const py = { themeId: tid, polarity: pol };
+      const lb = win?.__agPrismDockBridges || G.__agPrismDockBridges, br = win?.__agPrismDockBridge || G.__agPrismDockBridge;
+      const canLb = Fn(lb?.callDock) && lb.callDock !== ctx?.callDock && (!Fn(br?.isOnline) || br.isOnline());
+      const hotSwapped = Boolean(canLb && ctx?.bridges && lb !== ctx.bridges);
+      let r = null;
+      if (hotSwapped) { try { r = await lb.callDock('cover-asset', py, win); } catch { r = null; } if (r && r.ok !== false && (r.base64 || r.dataUrl)) return r; }
+      if (Fn(ctx?.callDock)) try { r = await ctx.callDock('cover-asset', py); } catch { r = null; }
+      if (r && r.ok !== false && (r.base64 || r.dataUrl)) return r;
+      if (canLb && !hotSwapped) try { const r2 = await lb.callDock('cover-asset', py, win); if (r2 && r2.ok !== false) return r2; } catch {}
+      return r;
+    };
+    const resolveUrl = (tid, pol, ro) => {
+      const k = `${tid}:${pol}`, ep = gEp();
+      if (ro?.forceRefresh !== true) { const h = liveU(k, ep); if (h) return Promise.resolve(h); }
+      if (infl.has(k)) return infl.get(k);
+      if (!Fn(ctx?.callDock) && !Fn((win?.__agPrismDockBridges || G.__agPrismDockBridges)?.callDock)) return Promise.resolve('');
+      const p = Promise.resolve(callRpc(tid, pol)).then((r) => {
+        infl.delete(k);
         if (dead || !r || r.ok === false) return '';
-        let u = '';
-        if (typeof r.base64 === 'string' && r.base64.trim()) {
-          u = base64ToBlobUrl(win, r.base64, r.mimeType || 'image/webp');
-        } else if (typeof r.dataUrl === 'string' && /^data:image\/(webp|png|jpeg);base64,/i.test(r.dataUrl)) {
-          u = base64ToBlobUrl(win, r.dataUrl, r.mimeType || 'image/webp');
-        }
-        if (!u) return '';
-        if (dead) { revokeOne(u); return ''; }
-        const prev = urls.get(key);
-        if (prev && prev !== u) revokeOne(prev);
-        urls.set(key, u);
-        return u;
-      }, () => { inflight.delete(key); return ''; });
-      inflight.set(key, p);
+        const raw = (typeof r.base64 === 'string' && r.base64.trim()) ? r.base64 : (typeof r.dataUrl === 'string' && /^data:image\/(webp|png|jpeg);base64,/i.test(r.dataUrl) ? r.dataUrl : '');
+        const b = raw ? base64ToBlob(win, raw, r.mimeType || 'image/webp') : null;
+        if (!b || dead) return '';
+        saveB(k, b, ep);
+        return mint(k, b, ep);
+      }, () => { infl.delete(k); return ''; });
+      infl.set(k, p);
       return p;
     };
-    const bindImage = (box, imgEl, themeId, polarity) => {
-      if (!box || !imgEl) return;
-      prunePolarity(polarity);
-      const apply = (u, instant = false) => {
-        if (!u || dead) return;
-        const onOk = () => {
-          if (dead) return;
-          imgEl.classList?.add?.('is-loaded');
-          box.classList?.add?.('has-poster');
+    const bindImage = (box, img, tid, pol, bo) => {
+      if (!box || !img || dead) return;
+      prunePolarity(pol);
+      const k = `${tid}:${pol}`, ep = gEp(), isS = Fn(bo?.isStale) ? bo.isStale : null;
+      const apply = (u, inst = false, ret = false) => {
+        if (!u || dead || rev.has(u) || (isS && isS())) return;
+        const ok = () => { if (!dead && !(isS && isS())) { img.classList?.add?.('is-loaded'); box.classList?.add?.('has-poster'); } };
+        const er = () => {
+          img.classList?.remove?.('is-loaded', 'is-instant'); box.classList?.remove?.('has-poster');
+          const c = urls.get(k); if (c?.url === u) urls.delete(k); rev1(u); bs.delete(k);
+          if (!ret && !dead && !(isS && isS())) void resolveUrl(tid, pol, { forceRefresh: true }).then((u2) => { if (u2 && !dead && !(isS && isS())) apply(u2, false, true); });
         };
-        if (instant) imgEl.classList?.add?.('is-instant');
-        imgEl.addEventListener?.('load', onOk, { once: true });
-        imgEl.setAttribute?.('src', u);
-        if (instant || (imgEl.complete && Number(imgEl.naturalWidth) > 0)) onOk();
+        if (inst) img.classList?.add?.('is-instant');
+        img.addEventListener?.('load', ok, { once: true });
+        img.addEventListener?.('error', er, { once: true });
+        img.setAttribute?.('src', u);
+        if (img.complete === true && Number(img.naturalWidth) === 0) { er(); return; }
+        if (inst || (img.complete && Number(img.naturalWidth) > 0)) ok();
       };
-      const cached = urls.get(`${themeId}:${polarity}`);
-      if (cached) { apply(cached, true); return; }
-      void resolveUrl(themeId, polarity).then((u) => {
-        if (!u || dead || imgEl.isConnected === false) return;
-        apply(u, false);
+      const hit = liveU(k, ep);
+      if (hit) { apply(hit, true, false); return; }
+      void resolveUrl(tid, pol).then((u) => {
+        if (!u || dead || (isS ? isS() : (img.isConnected === false && !box.parentNode))) return;
+        apply(u, false, false);
       });
     };
-    return { bindImage, revokeAll, prunePolarity };
+    return { bindImage, revokeAll, prunePolarity, invalidate, clearCache, isRevoked: (u) => rev.has(u) };
   }
 
   const getReadme = (win) => {

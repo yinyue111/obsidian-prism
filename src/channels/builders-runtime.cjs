@@ -194,7 +194,7 @@ function createRuntimeChannelBuilders({ rootDir, readConfig, bundleCache }) {
   }
 
   function buildEffortSliderChannelExpression(config = null, opts = null) {
-    const { resolvedCfg, resolvedOpts } = unwrapConfigAndOpts(config, opts, ['effortSliderModule', 'effortSlider', 'effortMemory']);
+    const { resolvedCfg, resolvedOpts } = unwrapConfigAndOpts(config, opts, ['effortSliderModule', 'effortSlider', 'effortMemory', 'effortMemoryMap']);
     const cfg = resolvedCfg && typeof resolvedCfg === 'object' ? reconcileConfigAliases(resolvedCfg) : readConfig();
     if (!shouldEnableEffortSlider(cfg)) return '';
     const { minRuntime, codeHash } = readCompiledEffortSliderAssets(resolvedOpts);
@@ -203,6 +203,7 @@ function createRuntimeChannelBuilders({ rootDir, readConfig, bundleCache }) {
     const ch14Cfg = {
       effortSliderModule: cfg.effortSliderModule !== undefined ? cfg.effortSliderModule : cfg.effortSlider,
       effortMemory: cfg.effortMemory,
+      ...(cfg.effortMemoryMap && typeof cfg.effortMemoryMap === 'object' && !Array.isArray(cfg.effortMemoryMap) ? { effortMemoryMap: cfg.effortMemoryMap } : {}),
     };
     const bootCfgJson = serializeJsonForEval(ch14Cfg);
     const hashJson = serializeJsonForEval(codeHash);

@@ -766,7 +766,6 @@ test('Ch22 PR #246 running accent polish & 2.37 non-above-the-fold rules: ASCII,
     '[data-testid="step-plan-chip"]:is(:hover,[aria-expanded="true"],[data-state="open"])',
     '[data-testid="ask-question-entry-readonly"]',
     'inset 0 1px 0 var(--ag-prism-va-rtop)',
-    '[data-testid="overview-panel-row-review-detail"]',
     '[data-testid="overview-decorator-row"]',
   ]) {
     assert.ok(css.includes(snippet), `Ch22 CSS missing PR #246 / 2.37 rule or token: ${snippet}`);
@@ -779,7 +778,6 @@ test('Ch22 PR #246 running accent polish & 2.37 non-above-the-fold rules: ASCII,
   for (const sel of [
     '[data-testid="step-plan-chip"]',
     '[data-testid="ask-question-entry-readonly"]',
-    '[data-testid="overview-panel-row-review-detail"]',
     '[data-testid="overview-decorator-row"]',
   ]) {
     assert.ok(

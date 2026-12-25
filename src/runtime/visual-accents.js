@@ -295,17 +295,17 @@ push(`${warmLightAcc} ${runRow}[data-selected="true"]`, `${BI}${RG}54% 130% at 0
 push(`${warmLightAcc} ${gRun}`, `${BI}${v('run-wash')}${I};${BS}${IS}#FFFDF9,inset 0 0 0 1px ${cm('20%', '#2A20141C')},0 2px 8px -4px #2A201420${I}`);
 }
 }
-const chipSel = DT('step-plan-chip'), askRoSel = DT('ask-question-entry-readonly'), ovRevSel = DT('overview-panel-row-review-detail'), ovDecSel = DT('overview-decorator-row');
+const chipSel = DT('step-plan-chip'), askRoSel = DT('ask-question-entry-readonly'), ovDecSel = DT('overview-decorator-row');
 pushRoot(chipSel, `border:1px solid ${T};${TR}background-color ${PEASE},border-color ${PEASE},box-shadow ${PEASE},color ${PEASE}`);
 pushRoot(`${chipSel}>svg circle:last-child`, `stroke:var(--primary)${I}`);
 pushRoot(`${chipSel}:is(:hover,[aria-expanded="true"],[data-state="open"])`, `${BC}${v('twbd')}${I};${BS}${IS}${v('rtop')},inset 0 0 0 1px ${cmP('20%')}${I}`);
 pushRoot(`${chipSel}:is([aria-expanded="true"],[data-state="open"])`, `background-color:${v('rhov')}${I}`);
 pushRoot(askRoSel, `${BC}${v('twbd')}${I};${BS}${IS}${v('rtop')},0 1px 2px ${cmP('8%')}${I};${TR}border-color ${PEASE},box-shadow ${PEASE}`);
-push(`${R} ${ovRevSel},${R} ${ovDecSel}`, `border-radius:8px;${TR}background-color ${PEASE},box-shadow ${PEASE}`);
-push(`${R} ${ovRevSel}:hover,${R} ${ovDecSel}:hover`, `background-color:${v('rhov')}${I};${BI}${LG}90deg,${cmP('9%')} 0%,${T} 72%)${I};${BS}${IS}${v('rtop')},inset 0 0 0 1px ${v('twbd')}${I}`);
+push(`${R} ${ovDecSel}`, `border-radius:8px;${TR}background-color ${PEASE},box-shadow ${PEASE}`);
+push(`${R} ${ovDecSel}:hover`, `background-color:${v('rhov')}${I};${BI}${LG}90deg,${cmP('9%')} 0%,${T} 72%)${I};${BS}${IS}${v('rtop')},inset 0 0 0 1px ${v('twbd')}${I}`);
 pushRoot('.agy-sheet .rounded-xl.bg-card:not([data-ag-cs-overview-shell="1"]):not(.animate-overview-panel)', `border-radius:12px${I};${BG}var(--_k0)${I};border:1px solid var(--_kb)${I}`);
 const pRoot = `${R}:is([data-ag-cs-perf-mode="performance"],[data-ag-cs-motion="off"])`, rRoot = `${R}:not([data-ag-cs-ignore-rm="1"])`;
-const trSels = [...(emitBub ? [`${bub}::before`, `${bub}::after`] : []), ...(emitDuo ? [`${opt}::after`] : []), chipSel, askRoSel, ovRevSel, ovDecSel];
+const trSels = [...(emitBub ? [`${bub}::before`, `${bub}::after`] : []), ...(emitDuo ? [`${opt}::after`] : []), chipSel, askRoSel, ovDecSel];
 const trSel = (rt) => trSels.map((s) => `${rt} ${s}`).join(',');
 const mCss = (rt, prop, extra) => {
 const svg = emitDuo ? `${active ? '&' : rt} .ag-prism-va-svg{filter:none${I};${prop}${I}}` : '';

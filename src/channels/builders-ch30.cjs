@@ -179,6 +179,8 @@ const THEME_PACK_REMOVE_EXPRESSION = `(() => {
     '__agPrismThemePack',
     '__agPrismThemePackFactory',
     '__agPrismThemePackPending',
+    '__agPrismThemePackSetPref',
+    '__agPrismThemePrefsCache',
     '__agPrismBorealis',
     '__agPrismBorealisModules',
     '__agPrismBorealisAssetBridge',
@@ -395,6 +397,10 @@ const bootCfg=__BC__,targetHash=__TH__,themeId=${JSON.stringify(themeId)},css=__
 const rootWin=typeof window!=='undefined'?window:globalThis;
 if(!document.documentElement)return{ok:false,status:'no-document'};
 document.documentElement.setAttribute('data-ag-prism-master','1');
+const safeClonePrefs=(src)=>{const out={};if(!src||typeof src!=='object'||Array.isArray(src))return out;for(const tid of Object.keys(src)){if(tid==='__proto__'||tid==='constructor'||tid==='prototype'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(tid))continue;const b=src[tid];if(!b||typeof b!=='object'||Array.isArray(b))continue;const cb={};for(const k of Object.keys(b)){if(k==='__proto__'||k==='constructor'||k==='prototype')continue;cb[k]=b[k];}out[tid]=cb;}return out;};
+const utf8Len=(s)=>(typeof TextEncoder==='function'?new TextEncoder().encode(s).length:s.length);
+rootWin.__agPrismThemePrefsCache=safeClonePrefs(bootCfg.themePrefs);
+rootWin.__agPrismThemePackSetPref=(tid,patchObj)=>{try{if(typeof tid!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(tid))return false;if(!patchObj||typeof patchObj!=='object'||Array.isArray(patchObj))return false;const pt=Object.getPrototypeOf(patchObj);if(pt!==Object.prototype&&pt!==null)return false;if(Object.prototype.hasOwnProperty.call(patchObj,'__proto__'))return false;const base=safeClonePrefs(rootWin.__agPrismThemePrefsCache);const cur=Object.assign({},base[tid]||{});for(const k of Object.keys(patchObj)){if(k==='__proto__'||k==='constructor'||k==='prototype'||typeof k!=='string'||k.length<1||k.length>64||/[\\x00-\\x1f\\x7f]/.test(k))return false;const v=patchObj[k];if(typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v))||(typeof v==='string'&&v.length<=120&&v.indexOf('\\u0000')<0))cur[k]=v;else return false;}if(Object.keys(cur).length>32)return false;if(utf8Len(JSON.stringify(cur))>4096)return false;base[tid]=cur;if(Object.keys(base).length>16)return false;const payload=JSON.stringify({action:'patch-batch',entries:{themePrefs:base}});if(payload.length>8192)return false;const setter=rootWin.__agPrismSetting;if(typeof setter!=='function')return false;setter(payload);rootWin.__agPrismThemePrefsCache=base;return true;}catch{return false;}};
 const previous=rootWin.__agPrismThemePack;
 if(${isScripted ? 'true' : 'false'}&&previous&&previous.__prismCodeHash===targetHash&&typeof previous.syncConfig==='function'&&previous.getStatus?.()?.status!=='destroyed'){
   previous.syncConfig(Object.assign({},bootCfg,{cssText:css}));
@@ -637,7 +643,9 @@ function createThemePackBuilder({ rootDir = DEFAULT_ROOT_DIR, readConfig = null,
           setMemCache(cacheKey, compiled);
         }
       }
-      const bootJson = serializeJsonForEval({ ...cfg, themeId });
+      const rawTp = cfg?.themePrefs && typeof cfg.themePrefs === 'object' && !Array.isArray(cfg.themePrefs) ? cfg.themePrefs : {};
+      const curTp = Object.prototype.hasOwnProperty.call(rawTp, themeId) && rawTp[themeId] && typeof rawTp[themeId] === 'object' && !Array.isArray(rawTp[themeId]) ? rawTp[themeId] : {};
+      const bootJson = serializeJsonForEval({ ...cfg, themeId, themePrefs: rawTp, currentThemePrefs: curTp });
       const hashJson = serializeJsonForEval(compiled.codeHash);
       const expression = compiled.minRuntime
         .replace('__BC__', () => bootJson)

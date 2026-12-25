@@ -2,7 +2,7 @@
 if (typeof module === 'object' && module.exports) module.exports = factory;
 else root.__agCsUiMain = factory;
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (initialConfig) {
-const VERSION = '1.1.1';
+const VERSION = '1.1.3';
 const D = document, W = window, GT = globalThis, ST = setTimeout, CT = clearTimeout, O = Object, AF = Array.from, isA = Array.isArray, M = Math, mx = M.max, mn = M.min, rd = M.round, SJ = JSON.stringify, LS = typeof localStorage !== 'undefined' ? localStorage : null;
 const cT = (t) => { if (t) CT(t); return 0; }, dNow = () => Date.now(), pNow = () => performance.now();
 const isFn = (v) => typeof v === 'function', isS = (v) => typeof v === 'string', isO = (v) => !!(v && typeof v === 'object');
@@ -75,7 +75,7 @@ const pj = (raw) => { if (!raw || !isS(raw)) return null; try { const p = JSON.p
 
 const ALIAS_PAIRS = [['homeLayout', 'homeMode'], ['placeholderStyle', 'promptStyle'], ['language', 'lang'], ['homeRipple', 'ripple', 1], ['composerRestyle', 'composer', 1], ['sidebarRestyle', 'sidebar', 1]];
 const ONOFF_STR_KEYS = spB('telemetryModule|effortSliderModule|effortMemory|omniModule|sidebarStudio|autoUpdate|sidebarNavFold|projectPartitions|batterySaver');
-const BF_KEYS = spB('sidebarCompact|codeLigatures|autoArchiveOnExit|ignoreReducedMotion'), BT_KEYS = ['homeGlow', 'smoothCaret', 'contextMenu'];
+const BF_KEYS = spB('sidebarCompact|codeLigatures|autoArchiveOnExit|ignoreReducedMotion'), BT_KEYS = ['homeGlow', 'smoothCaret', 'contextMenu'], K_SIF = 'strictInputFocus', K_AI = 'ambientIntensity', K_TM = 'telemetryMetrics', K_TSC = 'telemetrySpeedCard';
 const PICK_SETS = new Map();
 const pickOf = (v, s, d) => { let set = PICK_SETS.get(s); if (!set) PICK_SETS.set(s, set = new Set(spB(s))); return set.has(v) ? v : d; };
 const normConvRipple = (v) => (v === true || v === 'true' || v === 'on' ? 'medium' : pickOf(v, 'subtle|medium|full', 'off'));
@@ -88,7 +88,7 @@ const out = { ...(rawCfg || {}) };
 if (out.palette === 'claude') out.palette = 'warm';
 out.performanceMode = normPerfMode(out.performanceMode);
 out.homeLayout = out.homeMode = pickOf(out.homeLayout ?? out.homeMode, 'classic|off', 'studio');
-out.ambientIntensity = String(out.ambientIntensity ?? '100');
+out[K_AI] = String(out[K_AI] ?? '100');
 for (const s of spB('palette:host|warm:obsidian;themeOverride:dark|light:auto;motionLevel:off|subtle|standard:ultra;targetFps:60|120|native:180;telemetryModule:on|off:auto;effortSliderModule:on|off:auto;hostLocalization:on|off:auto;thoughtTranslate:machine|ai:off;accentTone:cobalt|iris|amber|mono:follow;cornerStyle:sharp|soft:balanced;chatFont:system-sans|noto-sans|inter|harmony|custom:default;uiFontSize:12px|14px|16px:default;codeFont:jetbrains|cascadia|sfmono|custom:default;ambientIntensity:0|35|70:100;darkAura:balanced|vivid:subtle', ';')) { const [k, v, d] = spB(s, ':'); out[k] = pickOf(out[k], v, d); }
 for (const [bKey, sKey, isB] of ALIAS_PAIRS) if (isB) { const v = out[bKey] !== undefined ? out[bKey] : out[sKey], on = v !== false && v !== 'off'; out[bKey] = on; out[sKey] = on ? 'on' : 'off'; }
 if (out.homeGlow === undefined && out.homeRipple === false) out.homeGlow = false;
@@ -101,10 +101,10 @@ for (const k of BT_KEYS) out[k] = out[k] !== false && out[k] !== 'off';
 for (const k of ['chatFontCustom', 'codeFontCustom']) out[k] = isS(out[k]) ? out[k].replace(/[\0\r\n]/g, '').slice(0, 160) : '';
 for (const k of ONOFF_STR_KEYS.slice(2, 4)) out[k] = out[k] === 'off' || out[k] === false ? 'off' : 'on';
 out.periodicModelPicker = normPeriodicPicker(out.periodicModelPicker);
-out.strictInputFocus = out.strictInputFocus === 'off' || out.strictInputFocus === false ? 'off' : 'on';
+out[K_SIF] = out[K_SIF] === 'off' || out[K_SIF] === false ? 'off' : 'on';
 for (const s of spB('lightPreset:alabaster:crystal;darkAuraStyle:neon:prism;thoughtTrigger:expand:preload;scrollBottomMotion:instant:smooth;thoughtView:bilingual:immersive;linkTarget:external:builtin;updateChannel:beta:stable;telemetryQuotaMode:both:compact;telemetryVialMode:bar:vial', ';')) { const [k, a, b] = spB(s, ':'); out[k] = out[k] === a ? a : b; }
 const mig = (v) => { const t = isS(v) ? v.trim() : ''; return t && /^yue|cantonese/i.test(t) ? 'zh-CN' : t; };
-const rawLang = mig(out.language !== 'auto' && out.language) || mig(out.lang !== 'auto' && out.lang);
+const rl = (x) => mig(x !== 'auto' && x), rawLang = rl(out.language) || rl(out.lang);
 if (rawLang) out.language = out.lang = rawLang;
 return out;
 };
@@ -123,7 +123,7 @@ if ('periodicModelPicker' in patch) patch.periodicModelPicker = normPeriodicPick
 for (const k of BF_KEYS) if (isS(patch[k])) patch[k] = patch[k] === 'on' || patch[k] === 'true';
 for (const k of BT_KEYS) if (isS(patch[k])) patch[k] = patch[k] !== 'off' && patch[k] !== 'false';
 for (const k of ONOFF_STR_KEYS) if (typeof patch[k] === 'boolean') patch[k] = patch[k] ? 'on' : 'off';
-if ('strictInputFocus' in patch && typeof patch.strictInputFocus === 'boolean') patch.strictInputFocus = patch.strictInputFocus ? 'on' : 'off';
+if (K_SIF in patch && typeof patch[K_SIF] === 'boolean') patch[K_SIF] = patch[K_SIF] ? 'on' : 'off';
 return patch;
 };
 
@@ -200,8 +200,7 @@ const base = baseCfg || {};
 for (const [a, b, boolStr] of ALIAS_PAIRS) if (key === a && b in base && !(a in base)) return [b, boolStr ? (value ? 'on' : 'off') : value];
 if (incS(spB('sidebarCompact|smoothCaret|contextMenu'), key) && isS(base[key])) return [key, value ? 'on' : 'off'];
 if (key === 'periodicModelPicker') return [key, normPeriodicPicker(value)];
-if (incS(ONOFF_STR_KEYS, key) && typeof value === 'boolean') return [key, value ? 'on' : 'off'];
-if (key === 'strictInputFocus' && typeof value === 'boolean') return [key, value ? 'on' : 'off'];
+if ((incS(ONOFF_STR_KEYS, key) || key === K_SIF) && typeof value === 'boolean') return [key, value ? 'on' : 'off'];
 if (key === 'palette' && value === 'claude') return ['palette', 'warm'];
 if (key === 'mascot') return ['mascot', value === 'dual' ? 'crab' : value];
 return [key, value];
@@ -209,7 +208,7 @@ return [key, value];
 
 const routeConfigDirtyFlags = (prevCfg, nextCfg, patch) => {
 dirtyFlags.g = true;
-for (const e of spB('tcr:performanceMode|batterySaver;tc:accentTone;cr:motionLevel|ignoreReducedMotion|language;t:themeOverride|palette|lightPreset|ambientIntensity|darkAura|darkAuraStyle|cornerStyle|chatFont|chatFontCustom|uiFontSize|codeFont|codeFontCustom|codeLigatures;c:composerRestyle|placeholderStyle|mascot|smoothCaret|telemetryModule;r:homeLayout|homeRipple|homeGlow|convRipple;s:sidebarRestyle|sidebarCompact|sidebarNavFold;l,tk:thoughtTranslate|thoughtTrigger|thoughtView', ';')) {
+for (const e of spB('tcr:performanceMode|batterySaver|themeId;tc:accentTone;cr:motionLevel|ignoreReducedMotion|language;t:themeOverride|palette|lightPreset|ambientIntensity|darkAura|darkAuraStyle|cornerStyle|chatFont|chatFontCustom|uiFontSize|codeFont|codeFontCustom|codeLigatures;c:composerRestyle|composerPrismRim|placeholderStyle|mascot|smoothCaret|telemetryModule;r:homeLayout|homeRipple|homeGlow|convRipple;s:sidebarRestyle|sidebarCompact|sidebarNavFold;l,tk:thoughtTranslate|thoughtTrigger|thoughtView', ';')) {
 const [fs, ks] = spB(e, ':');
 if (spB(ks).some((k) => prevCfg[k] !== nextCfg[k] || O.hasOwn(patch, k))) for (const f of incS(fs, ',') ? spB(fs, ',') : fs) dirtyFlags[f] = true;
 }
@@ -237,10 +236,13 @@ const saveSetting = (key, value) => persistAndApplyConfigPatch({ [key]: value },
 const saveSettingsBatch = (patchObj) => (isO(patchObj) ? persistAndApplyConfigPatch(patchObj, null) : Promise.resolve(false));
 const saveSettingsBatchWithAck = saveSettingsBatch;
 
+let natT=-1e9,natV='';
+const N_EN=/^en(?:$|[-_])/i,trS=(v)=>isS(v)?v.trim():'';
+const readNatI18n=()=>{const h=de();if(!h)return'';for(const x of[!ha(h,'data-ag-prism-lang-owned')&&(ga(h,'lang')||h.lang),safe(()=>W.chrome.i18n.getUILanguage())]){const s=trS(x);if(s&&!N_EN.test(s))return s;}if(dNow()-natT<5e3)return natV;natT=dNow();return natV=safe(()=>{const r=byId('root'),k=r&&O.keys(r).find(x=>x.startsWith('__reactContainer$')),q=k?[r[k]]:[];for(let i=0;q.length&&i<120;i++){const f=q.shift(),v=f?.memoizedProps?.value,z=v?.enabled===true&&isA(v.supportedLocales)&&trS(v.locale);if(z)return z;if(f?.child)q.push(f.child);if(f?.sibling)q.push(f.sibling);}})||'';};
 const getLang = () => {
 let raw = '';
-for (const v of [cfg.language, cfg.lang, baseCfg?.language, baseCfg?.lang]) { const t = isS(v) && v.trim(); if (t && lcw(t) !== 'auto') { raw = t; break; } }
-if (!raw) raw = (typeof navigator !== 'undefined' && (navigator.language || navigator.languages?.[0])) || 'en';
+for (const v of [cfg.language, cfg.lang, baseCfg?.language, baseCfg?.lang]) { const t = trS(v); if (t && lcw(t) !== 'auto') { raw = t; break; } }
+if (!raw) raw = readNatI18n() || (typeof navigator !== 'undefined' && (navigator.language || navigator.languages?.[0])) || 'en';
 if (isFn(i18nCore?.normalizeLanguage)) return i18nCore.normalizeLanguage(raw, 'en');
 const low = lcw(raw).trim().replace(/_/g, '-');
 return low.startsWith('zh') ? (/tw|hk|mo|hant/.test(low) ? 'zh-TW' : 'zh-CN') : /^pt(?:-|$)/.test(low) ? 'pt-BR' : low.match(/^(en|ja|ko|es|fr|de|tr|vi)(?:-|$)/)?.[1] || 'en';
@@ -262,18 +264,20 @@ const userGap = ({ native: 0, 60: 15.2, 120: 7.5 })[getTargetFps()] ?? 4.8;
 const capGap = Number((gMod('__agPrismPerfCaps'))?.()?.minFrameGapMs || 0);
 return capGap > userGap ? capGap : userGap;
 };
-const aoMode = (k) => pickOf(cfg[k], 'on|off', 'auto'), onOffMode = (k) => (cfg[k] === 'off' || cfg[k] === false ? 'off' : 'on');
+const telCfg = () => [cfg.telemetryQuotaMode, String(cfg[K_TM] || ''), cfg[K_TSC] === true ? '1' : '0', String(cfg.telemetryCardOrder || '')];
+const aoMode = (k) => pickOf(cfg[k], 'on|off', 'auto'), onOffMode = (k) => (cfg[k] === 'off' || cfg[k] === false ? 'off' : 'on'), vmOf = () => (cfg.telemetryVialMode === 'bar' ? 'bar' : 'vial'), tvOf = () => (cfg.thoughtView === 'bilingual' ? 'bilingual' : 'immersive'), ltOf = () => (cfg.linkTarget === 'external' ? 'external' : 'builtin');
 const getTelemetryMode = () => cfg.telemetryModule || 'auto', getThoughtTranslateMode = () => cfg.thoughtTranslate || 'off';
 const getAccentTone = () => cfg.accentTone || 'follow', getCornerStyle = () => cfg.cornerStyle || 'balanced';
-const getAmbientFloat = () => Number(cfg.ambientIntensity || '100') / 100;
+const getAmbientFloat = () => Number(cfg[K_AI] || '100') / 100;
 
 const resolveAuraSpectrumMode = () => {
 const acc = getAccentTone(), pal = getEffPal();
 return acc !== 'follow' ? acc : pal === 'warm' || (pal === 'obsidian' && !isDarkTheme() && getLightPreset() === 'alabaster') ? 'warm' : 'default';
 };
 
-const isExtTheme = () => ga(de(), 'data-ag-theme-id') === 'borealis';
-const isMascotEnabled = () => !isExtTheme() && cfg.features?.mascot !== false && cfg.mascot !== 'off' && cfg.mascot !== false, isStudioHome = () => cfg.homeLayout === 'studio', isCompOn = () => cfg.composerRestyle !== false, isCaretOn = () => !isExtTheme() && cfg.smoothCaret !== false;
+const _extT = (v) => !!(v && v !== 'classic');
+const isExtTheme = () => ga(de(), 'data-ag-theme-id') === 'borealis' || _extT(ga(de(), 'data-ag-theme-id')) || _extT(cfg.themeId);
+const isMascotEnabled = () => !isExtTheme() && cfg.features?.mascot !== false && cfg.mascot !== 'off' && cfg.mascot !== false, isStudioHome = () => !isExtTheme() && cfg.homeLayout === 'studio', isCompOn = () => !isExtTheme() && cfg.composerRestyle !== false, isPrismRimOn = () => isCompOn() && cfg.composerPrismRim !== false, isCaretOn = () => !isExtTheme() && cfg.smoothCaret !== false;
 
 let _rmFn = null;
 let _rmMql = null;
@@ -288,8 +292,6 @@ const cv = node?.ownerDocument?.createElement?.('canvas');
 return !!(cv?.dataset && isFn(cv.getContext) && cv.getContext('2d'));
 } catch { return false; }
 };
-
-
 
 const THOUGHT_ISOLATED_SELECTOR = '.ag-prism-thought-overlay, .ag-prism-thought-raw-toggle, [data-prism-ignore]';
 
@@ -552,8 +554,6 @@ notifyMascot('host-sleep', { sleep: chatSleep });
 }
 };
 
-
-
 const mkDel = (res, ks, ext) => { const o = ext ? O.defineProperties({}, O.getOwnPropertyDescriptors(ext)) : {}; for (const k of spB(ks)) o[k] = (...a) => { const c = res(); return isFn(c?.[k]) ? c[k].apply(c, a) : null; }; return o; };
 const HS_KS = 'wasHero|getScopeKey|getUsageRecordsCount|hasConnectedPanel|syncGreeting|renderHomePanel|unmountPanelSeat|parkPanelSeat|scheduleUsageRollupRefresh|flushUsageCacheNow|restoreGreetings|dispose';
 const homeStudioFallback = { wasHero: () => false, getScopeKey: () => 'local', getUsageRecordsCount: () => 0, hasConnectedPanel: () => false };
@@ -736,14 +736,14 @@ const omni = wp('Omni'), meta = wp('OmniServerMeta') || null, sb = wp('Sidebar')
 const ctxMenu = getCtx(), hiInst = wp('HostI18n');
 ownedCtxMenu = ctxMenu || null;
 const motionLv = getMotLvl(), ctxEnabled = cfg.contextMenu !== false && cfg.contextMenu !== 'off' && !destroyed, hiMode = aoMode('hostLocalization'), curLang = getLang();
-const key = [VERSION, curLang, motionLv, getTelemetryMode(), cfg.telemetryQuotaMode, cfg.telemetryMetrics || '', +(cfg.telemetrySpeedCard === true), cfg.telemetryCardOrder || '', cfg.telemetryVialMode === 'bar' ? 'bar' : 'vial', aoMode('effortSliderModule'), onOffMode('effortMemory'), hiMode, +(cfg.compatSeeded === true), getThoughtTranslateMode(), cfg.thoughtTrigger === 'expand' ? 'expand' : 'preload', cfg.thoughtView === 'bilingual' ? 'bilingual' : 'immersive', onOffMode('omniModule'), cfg.linkTarget === 'external' ? 'external' : 'builtin', +(cfg.sidebarStudio === 'on'), +ctxEnabled, meta?.baseUrl || '', sbMeta?.version || '', ...[sbMeta?.serviceReady, tel, eff, cp, hiInst, th, thUi, omni, sb, ctxMenu].map((x) => +!!x)].join('|');
+const key = [VERSION, curLang, motionLv, getTelemetryMode(), ...telCfg(), vmOf(), aoMode('effortSliderModule'), onOffMode('effortMemory'), hiMode, +(cfg.compatSeeded === true), getThoughtTranslateMode(), cfg.thoughtTrigger === 'expand' ? 'expand' : 'preload', tvOf(), onOffMode('omniModule'), ltOf(), +(cfg.sidebarStudio === 'on'), +ctxEnabled, meta?.baseUrl || '', sbMeta?.version || '', ...[sbMeta?.serviceReady, tel, eff, cp, hiInst, th, thUi, omni, sb, ctxMenu].map((x) => +!!x)].join('|');
 if (!force && key === lastAbsorbedSyncKey) return;
 const crystalArrived = Boolean(cp && cp !== lastCrystalPrismCore);
 lastCrystalPrismCore = cp || null;
 lastAbsorbedSyncKey = key;
 for (const x of [tel, eff, th]) safe(() => x?.sync?.(cfg));
 if (crystalArrived) syncMP(latestPrimaryModelInfo);
-safe(() => { if ((hiMode !== 'off' && curLang !== 'zh-CN' && curLang !== 'zh-TW' && curLang !== 'tr' && curLang !== 'vi' && curLang !== 'pt-BR') || (cfg.compatSeeded === true && hiMode === 'off')) { dstr(hiInst); ra(de(), 'data-ag-prism-host-i18n'); } else if (isFn(hiInst?.setMode)) hiInst.setMode(hiMode === 'on' ? 'on' : hiMode === 'off' ? 'off' : 'auto'); });
+safe(() => { if ((hiMode !== 'off' && !/^(?:zh-(?:CN|TW)|tr|vi|pt-BR)$/.test(curLang)) || (cfg.compatSeeded === true && hiMode === 'off')) { dstr(hiInst); ra(de(), 'data-ag-prism-host-i18n'); } else if (isFn(hiInst?.setMode)) hiInst.setMode(hiMode === 'on' ? 'on' : hiMode === 'off' ? 'off' : 'auto'); });
 safe(() => (onOffMode('omniModule') === 'off' ? dstr(omni) : omni?.sync?.(cfg, meta)));
 safe(() => sb?.sync?.(cfg, sbMeta)); safe(() => ctxMenu?.sync?.({ enabled: ctxEnabled, lang: curLang, motionLevel: motionLv }));
 safe(() => byId(SETTINGS_SEC_ID)?.__prismMountThoughtUi?.());
@@ -776,7 +776,7 @@ const syncTitleBarOv = (td = false, defer = false) => {
   tbOvTm = cT(tbOvTm); run();
 };
 let strictFocusCtl = null;
-const isStrictInputFocusOn = () => cfg.strictInputFocus !== 'off' && cfg.strictInputFocus !== false;
+const isStrictInputFocusOn = () => cfg[K_SIF] !== 'off' && cfg[K_SIF] !== false;
 const syncStrictInputFocus = (active = !destroyed) => safe(() => {
   const on = Boolean(active && isStrictInputFocusOn());
   if (strictFocusCtl) { if (strictFocusCtl.isEnabled?.() !== on) strictFocusCtl.setEnabled?.(on); return; }
@@ -814,23 +814,24 @@ if (destroyed) return cur && (dstr(cur), delete W.__agPrismSnowEnhancer);
 if (isExtTheme()) return cur && (dstr(cur), delete W.__agPrismSnowEnhancer);
 cur && cur.getStatus?.().status !== 'destroyed' ? cur.syncState?.() : (W.__agPrismSnowEnhancer = gMod('__agPrismSnowEnhancerFactory')?.mountHolidaySnowEnhancer?.({ root: W, doc: D, getDomBus: () => getDomBus(), onVisibilityChange: () => { if (!destroyed) { dirtyFlags.c = true; scheduleSync(); } } }));
 };
-const getThemeKey = () => `${getEffPal()}|${getLightPreset()}|${isDarkTheme() ? 'd' : 'l'}|${thOv()}|${getAccentTone()}|${cfg.ambientIntensity || '100'}|${cfg.darkAura}|${cfg.darkAuraStyle}|${getCornerStyle()}`;
-const CS_BASE_S = 'style|theme|theme-override|palette|light-preset|motion|perf-mode|target-fps|telemetry|telemetry-quota|effort-slider|effort-memory|thought-translate|accent|corners|scroll-bottom|code-font|ligatures|ambient|dark-aura|dark-aura-style|home|composer|logo-ink|sidebar|sidebar-compact|sb-fold|lang|telemetry-metrics|telemetry-speed-card|telemetry-card-order|telemetry-vial-mode';
+const getThemeKey = () => `${getEffPal()}|${getLightPreset()}|${isDarkTheme() ? 'd' : 'l'}|${thOv()}|${getAccentTone()}|${cfg[K_AI] || '100'}|${cfg.darkAura}|${cfg.darkAuraStyle}|${getCornerStyle()}`;
+const CS_BASE_S = 'style|theme|theme-override|palette|light-preset|motion|perf-mode|target-fps|telemetry|telemetry-quota|effort-slider|effort-memory|thought-translate|accent|corners|scroll-bottom|code-font|ligatures|ambient|dark-aura|dark-aura-style|home|composer|logo-ink|sidebar|sidebar-compact|sb-fold|lang|telemetry-metrics|telemetry-speed-card|telemetry-card-order|telemetry-vial-mode|telemetry-vial';
 const CS_BASE_K = spB(CS_BASE_S);
 let lastRootSig = '', lastExtTheme = false;
 function applyRootAttrs(forceAbsorbed = false) {
 const html = de();
 if (!html) return;
-const lang = getLang(), mLv = getMotLvl(), pm = effPm(), themeOv = thOv(), thStr = isDarkTheme() ? 'dark' : 'light';
-const tel = getTelemetryMode(), cn = getCornerStyle(), cf = cfg.codeFont || 'default', lig = cfg.codeLigatures === true || cfg.codeLigatures === 'on' ? '1' : '0', igRm = !!cfg.ignoreReducedMotion, tvOn = getThoughtTranslateMode() !== 'off', tv = cfg.thoughtView === 'bilingual' ? 'bilingual' : 'immersive', scOn = isCaretOn(), om = onOffMode('omniModule'), lt = cfg.linkTarget === 'external' ? 'external' : 'builtin';
-const csV = ['1', thStr, themeOv, getEffPal(), getLightPreset(), mLv, pm, getTargetFps(), tel, cfg.telemetryQuotaMode, aoMode('effortSliderModule'), onOffMode('effortMemory'), getThoughtTranslateMode(), getAccentTone(), cn, cfg.scrollBottomMotion, cf, lig, String(getAmbientFloat()), cfg.darkAura, cfg.darkAuraStyle, cfg.homeLayout, cfg.composer, cfg.logoInk === 'foreground' ? 'foreground' : 'accent', cfg.sidebar, cfg.sidebarCompact ? 'on' : 'off', cfg.sidebarNavFold, lang, String(cfg.telemetryMetrics || ''), cfg.telemetrySpeedCard === true ? '1' : '0', String(cfg.telemetryCardOrder || ''), cfg.telemetryVialMode === 'bar' ? 'bar' : 'vial'];
+const lang = getLang(), natL = readNatI18n(), mLv = getMotLvl(), pm = effPm(), themeOv = thOv(), thStr = isDarkTheme() ? 'dark' : 'light';
+const tel = getTelemetryMode(), cn = getCornerStyle(), cf = cfg.codeFont || 'default', lig = cfg.codeLigatures === true || cfg.codeLigatures === 'on' ? '1' : '0', igRm = !!cfg.ignoreReducedMotion, tvOn = getThoughtTranslateMode() !== 'off', tv = tvOf(), scOn = isCaretOn(), om = onOffMode('omniModule'), lt = ltOf(), vm = vmOf();
+const [tq, tMt, tSc, tCo] = telCfg(), csV = ['1', thStr, themeOv, getEffPal(), getLightPreset(), mLv, pm, getTargetFps(), tel, tq, aoMode('effortSliderModule'), onOffMode('effortMemory'), getThoughtTranslateMode(), getAccentTone(), cn, cfg.scrollBottomMotion, cf, lig, String(getAmbientFloat()), cfg.darkAura, cfg.darkAuraStyle, cfg.homeLayout, cfg.composer, cfg.logoInk === 'foreground' ? 'foreground' : 'accent', cfg.sidebar, cfg.sidebarCompact ? 'on' : 'off', cfg.sidebarNavFold, lang, tMt, tSc, tCo, vm, vm];
 const mtKey = [lang, cfg.chatFont, cfg.chatFontCustom, cfg.uiFontSize, cf, cfg.codeFontCustom, lig, cn, +isCompOn(), pm].join('|');
-const rootSig = [csV, mtKey, om, lt, cfg.sidebarStudio, +igRm, +isBatterySavingActive(), +tvOn, tv, +scOn, +isExtTheme(), +(cfg.sidebarRestyle !== false), +ha(html, BLUR_ATTR), +ha(html, 'data-ag-pp-open'), +!!D.hidden, cfg.customCss || ''].join('|');
+const rootSig = [csV, mtKey, natL, om, lt, cfg.sidebarStudio, +igRm, +isBatterySavingActive(), +tvOn, tv, +scOn, +isExtTheme(), +(cfg.sidebarRestyle !== false), +ha(html, BLUR_ATTR), +ha(html, 'data-ag-pp-open'), +!!D.hidden, cfg.customCss || ''].join('|');
 if (!forceAbsorbed && rootSig === lastRootSig && ga(html, 'data-ag-cs-style') === '1') { syncAbsorbedModules(false); return; }
 lastRootSig = rootSig;
 runGuardedMut(() => {
 const extThNow = isExtTheme();
 for (let i = 0; i < CS_BASE_K.length; i++) if (!(extThNow && CS_BASE_K[i] === 'theme-override')) setAttrIfChanged(html, 'data-ag-cs-' + CS_BASE_K[i], csV[i]);
+tA(html, 'data-ag-native-i18n', !!natL, natL);
 if (D.body) { setAttrIfChanged(D.body, 'data-ag-cs-theme', thStr); setAttrIfChanged(D.body, 'data-ag-cs-theme-override', themeOv); }
 for (const [k, v] of [['', VERSION], ['-omni', om], ['-link-target', lt], ['-sidebar-studio', cfg.sidebarStudio]]) setAttrIfChanged(html, 'data-ag-prism' + k, v);
 if (cfg.sidebarRestyle === false) { tA(html, 'data-ag-cs-sidebar-collapsed', false); rmAll('.ag-cs-sidebar-glide-pill'); }
@@ -851,7 +852,7 @@ syncAbsorbedModules(forceAbsorbed);
 tA(html, 'data-ag-prism-thought-view', tvOn, tv);
 syncCaretListeners(scOn);
 const extTh = isExtTheme();
-if (extTh !== lastExtTheme) { lastExtTheme = extTh; safe(() => { rippleCtl.sync?.(); convAuraCtl.sync?.(); if (extTh) { motionBinding?.unbind?.(); motionBinding = null; rmAll('.ag-cs-sidebar-glide-pill'); ra(html, 'data-ag-cs-sidebar-collapsed'); ra(html, 'data-ag-cs-theme-override'); raAll('data-ag-cs-row-running'); scCtl.flushAllStreamArtifacts?.(true); restoreAllHostAnimatedIcons(); unmountCrab(); syncTitleBarOv(true); } else { if (lcStarted && !motionBinding && isFn(W.addEventListener)) motionBinding = safe(() => motionEngine?.bindMicroInteractions?.(W)) || null; dirtyFlags.f = true; } invRim(); }); }
+if (extTh !== lastExtTheme) { lastExtTheme = extTh; safe(() => { rippleCtl.sync?.(); convAuraCtl.sync?.(); if (extTh) { motionBinding?.unbind?.(); motionBinding = null; rmAll('.ag-cs-sidebar-glide-pill'); ra(html, 'data-ag-cs-sidebar-collapsed'); ra(html, 'data-ag-cs-theme-override'); raAll('data-ag-cs-row-running'); scCtl.flushAllStreamArtifacts?.(true); restoreAllHostAnimatedIcons(); unmountCrab(); homeStudioCtl.unmountPanelSeat?.(); syncTitleBarOv(true); } else { if (lcStarted && !motionBinding && isFn(W.addEventListener)) motionBinding = safe(() => motionEngine?.bindMicroInteractions?.(W)) || null; dirtyFlags.f = true; } invRim(); }); }
 if (tel !== lastAppliedTelemetry) { const p = lastAppliedTelemetry; lastAppliedTelemetry = tel; if (p) ensurePulseBridge(tel !== 'off'); }
 const rfO = () => { rippleCtl.refreshTheme?.(); convAuraCtl.sync?.(); convAuraCtl.refreshTheme?.(); invRim(); };
 const mKey = `${mLv}|${+igRm}|${pm}`;
@@ -1160,7 +1161,7 @@ const syncQueuedPrismBoxes = () => {
 const qCards = qaD(`${Q_RIM_SEL},${_ts(T_SQ)},${_ts(T_SQC)},${_ts(T_IN)},${_ts(T_IP)},${_ts(T_CC)},${_ts(T_CP)},.agy-takeover-frame`);
 const sbBtns = qaD('.agy-scroll-bottom');
 if (!qCards?.length && !sbBtns?.length) return;
-const allow = !isExtTheme() && isCompOn() && ga(de(), 'data-ag-prism-mode') !== 'chat', AR = 'data-ag-cs-prism-reflect';
+const allow = isPrismRimOn() && ga(de(), 'data-ag-prism-mode') !== 'chat', AR = 'data-ag-cs-prism-reflect';
 let anyNew = false, anyOff = false;
 for (const q of qCards) {
 if (q[K_PE] && cl(q[K_PE], `${_ts(T_TK)},.agy-takeover-frame`)) { if (ha(q, A_TC)) ra(q, A_TC); continue; }
@@ -1225,7 +1226,7 @@ let primaryModelInfo = null;
 for (const card of cards) {
 const inputBox = cl(card, S_IB), zLayer = cl(inputBox, '.z-10'), isPrimary = card === primaryCard, inSubCard = !!cl(card, S_SUB);
 if (zLayer) setAttrIfChanged(zLayer, 'data-ag-cs-input-layer', '1');
-const wantPrismBox = !isExtTheme() && isCompOn() && isLmCard(card);
+const wantPrismBox = isPrismRimOn() && isLmCard(card);
 if (wantPrismBox) {
 if (ga(card, A_PB) !== '1') markRim();
 setAttrIfChanged(card, A_PB, '1');
@@ -1313,18 +1314,18 @@ apCh(getOverlayPortal(), pill);
 safe(() => motionEngine.glideIndicator(pill, pr || prevBtn, nr || nextBtn, { durationMs: 220 }));
 scCtl.scheduleTransient(() => pill.remove(), 240);
 };
-const SETTINGS_DLG_TITLES = new Set(['Appearance', '外观', '外觀', '外観', '외관', '모양', 'Apariencia', 'Apparence', 'Darstellung', 'Erscheinungsbild', 'Görünüm', 'Settings', '设置', '設定', '설정', 'Configuración', 'Paramètres', 'Einstellungen', 'Configurações', 'Настройки', 'Ayarlar']);
-const isHostSettingsFullPage = (el) => Boolean(el?.getAttribute && (el.getAttribute('data-testid') === 'settings-main-scroller' || el.getAttribute('data-testid') === 'settings-sidebar'));
+const SETTINGS_DLG_TITLES = new Set(spB('Appearance|外观|外觀|外観|외관|모양|Apariencia|Apparence|Darstellung|Erscheinungsbild|Görünüm|Settings|设置|設定|설정|Configuración|Paramètres|Einstellungen|Configurações|Настройки|Ayarlar'));
+const S_SMS = _ts('settings-main-scroller'), S_SSB = _ts('settings-sidebar'), isHostSettingsFullPage = (el) => /^(?:settings-(?:main-scroller|sidebar))$/.test(tidOf(el));
 const isHostSettingsDialog = (dlg) => {
   if (!dlg) return false;
-  if (isHostSettingsFullPage(dlg) || qs(dlg, '[data-prism-anchor="appearance"]') || qs(dlg, '#' + SETTINGS_SEC_ID) || qs(dlg, '[data-testid="settings-main-scroller"]') || qs(dlg, '[data-testid="settings-sidebar"]')) return true;
-  for (const tag of ['h2', 'h1', 'h3']) {
-    for (const h of qa(dlg, tag)) { if (SETTINGS_DLG_TITLES.has(String(h[K_TC] || '').trim())) return true; }
+  if (isHostSettingsFullPage(dlg) || qs(dlg, '[data-prism-anchor="appearance"]') || qs(dlg, '#' + SETTINGS_SEC_ID) || qs(dlg, S_SMS) || qs(dlg, S_SSB)) return true;
+  for (const tag of spB('h2|h1|h3')) {
+    for (const h of qa(dlg, tag)) if (SETTINGS_DLG_TITLES.has(String(h[K_TC] || '').trim())) return true;
   }
   return false;
 };
 const hasSettingsDialogOpen = () => {
-  if (byId(SETTINGS_SEC_ID) || qsD('[data-testid="settings-main-scroller"]') || qsD('[data-testid="settings-sidebar"]')) return true;
+  if (byId(SETTINGS_SEC_ID) || qsD(S_SMS) || qsD(S_SSB)) return true;
   for (const dlg of qaD(S_DLG)) if (isHostSettingsDialog(dlg)) return true;
   return false;
 };
@@ -1434,7 +1435,6 @@ const OWN_PLUGIN_SELECTOR = pfx('.ag-cs-', 'home-panel-seat,ripple-host,conv-aur
       if (isDis(el)) continue;
       if (tidOf(el) === T_BGC) { syncBgCmdWrapParent(el[K_PE]); continue; }
       if (ha(el, 'data-ag-cs-bg-cmd-wrap')) syncBgCmdWrapParent(el);
-      if (!isFn(el.querySelectorAll)) continue;
       if (!arr) for (const w of qa(el, '[data-ag-cs-bg-cmd-wrap="1"]')) syncBgCmdWrapParent(w);
       for (const c of qa(el, S_BGC)) syncBgCmdWrapParent(c[K_PE]);
     }
@@ -1467,7 +1467,7 @@ const OWN_PLUGIN_SELECTOR = pfx('.ag-cs-', 'home-panel-seat,ripple-host,conv-aur
     for (const r of roots) {
       if (!r || isDis(r)) continue;
       if (tagU(r) === 'TABLE' && clHas(r, 'md-table-el')) mark(r);
-      else if (r.querySelectorAll) qaE(r, 'table.md-table-el', mark);
+      else qaE(r, 'table.md-table-el', mark);
     }
     return chg;
   };
@@ -1485,7 +1485,7 @@ const OWN_PLUGIN_SELECTOR = pfx('.ag-cs-', 'home-panel-seat,ripple-host,conv-aur
         if (!r || isDis(r)) continue;
         if (clHas(r, 'md-table-host')) hs.add(r);
         else { const ph = cl(r, '.md-table-host'); if (ph) hs.add(ph); }
-        if (r.querySelectorAll) qaE(r, '.md-table-host', (h) => hs.add(h));
+        qaE(r, '.md-table-host', (h) => hs.add(h));
       }
       hosts = AF(hs);
     } else hosts = D.getElementsByClassName ? D.getElementsByClassName('md-table-host') : qaD('.md-table-host');
@@ -1588,7 +1588,7 @@ if (!el || el[K_IC] === false) continue;
 if (!sawRtl && savedAlertCss && !alCssRtl && (isRtlEl(el) || qs(el, '[dir="rtl"]'))) sawRtl = true;
 const tg = tagU(el);
 if (tg === 'STYLE') ds(el); else if (tg === 'IMG') oi(el);
-else if (el.querySelectorAll) { qaE(el, `style:not([id]):not([${TS_A}])`, ds); qaE(el, `img:not([${TI_A}])`, oi); }
+else { qaE(el, `style:not([id]):not([${TS_A}])`, ds); qaE(el, `img:not([${TI_A}])`, oi); }
 }
 if (savedAlertCss && !alCssRtl && (sawRtl || hasRtlDoc())) syncAlertSingleton(true);
 };
@@ -1877,7 +1877,7 @@ if (hb) dirtyAddedRoots.add(el);
     if (!cw && ib && chOf(fc)) for (const ch of chOf(fc)) if (ch === ib || hasIn(ch, ib) || qs(ch, S_IB)) { cw = ch; break; }
     if (!cw || cw === fc) return { cw: null, ov: false };
     const cvH = fc.clientHeight || rc(fc)?.height || 0, cwSH = cw.scrollHeight || rc(cw)?.height || 0, fcSH = fc.scrollHeight || 0;
-    return { cw, ov: (cvH > 160 && cwSH > Math.floor(cvH * 0.62)) || (cvH > 0 && fcSH > cvH + 2 && cwSH > 120) };
+    return { cw, ov: (cvH > 160 && cwSH > Math.floor(cvH * 0.62)) || (cvH > 0 && fcSH > cvH + 2 && cwSH > mx(120, cvH - 96)) };
   };
   const syncConvPin = (fc, info) => {
     if (!fc || isDis(fc)) return;
@@ -1912,53 +1912,52 @@ const runSync = (forceFull = false) => {
     const deferRoutePostSync = !effectiveFull && routeJumped && !deferHeavyConvWork && perfStats.syncCount > 0 && isFn(getDomBus()?.scheduleTask);
     const { f, r, c, l, o, t, s, g, a, b, m, tk, cf } = flags, frc = !!(f || r || c);
     runGuardedMut(() => {
-      if (!inHome && pinCv) syncConvPin(pinCv, convPinInfo);
-      syncStrictInputFocus(true);
-      applyRootAttrs(effectiveFull);
-      if (effectiveFull || c) getTpGuard()?.syncThirdPartyMutex?.({ doc: D, win: W });
-      if (actualRouteJump) {
-        raCs('stage-glide|sonar|caustic');
-        if (fc && !inHome) sc.armConvEntryBottomPin?.(fc);
-      }
-      if (effectiveFull || m) stampBgCmdWrap(effectiveFull ? D : bgCmdNodes);
-      if (!deferHeavyConvWork && (frc || l)) syncBleedTables(effectiveFull || routeJumped || tableRemoved ? null : tableRoots);
-      if (!deferRoutePostSync && (effectiveFull || turboRoots)) syncHostTurbo(effectiveFull ? D : turboRoots);
-      if (effectiveFull || r || s || a || isDis(axE)) syncAuxSplit();
-      if (isStudioHome() && (ih || inHome) && !hsMod()) reqHsCh();
-      if (f || r || ih !== homeStudioCtl.wasHero()) {
-        homeStudioCtl.syncGreeting(ih);
-        if (!isStudioHome()) { homeStudioCtl.unmountPanelSeat(); markRim(); }
-        else if (ih) {
-          homeStudioCtl.renderHomePanel();
-          const hp = qsD('.ag-cs-home-panel');
-          if (hp && (ga(hp, A_PB) !== '1' || ga(hp, A_PM) !== '1')) { sas(hp, [[A_PB, '1'], [A_PM, '1']]); markRim(); }
-        } else { homeStudioCtl.parkPanelSeat(); markRim(); }
-      }
-      if (f || t || (r && (inHome || prevWasInHome || cfg.convRipple !== 'off' || rippleCtl.getMount?.()))) safe(() => rippleCtl.sync?.());
-      if (frc || t) safe(() => convAuraCtl.sync?.(true));
-      if (effectiveFull || c || o) { hadModelPanelOpen = !!mp; syncModelMenuRootAttrs(mp); }
-      if (f || c) syncComposers(measured, deferHeavyConvWork);
-      else {
-        if (!deferHeavyConvWork && !isExtTheme() && tk) sc.syncThinkingSparks?.(latestPrimaryModelInfo, latestPaneModelMap);
-        if (flags.mp) modelGlyphCtl.syncModelSelectorPanel(latestPrimaryModelInfo);
-        else if (mc) syncMP(latestPrimaryModelInfo);
-        if (actualRouteJump && fc) notifyActivePaneModules(actPane, fc, true);
-      }
-      if (isExtTheme()) {
-        sc.heroState.routeInitialized = true; sc.heroState.wasInHome = inHome; sc.heroState.wasInFormalConv = Boolean(!inHome && fc);
-      } else if (frc) sc.syncHeroRouteChoreography?.(measured);
-      else {
-        if (s && sidebarSnap) sc.syncSidebarSelectionGlide?.(sidebarSnap);
-        if (cf) sc.syncHeroCCaustics?.(vh);
-      }
-      if (!deferHeavyConvWork && (frc || l)) syncDs();
-      if (f || o) { if (!isExtTheme()) sc.syncLensOverlayOrigins?.(lo); syncPopupOverlayMirrors(); }
-      if (routeJumped || r || c || o) markRim(sw);
-
-      if (deferHeavyConvWork) {
-        const outR = addedRoots.filter((x) => !isDis(x) && (!fc || !hasIn(fc, x)));
-        if (outR.length) syncHostAnimatedIcons(outR);
-        const expCid = ci || '';
+if (!inHome && pinCv) syncConvPin(pinCv, convPinInfo);
+syncStrictInputFocus(true);
+applyRootAttrs(effectiveFull);
+if (effectiveFull || c) getTpGuard()?.syncThirdPartyMutex?.({ doc: D, win: W });
+if (actualRouteJump) {
+raCs('stage-glide|sonar|caustic');
+if (fc && !inHome) sc.armConvEntryBottomPin?.(fc);
+}
+if (effectiveFull || m) stampBgCmdWrap(effectiveFull ? D : bgCmdNodes);
+if (!deferHeavyConvWork && (frc || l)) syncBleedTables(effectiveFull || routeJumped || tableRemoved ? null : tableRoots);
+if (!deferRoutePostSync && (effectiveFull || turboRoots)) syncHostTurbo(effectiveFull ? D : turboRoots);
+if (effectiveFull || r || s || a || isDis(axE)) syncAuxSplit();
+if (isStudioHome() && (ih || inHome) && !hsMod()) reqHsCh();
+if (f || r || ih !== homeStudioCtl.wasHero()) {
+homeStudioCtl.syncGreeting(ih);
+if (!isStudioHome()) { homeStudioCtl.unmountPanelSeat(); markRim(); }
+else if (ih) {
+homeStudioCtl.renderHomePanel();
+const hp = qsD('.ag-cs-home-panel');
+if (hp && (ga(hp, A_PB) !== '1' || ga(hp, A_PM) !== '1')) { sas(hp, [[A_PB, '1'], [A_PM, '1']]); markRim(); }
+} else { homeStudioCtl.parkPanelSeat(); markRim(); }
+}
+if (f || t || (r && (inHome || prevWasInHome || cfg.convRipple !== 'off' || rippleCtl.getMount?.()))) safe(() => rippleCtl.sync?.());
+if (frc || t) safe(() => convAuraCtl.sync?.(true));
+if (effectiveFull || c || o) { hadModelPanelOpen = !!mp; syncModelMenuRootAttrs(mp); }
+if (f || c) syncComposers(measured, deferHeavyConvWork);
+else {
+if (!deferHeavyConvWork && !isExtTheme() && tk) sc.syncThinkingSparks?.(latestPrimaryModelInfo, latestPaneModelMap);
+if (flags.mp) modelGlyphCtl.syncModelSelectorPanel(latestPrimaryModelInfo);
+else if (mc) syncMP(latestPrimaryModelInfo);
+if (actualRouteJump && fc) notifyActivePaneModules(actPane, fc, true);
+}
+if (isExtTheme()) {
+sc.heroState.routeInitialized = true; sc.heroState.wasInHome = inHome; sc.heroState.wasInFormalConv = Boolean(!inHome && fc);
+} else if (frc) sc.syncHeroRouteChoreography?.(measured);
+else {
+if (s && sidebarSnap) sc.syncSidebarSelectionGlide?.(sidebarSnap);
+if (cf) sc.syncHeroCCaustics?.(vh);
+}
+if (!deferHeavyConvWork && (frc || l)) syncDs();
+if (f || o) { if (!isExtTheme()) sc.syncLensOverlayOrigins?.(lo); syncPopupOverlayMirrors(); }
+if (routeJumped || r || c || o) markRim(sw);
+if (deferHeavyConvWork) {
+const outR = addedRoots.filter((x) => !isDis(x) && (!fc || !hasIn(fc, x)));
+if (outR.length) syncHostAnimatedIcons(outR);
+const expCid = ci || '';
 const verifyConv = () => {
 if (destroyed) return null;
 const cv = sc.findFormalConvView?.(), cid = cv && (ga(cv, K_CID) || resolveCascadeId(null) || '');
@@ -2263,7 +2262,7 @@ runGuardedMut(() => { syncComposers({ cp, cl: clList }, false); });
 markRim();
 }).catch(() => {});
 };
-const ROOT_ATTR_FILTER = spB('class|dir|hidden|aria-expanded|data-state|data-ag-queued-act|data-selected|data-cascade-id|data-ag-prism|data-ag-theme-id|data-ag-cs-theme|data-ag-cs-corners|data-ag-prism-host-i18n|data-ag-prism-mode|data-ag-pp-open|data-ag-prism-wallpaper|data-ag-wp-live|data-ag-prism-wallpaper-hole|data-ag-wp-tint|data-has-browser-hole|data-has-drawer-browser-hole');
+const ROOT_ATTR_FILTER = spB('class|dir|lang|hidden|aria-expanded|data-state|data-ag-queued-act|data-selected|data-cascade-id|data-ag-prism|data-ag-prism-lang-owned|data-ag-theme-id|data-ag-cs-theme|data-ag-cs-corners|data-ag-prism-host-i18n|data-ag-prism-mode|data-ag-pp-open|data-ag-prism-wallpaper|data-ag-wp-live|data-ag-prism-wallpaper-hole|data-ag-wp-tint|data-has-browser-hole|data-has-drawer-browser-hole');
 const isHoleA = (an) => an?.charCodeAt(0) === 100 && /^data-has-(?:drawer-)?browser-hole$/.test(an);
 const isSkipNode = (n, pS = false) => isThoughtIsolatedNode(n) || isOwnPluginNode(n, pS) || isHoverCardNode(n);
 const syncThAttr = () => { if ((ga(de(), 'data-ag-cs-theme') === 'dark') !== isDarkTheme()) applyRootAttrs(); };
@@ -2289,10 +2288,11 @@ if (mt === 'attributes') {
 if (an === 'data-ag-prism-host-i18n') { dirtyFlags.g = anyRelevant = true; continue; }
 if (an === 'dir') { if (!alCssRtl && savedAlertCss && isRtlEl(tgt)) { dTbRts.add(tgt); anyRelevant = true; } continue; }
 if (tgt === D.body || tgt === de()) {
+if (an === 'lang' || an === 'data-ag-prism-lang-owned') { if (tgt === de()) { natT = -1e9; applyRootAttrs(true); syncDock(); dirtyFlags.g = anyRelevant = true; } continue; }
 if (an === 'data-ag-pp-open') { runGuardedMut(() => syncEffBlurCss(tgt)); prismRimCtl.markDirty?.(); dirtyFlags.c = anyRelevant = true; continue; }
 if (/^data-ag-(?:prism-wallpaper|wp-(?:live|tint))/.test(an) || isHoleA(an)) { syncThAttr(); onWpVars(); dirtyFlags.r = anyRelevant = true; continue; }
 if (an === 'data-ag-prism-mode' || an === 'data-ag-cs-corners') { invRim(); dirtyFlags.c = true; }
-if (an === 'data-ag-theme-id') { invRim(); dirtyFlags.c = true; }
+if (an === 'data-ag-theme-id') { invRim(); dirtyFlags.c = dirtyFlags.r = true; }
 if (an === 'class') syncThAttr();
 dirtyFlags.t = anyRelevant = true;
 continue;
@@ -2608,15 +2608,14 @@ qaE(D, '[data-ag-row-stagger]', (e) => { ra(e, 'data-ag-row-stagger'); rp(e, '--
 qaE(D, `${S_OVL},.agy-fastpick,${_ts('context-menu-popup')},${_ts('context-menu-submenu-popup')},[data-ag-cs-overview-shell]`, (e) => { rp(e, '--ag-origin-x'); rp(e, '--ag-origin-y'); });
 raCs('placeholder|orch-active|model-overlay|aux-dual|overview-shell|prism-mirror|prism-reflect|settings-dlg|settings-nav|nav-active|conv-seat|conv-ripple-host|vp-wrap|swapping|vp-live|home-sheet|row-running|menu-open|auto-unfolded|outer-open|caustic|fiber-camp|pane-camp|sonar|stage-glide|liftoff-bubble|thought-streaming|spark-streaming|prism-cv|code-folded|bg-cmd-wrap|input-layer|hdr-open|rich-pre|glide-item|crab-anchor|bleed|rz');
 for (const a of spB('has-sep|pv-warn|ag-sp-running|ag-no-thead')) raAll('data-' + a);
-safe(() => { getDomBus()?.dispose?.(D, W); getMascotHop()?.dispose?.(D); for (const k of ['FontCustomizer', 'ReducedMotionGuard', 'StrictInputFocus', 'BatteryPowerGuard']) wMod('__agPrism' + k)?.dispose?.(D, W); });
+safe(() => { getDomBus()?.dispose?.(D, W); getMascotHop()?.dispose?.(D); for (const k of spB('FontCustomizer|ReducedMotionGuard|StrictInputFocus|BatteryPowerGuard')) wMod('__agPrism' + k)?.dispose?.(D, W); });
 try { gMod('__agPrismSettingsPanel')?.destroy?.(D); } catch {}
 try { delete W.__agSettingsReady; delete W.__agOpenSettings; delete W.__agToggleSettings; } catch {}
 rmAll(pfx('#ag-prism-', 'theme-toggle,overlay-portal,mascot-hop-style,periodic-picker-css,periodic-picker-root,custom-fonts-style,settings-bridge-css,settings-ext-beta4-css,settings-v101-css,studio-v101-css,omni-css,motion-off-css,periodic-stub-css,project-partitions-css,part-hide-css,wallpaper-root,wallpaper-css,suggester-css') + ',.ag-prism-theme-toast,[data-ag-prism-partitions="1"],.ag-prism-mascot-hop-layer,.ag-pp-hold-ring,.ag-pp-mini-keycap,' + pfx('.ag-', 'omni-dock,omni-menu,prism-omni-menu,prism-omni-pane') + ',[data-ag-prism-omni-owned="1"],' + pfx('.ag-cs-', 'ctx-menu,ctx-toast,sb-more-wrap,code-fold-btn,nav-outline-popover,panel-row-glyph,orbital-backdrop,home-panel,home-panel-seat,liftoff-veil,sidebar-glide-pill,pill-glide,conv-aura-host,conv-glow,prism-rim-cv,snow-shed-cv,model-glyph,thinking-spark,perf-backdrop') + ',' + S_OEB + ',.ag-v2-habitat-prop,#' + SETTINGS_SEC_ID);
 if (D.body) raCs('theme|theme-override', D.body);
 const html = de();
 if (html) {
-ra(html, 'data-ag-perf-busy');
-ra(html, 'data-ag-prism-mutex');
+for (const a of spB('perf-busy|prism-mutex|native-i18n')) ra(html, 'data-ag-' + a);
 raCs(CS_BASE_S + '|battery-saving|ignore-rm|stream-active|sidebar-collapsed|has-crab|model-menu|takeover-open|cjk|chat-font|win-blur|blur-p|doc-hidden|resizing|mascot-drag|conv-ripple', html);
 for (const s of spB('|thought-view|omni|link-target|sidebar-studio|sidebar-host-sync|project-partitions')) ra(html, 'data-ag-prism' + (s ? '-' + s : ''));
 rp(html, '--ag-spring-sidebar-ease'); rp(html, '--ag-spring-sidebar-dur');

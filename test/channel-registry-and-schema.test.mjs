@@ -122,13 +122,13 @@ test('CONFIG_SCHEMA is the single source of truth for DEFAULT_CONFIG, VALIDATORS
     'VALIDATORS derived from CONFIG_SCHEMA must match all inValidators !== false keys'
   );
   for (const key of requiredSchemaKeys) {
-    assert.equal(exampleCfg[key], schema[key].default, `config.example.json.${key} must match CONFIG_SCHEMA.${key}.default`);
+    assert.deepEqual(exampleCfg[key], schema[key].default, `config.example.json.${key} must match CONFIG_SCHEMA.${key}.default`);
   }
 
   // Every required entry in CONFIG_SCHEMA appears in DEFAULT_CONFIG with matching default
   for (const [key, def] of Object.entries(schema)) {
     if (!def.optional) {
-      assert.equal(cdp.DEFAULT_CONFIG[key], def.default, `DEFAULT_CONFIG.${key} must match CONFIG_SCHEMA.${key}.default`);
+      assert.deepEqual(cdp.DEFAULT_CONFIG[key], def.default, `DEFAULT_CONFIG.${key} must match CONFIG_SCHEMA.${key}.default`);
     } else {
       assert.equal(Object.prototype.hasOwnProperty.call(cdp.DEFAULT_CONFIG, key), false);
     }
@@ -243,6 +243,7 @@ test('CHANNEL_REGISTRY contract covers all 16 delayed/on-demand channels with va
     'sideStage',
     'nativeSkin',
     'themePack',
+    'convReorder',
     'customModels',
   ];
 
@@ -667,10 +668,10 @@ test('Phase 4D: schema.cjs, settings-panel bridge, cdp.js zombie pruning, instal
   assert.equal(rootAttrs.get('data-theme'), 'dark', 'REMOVE_EXPRESSION must NEVER delete host documentElement[data-theme]');
 });
 
-test('Native CdpClient.cs & CdpClient.swift align 100% bidirectionally with all 94 keys in src/config/schema.cjs', () => {
+test('Native CdpClient.cs & CdpClient.swift align 100% bidirectionally with all 98 keys in src/config/schema.cjs', () => {
   const schema = cdp.CONFIG_SCHEMA;
   const allSchemaKeys = Object.keys(schema).sort();
-  assert.equal(allSchemaKeys.length, 94, 'CONFIG_SCHEMA expected 94 keys');
+  assert.equal(allSchemaKeys.length, 98, 'CONFIG_SCHEMA expected 98 keys');
 
   const canonicalLangs = [...schema.language.values];
   const autoOnOff = ['auto', 'on', 'off'];
@@ -720,6 +721,8 @@ test('Native CdpClient.cs & CdpClient.swift align 100% bidirectionally with all 
     assert.match(src, patterns.configVersionDefault, `${label} must set default configVersion = 1`);
     defaults.pollIntervalMs = 2500;
     defaults.configVersion = 1;
+    defaults.effortMemoryMap = {};
+    defaults.themePrefs = {};
 
     // Bidirectional 1:1 parity for all non-optional keys & defaults and validators
     assert.deepEqual(Object.keys(defaults).sort(), Object.keys(cdp.DEFAULT_CONFIG).sort(), `${label} default keys must match DEFAULT_CONFIG 1:1`);
@@ -836,13 +839,13 @@ test('CONFIG_SCHEMA exclusion metadata stays 100% consistent and Ch9 + Prism Doc
   const cfgSchema = cdp.CONFIG_SCHEMA;
 
   const INTERNAL_ALIASES = new Set(['lang', 'homeMode', 'ripple', 'composer', 'promptStyle', 'sidebar']);
-  const DAEMON_ONLY_KEYS = new Set(['pollIntervalMs', 'configVersion', 'autoPromptCdpRelaunch', 'autoRelaunchOnBareLaunch', 'compatSeeded']);
+  const DAEMON_ONLY_KEYS = new Set(['pollIntervalMs', 'configVersion', 'autoPromptCdpRelaunch', 'autoRelaunchOnBareLaunch', 'compatSeeded', 'effortMemoryMap', 'themePrefs']);
   const RUNTIME_TOGGLE_KEYS = new Set(['themeOverride', 'themeId', 'showDownloadableContent', 'hiddenDockTabs', 'prismDockPinned']);
   const DOCK_ONLY_KEYS = new Set([
     'userBubbleStyle', 'permissionIconTone', 'uiFontSize',
     'sidePanelVerticalTabs', 'customCss', 'uiFont', 'uiFontCustom',
     'terminalFont', 'terminalFontCustom', 'promptEnhancer', 'contextGuard',
-    'compactThreshold', 'telemetryMetrics', 'telemetryPassiveQuotaOnly', 'telemetrySpeedCard', 'telemetryCardOrder', 'telemetryVialMode', 'storageGuard', 'hostPerf', 'composerDrafts', 'inlineDiff', 'strictInputFocus', 'batterySaver', 'codexFlow', 'sideStage', 'sideStageMiniPod', 'nativeSkin', 'borealisHomePreset', 'themeAutoUpdate', 'customModelsModule',
+    'compactThreshold', 'telemetryMetrics', 'telemetryPassiveQuotaOnly', 'telemetrySpeedCard', 'telemetryCardOrder', 'telemetryVialMode', 'storageGuard', 'hostPerf', 'composerDrafts', 'composerPrismRim', 'inlineDiff', 'strictInputFocus', 'batterySaver', 'codexFlow', 'sideStage', 'sideStageMiniPod', 'nativeSkin', 'convReorder', 'borealisHomePreset', 'themeAutoUpdate', 'effortMemoryMap', 'themePrefs', 'customModelsModule',
   ]);
 
   // Verify visualAccents channel tracks themeOverride for hot theme switching

@@ -262,10 +262,10 @@ test('CustomModels: service CRUD, 0600 store, sanitized export/import & MCP serv
   }
 });
 
-test('CustomModels: Channel 31 registration, 11-locale hygiene, and dropdown/drawer DOM integration', () => {
+test('CustomModels: Channel 32 registration, 11-locale hygiene, and dropdown/drawer DOM integration', () => {
   const ch = cdp.findChannel('customModels');
-  assert.ok(ch, 'Channel 31 customModels must be registered in CHANNEL_REGISTRY');
-  assert.equal(ch.channelNumber, 31, 'customModels must be registered as Channel 31 in v1.1.1');
+  assert.ok(ch, 'Channel 32 customModels must be registered in CHANNEL_REGISTRY');
+  assert.equal(ch.channelNumber, 32, 'customModels must be registered as Channel 32 in v1.1.3');
   assert.equal(ch.shouldEnable(cdp.DEFAULT_CONFIG), true);
 
   const expr = ch.build(cdp.DEFAULT_CONFIG, { noDiskCache: true });
@@ -1042,10 +1042,10 @@ test('CustomModels Round-3: max-effort token scaling, SSE EOF/idle watchdog, Ant
   assert.deepEqual(copilotPayload, { quote: 'snippet' });
 });
 
-test('UI anti-jank & anti-shift guards: v1.1.1 scroll-bottom/model-overlay CSS, SLIDER_CSS effort-group scoping, and Ch31 z-index hierarchy', () => {
+test('UI anti-jank & anti-shift guards: v1.1.3 scroll-bottom/model-overlay CSS, SLIDER_CSS effort-group scoping, and Ch32 z-index hierarchy', () => {
   const styleCss = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
-  assert.ok(styleCss.includes('button:not(.agy-scroll-bottom)'), 'v1.1.1 subtle motion tier must exempt .agy-scroll-bottom from transform:none');
-  assert.ok(styleCss.includes('.agy-overlay[data-ag-cs-model-overlay="1"]{z-index:60!important;contain:layout style}'), 'v1.1.1 model overlay must retain z-index:60 + layout/style containment');
+  assert.match(styleCss, /button:not\([^)]*\.agy-scroll-bottom[^)]*\)/, 'v1.1.3 subtle motion tier must exempt .agy-scroll-bottom from transform:none');
+  assert.ok(styleCss.includes('.agy-overlay[data-ag-cs-model-overlay="1"]{z-index:60!important;contain:layout style}'), 'v1.1.3 model overlay must retain z-index:60 + layout/style containment');
 
   const upstreamSrc = fs.readFileSync(path.join(ROOT, 'vendor', 'effort-slider', 'upstream-client.js'), 'utf8');
   assert.equal(upstreamSrc.includes("html[data-ces-slider-ready='1'] [role='menuitem']:has([data-testid='model-selector-effort-group'])>span"), false, 'SLIDER_CSS must scope effort-group span rule under .ces-ag-panel-enhanced');

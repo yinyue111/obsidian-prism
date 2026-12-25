@@ -2039,3 +2039,134 @@ test('readProjects excludes internal sidecar and outside-of-project entries, and
     globalThis.document = origD;
   }
 });
+
+test('PR #519: single outer partition guide line sits before collapsed padding:0 override with clean inner indentation', () => {
+  const uiSrc = fs.readFileSync(path.join(ROOT, 'vendor', 'project-partitions', 'partitions-ui.js'), 'utf8');
+  const cssMatch = uiSrc.match(/const PARTITIONS_CSS = '([^']*)';/);
+  assert.ok(cssMatch, 'PARTITIONS_CSS must exist in partitions-ui.js');
+  const css = cssMatch[1];
+
+  const outerRule = '.ag-prism-part-section>.ag-prism-part-grid>.ag-prism-part-grid-inner{margin-left:15px;padding-left:4px;border-left:1px solid color-mix(in srgb,var(--foreground,#94a3b8) 11%,transparent);}';
+  const collapsedRule = '.ag-prism-part-grid[data-collapsed="1"]>.ag-prism-part-grid-inner{padding:0;}';
+  const outerIdx = css.indexOf(outerRule);
+  const collapsedIdx = css.indexOf(collapsedRule);
+  assert.ok(outerIdx > -1, 'outer partition guide line rule must be present');
+  assert.ok(collapsedIdx > outerIdx, 'collapsed padding:0 rule must follow outer guide rule so folded sections leave zero residual height');
+  assert.ok(css.includes('.ag-prism-part-proj-btn{width:100%;min-height:28px;height:28px;padding:4px 50px 4px 5px;'));
+
+  const convListRule = (css.match(/\.ag-prism-part-conv-list\{[^}]*\}/) || [])[0] || '';
+  assert.equal(convListRule, '.ag-prism-part-conv-list{margin-left:7px;padding:1px 0 2px;gap:1px;}');
+  assert.equal(convListRule.includes('border-left'), false, 'inner conversation list must not render a second vertical guide line');
+  assert.ok(css.includes('.ag-prism-part-conv-row{position:relative;width:100%;min-height:29px;padding:5px 8px 5px 11px;'));
+  assert.ok(css.includes('.ag-pp-ce{flex:1 1 auto;min-width:0;min-height:29px;padding:3px 8px 3px 11px;}'));
+  assert.ok(css.includes('.ag-prism-part-empty-conv{padding-left:11px;}'));
+  assert.ok(css.includes('.ag-prism-part-more-convs{padding:3px 8px 3px 11px;'));
+  assert.equal(/:has\(/.test(css), false, 'PARTITIONS_CSS must contain zero :has()');
+  assert.equal(/[^\x00-\x7F]/.test(css), false, 'PARTITIONS_CSS must remain pure ASCII');
+});
+
+test('[TH-001][TH-003] project-partitions extracts cloud/remote_control/ssh metadata, renders dual-state open/closed SVGs, and overrides stale notFullyIdle via agentMgr', () => {
+  const cloudProj = {
+    id: 'proj-cloud',
+    name: 'CloudRepo',
+    backendType: 2,
+    locationId: 'loc-cloud-1',
+    projectResources: { resources: [{ type: { case: 'remoteResource', value: { type: 'github/repo', uri: 'https://github.com/org/repo' } } }] },
+  };
+  const rcProj = { id: 'proj-rc', name: 'RemoteBox', backendType: 4, locationId: 'loc-rc-1' };
+  const sshProj = { id: 'proj-ssh', name: 'SshBox', projectResources: { resources: [{ type: { case: 'folderUri', value: 'vscode-remote://ssh-remote+devbox/home/dev/app' } }] } };
+  const localProj = { id: 'proj-loc', name: 'LocalApp', projectResources: { resources: [{ type: { case: 'folderUri', value: 'file:///D:/Work/LocalApp' } }] } };
+  const pms = {
+    cloudProjectIds: new Set(['proj-cloud']),
+    remoteControlProjectIds: new Set(['proj-rc']),
+    enterpriseProjectIds: new Set(),
+  };
+
+  assert.deepEqual(partitionsHost.resolveProjectRemoteMeta(cloudProj, pms), {
+    projectIcon: 'cloud', locationId: 'loc-cloud-1', remoteKind: 'cloud', remoteProvider: 'github',
+  });
+  assert.deepEqual(partitionsHost.resolveProjectRemoteMeta(rcProj, pms), {
+    projectIcon: 'remote_control', locationId: 'loc-rc-1', remoteKind: 'remote_control', remoteProvider: '',
+  });
+  assert.deepEqual(partitionsHost.resolveProjectRemoteMeta(sshProj, pms), {
+    projectIcon: 'folder', locationId: '', remoteKind: 'ssh', remoteProvider: '',
+  });
+  assert.deepEqual(partitionsHost.resolveProjectRemoteMeta(localProj, pms), {
+    projectIcon: 'folder', locationId: '', remoteKind: '', remoteProvider: '',
+  });
+
+  // [TH-003] agentMgr.peek(cid).getState().status === 1 overrides stale notFullyIdle: true
+  const agentMgr = {
+    peek: (cid) => ({
+      getState: () => (cid === 'conv-cloud-done' ? { status: 1, fullyIdle: true } : { status: 2, fullyIdle: false }),
+    }),
+  };
+  assert.equal(partitionsHost.isLiveAgentIdle(agentMgr, 'conv-cloud-done'), true);
+  assert.equal(partitionsHost.isLiveAgentIdle(agentMgr, 'conv-cloud-run'), false);
+  const summaries = {
+    'conv-cloud-done': { trajectoryType: 4, summary: 'Finished Cloud', cloud: true, notFullyIdle: true, status: 1, trajectoryMetadata: { projectId: 'proj-cloud' }, lastModifiedTime: { seconds: 1700000100n } },
+    'conv-cloud-run': { trajectoryType: 4, summary: 'Active Cloud', cloud: true, notFullyIdle: true, status: 2, trajectoryMetadata: { projectId: 'proj-cloud' }, lastModifiedTime: { seconds: 1700000200n } },
+  };
+  const dom = createPartitionsMiniDom({ projects: [cloudProj, rcProj, sshProj, localProj], summaries });
+  // Attach cloudProjectIds / remoteControlProjectIds and agentMgr onto the mock Fiber
+  const rootFiber = dom.doc.getElementById('root').__reactContainer$test.current;
+  rootFiber.child.memoizedProps.value.core.projectManagementService.cloudProjectIds = pms.cloudProjectIds;
+  rootFiber.child.memoizedProps.value.core.projectManagementService.remoteControlProjectIds = pms.remoteControlProjectIds;
+  rootFiber.child.child = { memoizedProps: { value: agentMgr } };
+
+  const origW = globalThis.window, origD = globalThis.document;
+  globalThis.window = dom.win;
+  globalThis.document = dom.doc;
+  let ctrl = null;
+  try {
+    ctrl = partitionsFactory.mountProjectPartitions({ root: dom.win, doc: dom.doc, config: { projectPartitions: 'on', language: 'en' } });
+    const partId = ctrl.createPartition('Remote').partition.id;
+    for (const pid of ['proj-cloud', 'proj-rc', 'proj-ssh', 'proj-loc']) ctrl.assignProjectToPartition(pid, partId);
+    ctrl.renderPartitions();
+
+    const getProjPaths = (pid) => {
+      const box = dom.sidebar.querySelector(`.ag-prism-part-project[data-project-id="${pid}"]`);
+      const btn = box?.querySelector('.ag-prism-part-proj-btn');
+      const iconWrap = box?.querySelector('.ag-prism-part-proj-icon');
+      const paths = [...(iconWrap?.querySelectorAll('path') || [])].map((p) => p.getAttribute('d')).join('|');
+      return { box, btn, iconWrap, paths };
+    };
+
+    const cloudClosed = getProjPaths('proj-cloud');
+    assert.equal(cloudClosed.btn.getAttribute('data-project-icon'), 'cloud');
+    assert.equal(cloudClosed.btn.getAttribute('data-ag-remote-kind'), 'cloud');
+    assert.equal(cloudClosed.btn.getAttribute('data-ag-remote-provider'), 'github');
+    assert.equal(cloudClosed.btn.getAttribute('data-location-id'), 'loc-cloud-1');
+    assert.equal(cloudClosed.iconWrap.getAttribute('data-ag-icon-state'), 'closed');
+
+    const rcClosed = getProjPaths('proj-rc');
+    assert.equal(rcClosed.btn.getAttribute('data-ag-remote-kind'), 'remote_control');
+    const sshClosed = getProjPaths('proj-ssh');
+    assert.equal(sshClosed.btn.getAttribute('data-ag-remote-kind'), 'ssh');
+
+    // Expand all three remote projects -> unmistakable open SVG paths distinct from closed silhouettes!
+    for (const pid of ['proj-cloud', 'proj-rc', 'proj-ssh']) ctrl.toggleProjectExpanded(pid, true);
+    ctrl.renderPartitions();
+
+    const cloudOpen = getProjPaths('proj-cloud');
+    const rcOpen = getProjPaths('proj-rc');
+    const sshOpen = getProjPaths('proj-ssh');
+    assert.equal(cloudOpen.iconWrap.getAttribute('data-ag-icon-state'), 'open');
+    assert.notEqual(cloudOpen.paths, cloudClosed.paths, 'Cloud expanded icon MUST differ from collapsed silhouette');
+    assert.notEqual(rcOpen.paths, rcClosed.paths, 'Remote-control expanded icon MUST differ from collapsed silhouette');
+    assert.notEqual(sshOpen.paths, sshClosed.paths, 'SSH expanded icon MUST differ from collapsed silhouette');
+
+    // Verify [TH-003] conv-cloud-done has NO running spinner while conv-cloud-run stays running
+    const doneRow = dom.sidebar.querySelector('.ag-prism-part-conv-row[data-cascade-id="conv-cloud-done"]');
+    const runRow = dom.sidebar.querySelector('.ag-prism-part-conv-row[data-cascade-id="conv-cloud-run"]');
+    assert.ok(doneRow && runRow, 'Both cloud conversations must render under CloudRepo');
+    assert.equal(doneRow.getAttribute('data-ag-cs-row-running'), null, 'Stale notFullyIdle cloud chat must clear spinner when agentMgr reports IDLE');
+    assert.equal(doneRow.querySelector('.ag-prism-part-spinner'), null, 'Stale notFullyIdle cloud chat must render 0 spinner dots');
+    assert.equal(runRow.getAttribute('data-ag-cs-row-running'), '1', 'Actually running cloud chat must retain running state');
+    assert.ok(runRow.querySelector('.ag-prism-part-spinner'), 'Actually running cloud chat must render spinner dots');
+  } finally {
+    ctrl?.destroy?.();
+    globalThis.window = origW;
+    globalThis.document = origD;
+  }
+});

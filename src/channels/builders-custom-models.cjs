@@ -1,4 +1,4 @@
-// Channel 31 Custom Third-Party Models Builder (Dropdown Integration, Manager Modal & Streaming Drawer)
+// Channel 32 Custom Third-Party Models Builder (Dropdown Integration, Manager Modal & Streaming Drawer)
 'use strict';
 
 const fs = require('fs');

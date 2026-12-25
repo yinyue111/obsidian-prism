@@ -1,4 +1,4 @@
-// 全量按需通道构造器统一装配工厂（供 cdp.js 门面一次加载全部 31 通道 builder 并保持实例隔离）
+// 全量按需通道构造器统一装配工厂（供 cdp.js 门面一次加载全部 32 通道 builder 并保持实例隔离）
 'use strict';
 
 const { createCoreChannelBuilders } = require('./builders-core.cjs');

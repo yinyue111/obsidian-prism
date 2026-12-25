@@ -114,7 +114,7 @@ export async function runBroadcastConfigRefresh(orch) {
             };
             if (abortIfStale()) return;
 
-            const hostI18nOffNow = isReverseHostI18nOff(currentCfg);
+            const hostI18nOffNow = !entry.nativeHostI18nActive && isReverseHostI18nOff(currentCfg);
             let isoPauseRes = null;
             if (hostI18nOffNow && !entry.session.closed) isoPauseRes = await orch.swarmManager.syncIsolatedHostI18n(entry, true);
             if (abortIfStale()) return;
@@ -164,6 +164,7 @@ export async function runBroadcastConfigRefresh(orch) {
               }
 
               if (id === 'hostI18n') {
+                if (entry.nativeHostI18nActive) continue;
                 const skippedSameSig = Boolean(entry.hostI18nSkippedByLiveCfg && entry.lastHostI18nSig === sig);
                 const changed = Boolean(enabled && snap && !skippedSameSig && (forceFullConvergence || entry.lastHostI18nSig !== sig || !entry.hostI18nScriptId || !entry.hostI18nMounted));
                 if (enabled && snap) {

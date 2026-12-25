@@ -6,8 +6,8 @@ const CUSTOM_MODELS_SPECS = Object.freeze([
   defineSpec({
     id: 'customModels',
     cacheFormat: 'clientAndUi',
-    channelNumber: 31,
-    order: 310,
+    channelNumber: 32,
+    order: 320,
     tier: 'addon',
     topLevelPack: true,
     label: 'Custom Third-Party Models',

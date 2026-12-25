@@ -1333,7 +1333,7 @@ test('macOS Watcher process queries release their pipe descriptors', { skip: pro
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-pipe-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const common = path.join(ROOT_DIR, 'installer/macos/Common');
-  const sources = ['MiniJson', 'CdpClient', 'LaunchGuard', 'RuntimeChannels']
+  const sources = ['MiniJson', 'ConfigMapValidators', 'CdpClient', 'LaunchGuard', 'RuntimeChannels']
     .map(name => path.join(common, name + '.swift'));
   const driver = path.join(dir, 'main.swift');
   const binary = path.join(dir, 'probe');
@@ -1415,7 +1415,7 @@ test('macOS Watcher repeated listPages probes do not leak Mach ports', { skip: p
   });
 
   const common = path.join(ROOT_DIR, 'installer/macos/Common');
-  const sources = ['MiniJson', 'CdpClient', 'LaunchGuard', 'RuntimeChannels']
+  const sources = ['MiniJson', 'ConfigMapValidators', 'CdpClient', 'LaunchGuard', 'RuntimeChannels']
     .map(name => path.join(common, name + '.swift'));
   const driver = path.join(dir, 'main.swift');
   const binary = path.join(dir, 'probe');

@@ -179,7 +179,7 @@ namespace AgyClaudeStyle
             string manifestPath = Path.Combine(baseDir, "manifest.json");
             Dictionary<string, object> raw = MiniJson.ParseObject(File.ReadAllText(manifestPath, Encoding.UTF8));
             PluginManifest m = new PluginManifest();
-            m.Version = GetString(raw, "version", "1.1.1");
+            m.Version = GetString(raw, "version", "1.1.3");
             m.StyleId = GetString(raw, "styleId", "ag-prism-css");
             m.SettingBinding = GetString(raw, "settingBinding", "__agPrismSetting");
             m.RemoveExpression = GetString(raw, "removeExpression", "");
@@ -841,10 +841,10 @@ namespace AgyClaudeStyle
         private static readonly string[] OnOffValues = new string[]{"on","off"};
         private static readonly string[] AutoOnOffValues = new string[]{"auto","on","off"};
         private static readonly string[] StrictOnBoolKeys = new string[]{"ignoreReducedMotion","sidebarCompact","codeLigatures","autoArchiveOnExit","prismDockPinned","telemetrySpeedCard"};
-        private static readonly string[] NotOffBoolKeys = new string[]{"homeGlow","smoothCaret","contextMenu","showDownloadableContent","telemetryPassiveQuotaOnly","themeAutoUpdate"};
-        private static readonly string[] BoolToOnOffKeys = new string[]{"telemetryModule","effortSliderModule","effortMemory","sidebarNavFold","projectPartitions","omniModule","sidebarStudio","autoUpdate","sidePanelVerticalTabs","customCss","promptEnhancer","contextGuard","storageGuard","hostPerf","composerDrafts","inlineDiff","strictInputFocus","batterySaver","codexFlow","sideStage","sideStageMiniPod","nativeSkin","customModelsModule"};
+        private static readonly string[] NotOffBoolKeys = new string[]{"homeGlow","composerPrismRim","smoothCaret","contextMenu","showDownloadableContent","telemetryPassiveQuotaOnly","themeAutoUpdate"};
+        private static readonly string[] BoolToOnOffKeys = new string[]{"telemetryModule","effortSliderModule","effortMemory","sidebarNavFold","projectPartitions","omniModule","sidebarStudio","autoUpdate","sidePanelVerticalTabs","customCss","promptEnhancer","contextGuard","storageGuard","hostPerf","composerDrafts","inlineDiff","strictInputFocus","batterySaver","codexFlow","sideStage","sideStageMiniPod","nativeSkin","convReorder","customModelsModule"};
 
-        // Schema (94 keys)
+        // Schema (98)
         private static readonly string[,] EnumSchemaSpecs = new string[,]
         {
             {"borealisHomePreset","terracotta","terracotta,porcelain,lilac_mint,deep_night"},
@@ -857,9 +857,9 @@ namespace AgyClaudeStyle
             {"chatFont","default","default,system-sans,noto-sans,inter,harmony,custom"},{"uiFontSize","default","default,12px,14px,16px"},{"codeFont","default","default,jetbrains,cascadia,sfmono,custom"},{"ambientIntensity","100","0,35,70,100"},
             {"darkAura","subtle","subtle,balanced,vivid"},{"thoughtView","immersive","immersive,bilingual"},{"omniModule","on","O"},{"linkTarget","builtin","builtin,external"},{"sidebarStudio","off","O"},{"hostLocalization","auto","A"},
             {"autoUpdate","off","O"},{"updateChannel","stable","stable,beta"},{"sidePanelVerticalTabs","off","O"},{"customCss","off","O"},{"uiFont","default","default,system-sans,noto-sans,inter,harmony,custom"},
-            {"terminalFont","default","default,jetbrains,cascadia,sfmono,nerd-mono,custom"},{"promptEnhancer","off","O"},{"contextGuard","off","O"},{"compactThreshold","80","off,75,80,85,90"},{"storageGuard","on","O"},{"hostPerf","on","O"},{"composerDrafts","off","O"},{"inlineDiff","on","O"},{"strictInputFocus","on","O"},{"batterySaver","off","O"},{"codexFlow","on","O"},{"sideStage","on","O"},{"sideStageMiniPod","off","O"},{"nativeSkin","on","O"},{"customModelsModule","on","O"}
+            {"terminalFont","default","default,jetbrains,cascadia,sfmono,nerd-mono,custom"},{"promptEnhancer","off","O"},{"contextGuard","off","O"},{"compactThreshold","80","off,75,80,85,90"},{"storageGuard","on","O"},{"hostPerf","on","O"},{"composerDrafts","off","O"},{"inlineDiff","on","O"},{"strictInputFocus","on","O"},{"batterySaver","off","O"},{"codexFlow","on","O"},{"sideStage","on","O"},{"sideStageMiniPod","off","O"},{"nativeSkin","on","O"},{"convReorder","on","O"},{"customModelsModule","on","O"}
         };
-        private static readonly string[] BoolSchemaDefaultTrueKeys = new string[]{"homeRipple","homeGlow","composerRestyle","sidebarRestyle","smoothCaret","contextMenu","showDownloadableContent","themeAutoUpdate"};
+        private static readonly string[] BoolSchemaDefaultTrueKeys = new string[]{"homeRipple","homeGlow","composerRestyle","composerPrismRim","sidebarRestyle","smoothCaret","contextMenu","showDownloadableContent","themeAutoUpdate"};
         private static readonly string[] BoolSchemaDefaultFalseKeys = new string[]{"ignoreReducedMotion","sidebarCompact","codeLigatures","autoArchiveOnExit","prismDockPinned","telemetrySpeedCard","telemetryPassiveQuotaOnly"};
         private static readonly string[] StringSchemaKeys = new string[]{"chatFontCustom","codeFontCustom","themeId","hiddenDockTabs","uiFontCustom","terminalFontCustom","telemetryMetrics","telemetryCardOrder"};
 
@@ -881,6 +881,8 @@ namespace AgyClaudeStyle
             d["themeId"] = "classic";
             d["pollIntervalMs"] = 2500L;
             d["configVersion"] = 1L;
+            d["effortMemoryMap"] = new Dictionary<string, object>(StringComparer.Ordinal);
+            d["themePrefs"] = new Dictionary<string, object>(StringComparer.Ordinal);
             return d;
         }
         public static Dictionary<string, object> CreateFreshInstallConfig()
@@ -1024,6 +1026,59 @@ namespace AgyClaudeStyle
             return string.Join(",", o.ToArray());
         }
 
+        private static bool HasControlChars(string s) {
+            if (s == null) return false;
+            for (int i = 0; i < s.Length; i++) {
+                char c = s[i];
+                if (c < 0x20 || c == 0x7F) return true;
+            }
+            return false;
+        }
+        private static bool TryNormalizeEffortMemoryMap(object value, out Dictionary<string, object> normalized) {
+            normalized = null;
+            Dictionary<string, object> src = value as Dictionary<string, object>;
+            if (src == null || src.Count > 32) return false;
+            Dictionary<string, object> dst = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, object> kv in src) {
+                if (kv.Key == "__proto__" || kv.Key == "constructor" || kv.Key == "prototype") return false;
+                if (string.IsNullOrEmpty(kv.Key) || kv.Key.Length > 120 || HasControlChars(kv.Key)) return false;
+                string lv = kv.Value as string;
+                if (lv != "low" && lv != "medium" && lv != "high" && lv != "xhigh" && lv != "max") return false;
+                dst[kv.Key] = lv;
+            }
+            normalized = dst;
+            return true;
+        }
+        private static bool TryNormalizeThemePrefs(object value, out Dictionary<string, object> normalized) {
+            normalized = null;
+            Dictionary<string, object> src = value as Dictionary<string, object>;
+            if (src == null || src.Count > 16) return false;
+            Dictionary<string, object> dst = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, object> tkv in src) {
+                if (tkv.Key == "__proto__" || tkv.Key == "constructor" || tkv.Key == "prototype" || !IsValidThemeId(tkv.Key)) return false;
+                Dictionary<string, object> bucket = tkv.Value as Dictionary<string, object>;
+                if (bucket == null || bucket.Count > 32) return false;
+                Dictionary<string, object> clean = new Dictionary<string, object>(StringComparer.Ordinal);
+                foreach (KeyValuePair<string, object> kv in bucket) {
+                    if (kv.Key == "__proto__" || kv.Key == "constructor" || kv.Key == "prototype") return false;
+                    if (string.IsNullOrEmpty(kv.Key) || kv.Key.Length > 64 || HasControlChars(kv.Key)) return false;
+                    if (kv.Value is bool || kv.Value is int || kv.Value is long) clean[kv.Key] = kv.Value;
+                    else if (kv.Value is double) {
+                        double dv = (double)kv.Value;
+                        if (double.IsNaN(dv) || double.IsInfinity(dv)) return false;
+                        clean[kv.Key] = dv;
+                    } else if (kv.Value is string) {
+                        string sv = (string)kv.Value;
+                        if (sv.Length > 120 || sv.IndexOf('\0') >= 0) return false;
+                        clean[kv.Key] = sv;
+                    } else return false;
+                }
+                if (Encoding.UTF8.GetByteCount(MiniJson.Stringify(clean, false)) > 4096) return false;
+                dst[tkv.Key] = clean;
+            }
+            normalized = dst;
+            return true;
+        }
         private static bool TryNormalizeFeaturesValue(object value, out Dictionary<string, object> normalized) {
             normalized = null;
             Dictionary<string, object> src = value as Dictionary<string, object>;
@@ -1159,6 +1214,18 @@ namespace AgyClaudeStyle
                             if (TryNormalizeFeaturesValue(kv.Value, out normFeat)) cfg["features"] = normFeat;
                             continue;
                         }
+                        if (kv.Key == "effortMemoryMap")
+                        {
+                            Dictionary<string, object> normEm;
+                            if (TryNormalizeEffortMemoryMap(kv.Value, out normEm)) cfg["effortMemoryMap"] = normEm;
+                            continue;
+                        }
+                        if (kv.Key == "themePrefs")
+                        {
+                            Dictionary<string, object> normTp;
+                            if (TryNormalizeThemePrefs(kv.Value, out normTp)) cfg["themePrefs"] = normTp;
+                            continue;
+                        }
                         bool isKnown = BuiltinValidators.ContainsKey(kv.Key) || (manifest != null && manifest.Validators != null && manifest.Validators.ContainsKey(kv.Key));
                         if (!isKnown || ValidateConfigEntry(manifest, kv.Key, kv.Value))
                         {
@@ -1190,6 +1257,8 @@ namespace AgyClaudeStyle
         public static bool ValidateConfigEntry(PluginManifest manifest, string key, object value) {
             if (string.IsNullOrEmpty(key)) return false;
             if (key == "features") { Dictionary<string, object> normFeat; return TryNormalizeFeaturesValue(value, out normFeat); }
+            if (key == "effortMemoryMap") { Dictionary<string, object> normEm; return TryNormalizeEffortMemoryMap(value, out normEm); }
+            if (key == "themePrefs") { Dictionary<string, object> normTp; return TryNormalizeThemePrefs(value, out normTp); }
             if (key == "mascot") return value is string && NormalizeMascotConfigValue((string)value) != null;
             if (key == "themeId") return value is string && IsValidThemeId((string)value);
             if (key == "hiddenDockTabs") return NormalizeHiddenDockTabs(value) != null;
@@ -1251,6 +1320,128 @@ namespace AgyClaudeStyle
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool FindClose(IntPtr hFindFile);
+
+        private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000u;
+        private const uint FILE_SHARE_ALL = 0x00000007u;
+        private const uint OPEN_EXISTING = 3u;
+        private const uint VOLUME_NAME_DOS = 0x0u;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile
+        );
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(
+            IntPtr hFile,
+            StringBuilder lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags
+        );
+
+        public static bool TryResolveTrustedGeminiJunctionTarget(string path, out string realTarget)
+        {
+            realTarget = null;
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (string.IsNullOrEmpty(userHome)) userHome = Environment.GetEnvironmentVariable("USERPROFILE");
+                if (string.IsNullOrEmpty(userHome)) return false;
+                string norm = NormalizeChainPath(path);
+                string geminiRoot = NormalizeChainPath(Path.Combine(userHome, ".gemini"));
+                string[] trustedDirs = new string[]
+                {
+                    geminiRoot,
+                    NormalizeChainPath(Path.Combine(geminiRoot, "config")),
+                    NormalizeChainPath(Path.Combine(geminiRoot, "config", "plugins")),
+                    NormalizeChainPath(Path.Combine(geminiRoot, "antigravity")),
+                    NormalizeChainPath(Path.Combine(geminiRoot, "antigravity-cli")),
+                };
+                bool isTrustedSlot = false;
+                for (int i = 0; i < trustedDirs.Length; i++)
+                {
+                    if (string.Equals(norm, trustedDirs[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        isTrustedSlot = true;
+                        break;
+                    }
+                }
+                if (!isTrustedSlot) return false;
+
+                uint tag;
+                if (!TryGetReparseTag(norm, out tag) || tag != IO_REPARSE_TAG_MOUNT_POINT) return false;
+
+                IntPtr handle = CreateFileW(norm, 0u, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+                if (handle == INVALID_HANDLE_VALUE || handle == IntPtr.Zero) return false;
+                string resolved;
+                try
+                {
+                    StringBuilder sb = new StringBuilder(1024);
+                    uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, VOLUME_NAME_DOS);
+                    if (len == 0u) return false;
+                    if (len >= (uint)sb.Capacity)
+                    {
+                        sb = new StringBuilder((int)len + 2);
+                        len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, VOLUME_NAME_DOS);
+                        if (len == 0u || len >= (uint)sb.Capacity) return false;
+                    }
+                    resolved = sb.ToString();
+                }
+                finally
+                {
+                    CloseHandle(handle);
+                }
+
+                if (string.IsNullOrEmpty(resolved)) return false;
+                if (resolved.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
+                if (resolved.StartsWith(@"\\?\", StringComparison.Ordinal) &&
+                    resolved.Length >= 7 &&
+                    char.IsLetter(resolved[4]) &&
+                    resolved[5] == ':' &&
+                    resolved[6] == '\\')
+                {
+                    resolved = resolved.Substring(4);
+                }
+                if (resolved.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                if (resolved.Length < 4 || !char.IsLetter(resolved[0]) || resolved[1] != ':' || resolved[2] != '\\') return false;
+                string targetNorm = NormalizeChainPath(resolved);
+                string targetRoot = Path.GetPathRoot(targetNorm);
+                if (string.IsNullOrEmpty(targetRoot) ||
+                    string.Equals(targetNorm.TrimEnd('\\', '/'), targetRoot.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                if (System.Text.RegularExpressions.Regex.IsMatch(
+                        targetNorm,
+                        @"^[a-z]:\\(?:windows|programdata|system volume information|\$recycle\.bin)(?:\\|$)",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                {
+                    return false;
+                }
+                if (!Directory.Exists(targetNorm)) return false;
+                if (IsUnsafeReparsePoint(targetNorm)) return false;
+                realTarget = targetNorm;
+                return true;
+            }
+            catch
+            {
+                realTarget = null;
+                return false;
+            }
+        }
+
+        public static bool IsTrustedGeminiRootJunction(string path)
+        {
+            string realTarget;
+            return TryResolveTrustedGeminiJunctionTarget(path, out realTarget);
+        }
 
         // 放行 WOF/OneDrive/Dedup 非重定向标签，其余 Fail-Closed
         public static bool IsSafeNonRedirectReparseTag(uint tag)
@@ -1513,7 +1704,8 @@ namespace AgyClaudeStyle
                 for (int step = 0; step < 64 && !string.IsNullOrEmpty(walk); step++)
                 {
                     uint tag;
-                    if (IsUnsafeReparsePoint(walk, out tag))
+                    if (IsUnsafeReparsePoint(walk, out tag) &&
+                        !(tag == IO_REPARSE_TAG_MOUNT_POINT && IsTrustedGeminiRootJunction(walk)))
                     {
                         unsafePath = walk;
                         reparseTag = tag;
